@@ -1,0 +1,201 @@
+scoring_50047_v2.pdf
+
+Line wraps and spacing are normalized. Equations use plain-text notation.
+The running header on each page reads “50.047 Mobile Robotics” on the left
+and “Search and Rescue Project: Scoring” on the right.
+
+=== PDF page 1 ===
+
+50.047 Mobile Robotics
+Autonomous Search and Rescue Project: Scoring Sheet
+
+27 November 2026
+
+1  Mission
+
+A single autonomous RC car is placed in one corner of an indoor arena
+about 7 m × 10 m (squash court size). Without any human control, it must
+
+(i) search the arena while avoiding a small number of static obstacles,
+(ii) detect, classify and localize the N = 12 human targets,
+(iii) read a clue on one of the targets that reveals the exit zone, and
+(iv) drive into that exit zone in the shortest possible time,
+
+within T_max = 10 minutes, measured from the moment the car first moves.
+Each team has a 13 minute session for its attempts (Section 4.2).
+
+2  Score summary
+
+The base score is out of 100: exit within 5 minutes, then classify and
+localize all 12 targets. Bonuses add up to 20 more points, so the highest
+possible score is 120. Penalties are subtracted. The final score has no
+upper cap and no lower floor.
+
+Component | Points | How it is earned
+Exit time | 20 | 20 × S_time(Δt): full points for an exit within 5 min, falling to 10 at 10 min
+Target classification | 40 | 40/12 ≈ 3.33 per target with the correct class
+Target localization | 40 | 40/12 ≈ 3.33 per target reported within 0.75 m of truth
+Mapping bonus | +5 | Map built on board during the run (SLAM) that marks each found target with its class and location
+Evacuation bonus | +5 | Car reaches the correct exit zone within T_max = 10 min
+Algorithm quality bonus | up to +10 | Awarded by evaluators from the code and design submission in the report
+Bump penalty | up to −5 | −1 per bump (obstacles, walls and targets), at most −5 per run
+Manual intervention penalty | up to −25 | −5 per hand reorientation, at most 5 per run
+Final score | max 120 | Base score + bonuses − penalties, with no cap and no floor
+
+=== PDF page 2 ===
+
+3  Scoring rubric
+
+The score is a weighted sum of exit time, target classification and target
+localization, plus bonuses and minus penalties:
+
+Score = 20 S_time(Δt) + (40/N) Σ_(i∈F) 1[ĉ_i = c_i]
+        + (40/N) Σ_(i∈F) 1[‖p̂_i − p_i‖ ≤ ε] + B − P               (1)
+
+where
+
+- S_time(Δt) is the time score, a number between 0 and 1 that depends
+  on the exit time Δt. It is defined in Section 3.1.
+- N = 12 is the number of targets in the arena and F is the set of
+  targets the car reports.
+- c_i and p_i are the true class and position of target i; ĉ_i and p̂_i
+  are the class and position the car reports for it.
+- ε = 0.75 m is the localization tolerance.
+- 1[·] is the indicator function: it equals 1 when the condition
+  inside the brackets is true and 0 otherwise. For example,
+  1[ĉ_i = c_i] is 1 when the reported class is correct.
+- B is the sum of the bonuses and P the sum of the penalties:
+
+  B = B_map + B_evac + B_alg,  P = min(n_bump, 5) + 5 n_int,  n_int ≤ 5    (2)
+
+with B_map ∈ {0, 5}, B_evac ∈ {0, 5}, 0 ≤ B_alg ≤ 10, n_bump the number
+of bumps and n_int the number of manual interventions in the scored run.
+
+Each target is worth 40/12 ≈ 3.33 points for its class and another
+3.33 points for its position, because each 40 point term is shared
+equally among the N = 12 targets. A target the car never reports
+therefore costs 3.33 + 3.33 = 6.67 points.
+
+3.1  Exit time (20 points)
+
+The clock starts when the car first moves and stops when the whole car
+is inside the exit zone. An exit within 5 min earns the full 20 points.
+From 5 to 10 min the time score falls linearly from 1 to 0.5. The run
+ends at T_max = 10 min, and a car that has not reached the exit by then
+scores 0 for time.
+
+S_time(Δt) = 1,                    0 ≤ Δt ≤ 5 min
+             1 − (Δt − 5)/10,      5 < Δt ≤ 10 min
+             0,                    exit not reached by 10 min          (3)
+
+Δt (min)       | 0 to 5 | 6    | 7    | 8    | 9    | 10   | not reached
+S_time         | 1.00   | 0.90 | 0.80 | 0.70 | 0.60 | 0.50 | 0
+Points (of 20) | 20.0   | 18.0 | 16.0 | 14.0 | 12.0 | 10.0 | 0
+
+A car that never reaches the exit scores 0 for time and does not get
+the evacuation bonus. Its target reports still count.
+
+3.2  Target classification (40 points)
+
+Each correct class earns 40/N ≈ 3.33 points. Each target belongs to one
+of four classes, identified by body language:
+
+=== PDF page 3 ===
+
+Class | Body language
+Safe | Standing, one arm raised, requesting assistance
+Injured | Sitting against an obstacle, holding an injury
+Hostage | Kneeling, hands behind head, fearful posture
+Threat | Standing near a hostage, pointing or arms crossed, dominant posture
+
+3.3  Target localization (40 points)
+
+Each target reported within 0.75 m of its true position earns 40/N ≈
+3.33 points. Positions are in metres in the world frame given at the
+start, using the start zone coordinates and the car’s initial heading.
+
+3.4  Answer format and false targets
+
+- The car must write its final list of (x, y, class) entries to a
+  single file on board, with no human editing. Judges read this file
+  after the run.
+- Only the first N = 12 entries count. Extra entries are ignored.
+- If two entries describe the same target, the closest position
+  counts. Conflicting classes for the same target may be voided at the
+  judges’ discretion.
+- Hardcoded target positions or classes void the affected components.
+
+3.5  Maps and localization
+
+- The car may localize against a map of the arena recorded before the
+  run (offline), against a map it builds during the run (online), or both.
+- The obstacle layout and the target positions are set on the day and
+  are not given in advance. A map recorded earlier may not match them.
+
+3.6  Bonuses
+
+- Mapping (+5): the car builds a map of the arena on board during the
+  scored run, using SLAM, and saves it on board. The map must carry
+  semantic information: each target the car found, marked with its
+  class and its location. A map recorded before the run does not qualify.
+- Evacuation (+5): the car reaches the correct exit zone, identified
+  from the clue, within T_max = 10 min.
+- Algorithm quality (up to +10): awarded from the code and design
+  submission in the report, covering perception, obstacle avoidance,
+  localization, mapping and exit logic.
+
+4  Penalties and run rules
+
+The car must run autonomously from start to exit. Remote control is not
+allowed at any time. A team may reorient the car by hand up to 5 times
+per run, at −5 each, and may restart the run as often as it likes
+within its session.
+
+=== PDF page 4 ===
+
+4.1  Penalties
+
+Event | Penalty | Notes
+Bump into an obstacle, wall or target | −1 each, max −5 per run | A continuous scrape counts as one bump. Moving an object more than 10 cm counts as two.
+Manual intervention | −5 each, max 5 per run (−25) | Lifting or turning the car by hand to reorient it. The run clock keeps running and the target list is kept. A sixth intervention is not allowed: the team must restart or end the run.
+Remote control | Run voided | No remote steering or driving at any time. An emergency stop is allowed.
+Restart | None | Allowed any number of times within the session (Section 4.2).
+Hardcoded targets or exit | Components voided | Checked during code review.
+
+4.2  Session and restarts
+
+- Each team has one session of 13 minutes: the 10 minute run limit plus
+  a 3 minute buffer for manual interventions and restarts.
+- A restart returns the car to its start zone. The run clock resets to
+  zero, the answer file is cleared, and the bump and intervention
+  counts start again.
+- Only the last run of the session is scored. Each run is still
+  limited to T_max = 10 min, and any run in progress is stopped when
+  the session ends.
+
+4.3  Run rules
+
+1. Setup (5 min): the team places the car in its assigned start zone,
+   facing the given heading, and launches the code. No code changes are
+   allowed after the judge says go.
+2. Start and exit zones: the start zone is assigned by draw. The exit
+   zone is one of the other three corners and is revealed only by a
+   coloured star on one target.
+3. Run: the clock starts when the car first moves. No human may enter
+   the arena or send commands to the car, except for a manual
+   intervention or an emergency stop.
+4. End of run: the run ends when the car is fully inside a zone it
+   treats as the exit, when the team calls it, or at T_max = 10 min.
+5. Scoring: the judge copies the answer file and the map from the car
+   and scores them against the measured target positions.
+
+4.4  Arena layout
+
+- Floor about 7 m × 10 m with walls on all sides (a squash court, or a
+  taped area of the same size).
+- Four 1.5 m × 1.5 m corner zones, marked in red, blue, green and yellow
+  tape.
+- Twelve human targets (cardboard standees) spread across the floor,
+  at least 1 m from any zone.
+- Three to five static obstacles (crates, boxes, cones), with at least
+  0.8 m of clear space between any two so the car can always pass.
