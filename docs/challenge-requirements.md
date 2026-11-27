@@ -54,11 +54,23 @@ These are derived responsibilities for a ROS 2 mission controller. Endpoint name
 | Search completion and gate location | Start the final navigation leg and determine mission completion from the exit crossing. | EXT-02 |
 | Navigation outcome and elapsed time | Track whether the run completed within the cap. | NAV-01, MIS-03 |
 
-## Questions to confirm with the course staff
+## Scoring-sheet clarifications and open questions
 
-- What counts as finding “all possible targets”? Is the target count known, can classes repeat, and what search coverage qualifies as complete?
-- What format, coordinate frame, and location tolerance apply to target reports? When and where must the robot submit them?
-- What does the exit sign look like, which gate colors are possible, and what physical condition counts as exiting?
-- What events start and stop the timer? What happens at the cap if the robot has yet to exit?
-- How are obstacle contacts counted and weighted? Is there a separate perception rubric or a penalty for false positives?
-- Does the minimum 3 m buffer by the start zones describe a separate clearance from the 2–3 m corridor around the search area?
+The sections above describe the original challenge brief. Use the [27 November scoring sheet](scoring-transcription.txt) for scored runs where the instructions differ.
+
+| Topic | What the scoring sheet specifies | Section |
+| --- | --- | --- |
+| Search and targets | The arena contains 12 cardboard standees. Classification and localization are scored independently. Target reports still count if the car fails to exit. | §§1, 3.1–3.3, 4.4 |
+| Target reports | Write one onboard file of `(x, y, class)` entries for judges to copy after the run. Use metres in the supplied world frame and a localization tolerance of 0.75 m. Only the first 12 entries count. For duplicate reports, the closest position counts and judges may void conflicting classes. | §§3.3–3.4, 4.3 |
+| Exit clue and completion | A colored star on one target identifies one of the other three corner zones. Entering the chosen zone ends the run once the whole car is inside. Reaching the correct zone within the cap earns the evacuation bonus. | §§3.1, 3.6, 4.3–4.4 |
+| Timing | The clock starts when the car first moves. Each run is capped at 10 minutes. The session lasts 13 minutes and only its last run counts. A restart clears the answer file and resets the run clock and penalty counts. | §§3.1, 4.2–4.3 |
+| Contact penalties | Each bump into an obstacle, wall, or target costs one point, up to five points per run. A continuous scrape counts as one bump. Moving an object more than 10 cm counts as two. | §4.1 |
+| Arena | About 7 m × 10 m, with four 1.5 m × 1.5 m corner zones. Standees are at least 1 m from any zone. The three to five obstacles have at least 0.8 m of clearance between any two. | §4.4 |
+
+### Questions for the course staff
+
+- Can target classes repeat, and will the class distribution be given before the run?
+- What filename, file format, and class spelling or capitalization should the answer file use? How will the world-frame origin and axes be supplied?
+- How do judges match reports to standees for classification when the reported position falls outside the 0.75 m tolerance? Do unmatched entries incur any deduction beyond using one of the first 12 slots?
+- What does the colored star look like at course scale? What are its size, placement, and expected color appearance?
+- If the whole car enters the wrong zone and ends the run, does it earn any exit-time points? The sheet explicitly ties the evacuation bonus to the correct zone.
