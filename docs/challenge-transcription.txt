@@ -1,0 +1,149 @@
+Mobile_Robotics_Course_Challenge_2026.pdf
+
+Line wraps and spacing are normalized. Each page carries “Restricted”
+at the top and bottom. Text embedded in arena figures is transcribed
+under the corresponding pages.
+
+=== PDF page 1 ===
+
+Search and Rescue
+Course Challenge
+
+Closed-Loop Autonomous Navigation
+
+=== PDF page 2 ===
+
+Challenge Theme:
+
+Backstory:
+A major disaster has struck an urban area.
+Infrastructure is partially damaged, visibility is limited due to debris,
+and emergency responders cannot immediately enter the affected zone.
+
+[Arena figure text]
+20m (horizontal and vertical)
+START ZONE RED
+START ZONE BLUE
+START ZONE GREEN
+START ZONE YELLOW
+Min. 3m Buffer Zone (at each start zone)
+1. SURVIVOR (SAFE)
+   Threat: LOW
+2. INJURED SURVIVOR (NEEDS HELP)
+   Threat: LOW
+3. HOSTAGE (RESTRAINED)
+   Threat: MEDIUM
+4. KIDNAPPER / THREAT (ARMED / AGGRESSIVE)
+   Threat: HIGH
+
+=== PDF page 3 ===
+
+Problem Statement
+
+Given only the dimensions of the environment and an entry point, an
+autonomous robot is to be deployed to search for targets, report their
+target type and locations. The robot is also required to find the unknown
+exit point and autonomously exit the environment after finding all
+possible targets in the shortest time possible (capped at 20 minutes).
+
+[Arena figure repeats the labels transcribed on page 2.]
+
+=== PDF page 4 ===
+
+Problem Statement
+
+The robot needs to perform the following in the shortest time possible:
+- Autonomously search the disaster area
+- Detect survivors, identify injured persons, recognize hostage
+  situations, locate potential threat actors
+- Autonomously navigate and exit the environment
+
+Mission requires
+- Closed loop perception-control
+  - Find and classify target objects
+  - Obstacle avoidance
+  - Find exit point and navigate to it autonomously
+
+[Arena figure repeats the labels transcribed on page 2.]
+
+=== PDF page 5 ===
+
+Playfield Design Layout
+
+Arena Dimensions
+- 20 x 20m
+- Arena boundaries demarcated by black duct tape or cardboard sheets
+
+Zone(s) Allocation
+- Red Start Zone: 3 x 3m
+- Blue Start Zone: 3 x 3m
+- Green Start Zone: 3 x 3m
+- Yellow Start Zone: 3 x 3m
+- Central Search Area: 10 x 10m
+- Buffer Corridor: 2-3m around search area
+
+[Arena figure repeats the labels transcribed on page 2.]
+
+=== PDF page 6 ===
+
+Mission 1: Perception
+
+Target 1 – Normal Survivor
+- Body Language (example description)
+  - Standing
+  - One arm raised
+  - Requesting assistance
+- Classification: SAFE
+
+=== PDF page 7 ===
+
+Mission 1: Perception
+
+Target 2 – Injured Survivor
+- Body Language (example description)
+  - Sitting against obstacle
+  - Holding injury
+- Classification: INJURED
+
+=== PDF page 8 ===
+
+Mission 1: Perception
+
+Target 3 – Hostage
+- Body Language (example description)
+  - Kneeling
+  - Hands behind head
+  - Fearful posture
+- Classification: HOSTAGE
+
+=== PDF page 9 ===
+
+Mission 1: Perception
+
+Target 4 – Threat Actor
+- Body Language (example description)
+  - Standing near hostage
+  - Pointing gesture or crossed arms
+  - Dominant posture
+- Classification: THREAT
+
+=== PDF page 10 ===
+
+Mission 2: Obstacle Avoidance
+
+- You need to devise an algorithm for the autonomous robot to actively
+  avoid obstacles
+- You will be graded on the number of obstacles bumped
+
+[Arena figure repeats the labels transcribed on page 2.]
+
+=== PDF page 11 ===
+
+Mission 3: Detect Exit and Navigate Autonomously
+
+- You need to detect the exit sign in the arena which will provide the
+  exit gate color.
+- Devise an algorithm for the autonomous robot to detect the color and
+  navigate to the exit autonomously.
+- You will be graded on if the exit sign was successfully detected and
+  if autonomously navigated with number of obstacles bumped.
