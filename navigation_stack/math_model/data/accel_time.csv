@@ -1,0 +1,10 @@
+# EXAMPLE VALUES - placeholders, NOT measured on our car. Replace with real measurements.
+# Full throttle from standstill. t = 0 at the throttle command; speed from odometry.
+time_s,speed_mps
+0.00,0.00
+0.25,0.46
+0.50,0.86
+0.75,1.15
+1.00,1.40
+1.50,1.76
+2.00,2.01
