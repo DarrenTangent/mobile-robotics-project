@@ -1,0 +1,55 @@
+# math_model — vehicle models for tuning Nav2
+
+Measure a few points on the real car, fit a curve, and read off the parameters for the Navigation Stack. Each model is fitted by least squares from points you give it.
+
+| Model | Equation | Feeds |
+| --- | --- | --- |
+| Turning radius vs speed | `R(v) = R0 · (1 + K·v²)` | Smac Hybrid-A* `minimum_turning_radius`; RPP curvature limits |
+| Acceleration vs speed | `a(v) = a0 · (1 − v / v_top)` | Velocity smoother max accel; Cost Service time estimates |
+| Deceleration vs speed | `d(v) = d0 + c·v²` | Velocity smoother max decel; Collision Monitor stop polygon size |
+
+What the equations mean:
+
+- **Turning radius:** `R0` is the full-lock radius at walking pace. `K` is the understeer gradient: at speed the tyres slip, so the car turns wider.
+- **Acceleration:** motor torque falls about linearly with speed, so full-throttle acceleration falls to zero at top speed `v_top`.
+- **Deceleration:** `d0` is the constant braking/friction part, and `c·v²` is drag that grows with speed. The script also plots **stopping distance** `s(v) = ln(1 + c·v²/d0) / (2c)` plus a reaction-latency term (`--latency`, default 0.2 s).
+
+## Setup
+
+```bash
+pip install -r requirements.txt
+```
+
+## Usage
+
+```bash
+# Turning radius: reads data/turning_radius.csv
+python fit_turning_radius.py
+python fit_turning_radius.py --query 0.8 1.2          # radius at chosen speeds
+python fit_turning_radius.py --point 0.5,0.85 --point 1.0,1.05 --point 1.5,1.40
+
+# Acceleration and deceleration: reads data/acceleration.csv and data/deceleration.csv
+python fit_acceleration.py
+python fit_acceleration.py --query 1.0                # time to reach speed and stopping distance
+python fit_acceleration.py --accel-csv runs/a.csv --decel-csv runs/d.csv --latency 0.3
+```
+
+Passing `--point`/`--accel-point`/`--decel-point` without a CSV fits only those points. Plots are saved to `output/` (which git ignores). Add `--no-show` to skip the plot window.
+
+## ⚠️ The data in `data/` is placeholder
+
+The CSV values are **made-up examples** so the scripts run. Replace them with measurements from our car before using any output in the Nav2 YAML.
+
+## How to measure
+
+Use at least 3 points per model, spread across the speeds we'll actually drive at. 5 or more is better.
+
+- **Turning radius:** hold full steering lock at a constant speed (from odometry) and let the car drive a full circle. Measure the diameter with tape and halve it. Repeat at several speeds.
+- **Acceleration:** from a standstill, give full throttle and log speed against time (ZED odometry or a ROS bag). Take pairs of samples: `a = (v2 − v1)/(t2 − t1)` at `v = (v1 + v2)/2`.
+- **Deceleration:** cruise at a speed, then command a stop. Use the same calculation and enter **positive** magnitudes.
+
+## Using the numbers safely
+
+- Set `minimum_turning_radius` from `R(v)` at the controller's **maximum** speed, plus a margin. If you set it from `R0`, the planner will produce turns the car cannot follow at speed.
+- The stop polygon must reach past the stopping distance at max speed (with latency). If it can't, lower the max speed.
+- Anything past the last measured speed (the grey band on the plots) is extrapolated, so don't rely on it.

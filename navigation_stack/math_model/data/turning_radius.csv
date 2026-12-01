@@ -1,0 +1,8 @@
+# EXAMPLE VALUES - placeholders, NOT measured on our car. Replace with real measurements.
+# Speed (m/s) held constant at full steering lock; radius = measured circle diameter / 2.
+speed_mps,radius_m
+0.3,0.82
+0.6,0.88
+0.9,1.00
+1.2,1.15
+1.5,1.38
