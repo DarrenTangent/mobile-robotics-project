@@ -2,7 +2,7 @@
 
 **Owner:** Darren
 
-Drives the car autonomously to each goal pose sent by the Mission Controller, without bumping into anything, and reports back whether it succeeded, failed, was cancelled or timed out. It also runs a **Cost Service**, which estimates the driving time to candidate goals and to each exit zone.
+Drives the car autonomously to each goal pose sent by the Mission Controller, without bumping into anything, and reports whether the goal succeeded, failed, or was cancelled. The Mission Controller handles leg and run timeouts. It also runs a **Cost Service**, which estimates the driving time to candidate goals and to each exit zone.
 
 Built on **ROS 2 Nav2** with:
 
@@ -20,15 +20,16 @@ Built on **ROS 2 Nav2** with:
 
 ## Interfaces
 
-| Direction | Interface | With |
+| Direction | ROS 2 interface | With |
 | --- | --- | --- |
-| In | `NavigateToPose` action | Mission Controller |
-| In | Cost Service (custom `.srv`, TBD) | Mission Controller |
-| In | `/map` occupancy grid | Mapping |
-| In | `map → odom → base_link` TF | Localisation |
-| In | ZED 2 point cloud | Camera |
-| Out | `cmd_vel` → steering / throttle | RC car |
+| In / Out | `navigate_to_pose` action, `nav2_msgs/action/NavigateToPose` | Mission Controller sends a goal pose in `map` and receives feedback and a result. |
+| In / Out | `navigation/estimate_travel_time` service, [`first_responder_interfaces/srv/EstimateTravelTime`](../first_responder_interfaces/srv/EstimateTravelTime.srv) | Mission Controller sends start and goal poses in `map` and receives a status and, on success, a driving duration. |
+| In | `/map` topic, `nav_msgs/msg/OccupancyGrid` | Mapping supplies the arena occupancy grid to the global costmap. |
+| In | `localization/pose` topic, `geometry_msgs/msg/PoseWithCovarianceStamped` | Localisation supplies the uncertainty estimate for the watchdog. |
+| In | TF2 chain `map → odom → base_link` | Localisation supplies the transforms used for planning and control. |
+| In | ZED 2 point cloud, `sensor_msgs/msg/PointCloud2` | Camera supplies obstacle observations. The topic name and sensor frame depend on the ZED launch configuration. |
+| Out | Planned `cmd_vel` handoff through the Collision Monitor to the steering and throttle adapter | The RC car receives the final drive commands. Confirm the command topic and message type with the car driver. |
 
-Topic names, frame IDs and the `.srv` definition are **not agreed yet**. Until they are, placeholders live in one config file.
+The two Mission Controller endpoints are relative to the robot namespace. A travel estimate must honor the supplied start pose, which may be a hypothetical viewpoint. It leaves the active navigation goal untouched. Only `OK` carries a duration. The service can also return `UNREACHABLE`, `NOT_READY`, or `INVALID_REQUEST`. The Mission Controller adds scan time separately.
 
-See [CLAUDE.md](../CLAUDE.md) for the full design and priorities.
+See the [shared ROS 2 contracts](../first_responder_interfaces/README.md) for message semantics, QoS, and test commands.
