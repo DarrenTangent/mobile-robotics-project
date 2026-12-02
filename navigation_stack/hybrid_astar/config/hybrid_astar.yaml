@@ -1,0 +1,53 @@
+# Hybrid-A* prototype configuration.
+#
+# Values marked TBD are PLACEHOLDERS: measure them on the real car before
+# trusting any result. Planner parameter names follow Nav2 SmacPlannerHybrid
+# so tuned values can be copied into the Nav2 YAML later.
+
+vehicle:
+  length: 0.45                 # m, TBD: bumper to bumper
+  width: 0.30                  # m, TBD: widest point incl. wheels
+  base_link_to_center: 0.15    # m, TBD: base_link (rear axle) -> footprint centre, + is forward
+  footprint_padding: 0.05      # m, safety margin added on every side
+  minimum_turning_radius: 0.90 # m, TBD: R(v_max) from math_model/fit_turning_radius.py, plus margin
+
+costmap:
+  resolution: 0.05             # m per cell
+  lethal_threshold: 65         # occupancy (0-100) at or above this is an obstacle
+  allow_unknown: false         # unknown space is NOT free (CLAUDE.md)
+  inflation_radius: 0.55       # m, cost decays out to here (cost only, never blocks)
+  cost_scaling_factor: 5.0     # higher = cost falls off faster away from obstacles
+
+planner:
+  motion_model_for_search: DUBIN   # forward only: the camera cannot see behind the car
+  angle_quantization_bins: 72      # 5 degree heading bins
+  primitive_length: 0.15           # m, prototype only: arc length per expansion step
+  non_straight_penalty: 1.2        # multiplier on turning primitives
+  change_penalty: 0.1              # extra multiplier when switching turn direction
+  cost_penalty: 2.0                # weight of costmap cost (pushes path away from obstacles)
+  analytic_expansion_ratio: 3.5    # try a direct Dubins shot more often near the goal
+  analytic_expansion_max_length: 3.0  # m, only try Dubins shots within this distance
+  max_iterations: 200000
+  max_planning_time: 5.0           # s
+  goal_xy_tolerance: 0.10          # m, fallback goal check if no Dubins shot connects
+  goal_yaw_tolerance: 0.26         # rad (~15 deg)
+
+# Arena generator, used only by demo.py and the tests (from the 27 Nov scoring sheet).
+arena:
+  width: 7.0                   # m (x)
+  length: 10.0                 # m (y)
+  zone_size: 1.5               # m, square corner zones
+  # Which colour is in which corner is decided on the day; this is a placeholder.
+  zone_layout:
+    red: bottom_left
+    blue: bottom_right
+    green: top_left
+    yellow: top_right
+  num_obstacles: [3, 5]        # inclusive range
+  obstacle_size: [0.3, 0.6]    # m, square-ish boxes, side length range (TBD)
+  obstacle_clearance: 0.8      # m, min gap between any two obstacles (scoring sheet)
+  obstacle_wall_clearance: 0.8 # m, ASSUMPTION: gap from walls and zones
+  num_standees: 12
+  standee_size: [0.40, 0.10]   # m, TBD: standee base footprint (width, depth)
+  standee_zone_clearance: 1.0  # m, min distance from any zone (scoring sheet)
+  standee_clearance: 0.8       # m, ASSUMPTION: gap from obstacles and other standees

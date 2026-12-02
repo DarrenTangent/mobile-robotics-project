@@ -17,6 +17,7 @@ Built on **ROS 2 Nav2** with:
 | Folder | What it holds |
 | --- | --- |
 | [math_model/](math_model/) | Fits turning-radius, acceleration and deceleration curves from measured points, to tune the Nav2 parameters |
+| [hybrid_astar/](hybrid_astar/) | Python prototype of the Smac Hybrid-A* planner (forward-only Dubins) with random test arenas, for tuning and testing planner parameters without ROS |
 
 ## Interfaces
 
