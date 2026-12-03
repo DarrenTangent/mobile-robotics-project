@@ -291,3 +291,21 @@ def test_context_key_named_message_is_allowed():
     err = ConfigError('real message', message='a context value')
     assert err.message == 'real message'
     assert err.context == {'message': 'a context value'}
+
+
+def test_long_source_path_keeps_its_file_name():
+    from pathlib import Path
+    folder = '/home/user/' + 'very_long_directory_name/' * 8
+    for source in (folder + 'arena.yaml', Path(folder) / 'arena.yaml'):
+        err = MappingError.from_problems(['a'], source=source, hint='h')
+        first = str(err).splitlines()[0]
+        assert first.endswith('arena.yaml:')
+        assert len(first) < 200
+
+
+def test_long_path_context_value_keeps_its_file_name():
+    from pathlib import Path
+    folder = '/home/user/' + 'very_long_directory_name/' * 8
+    err = MappingError('bad', file=Path(folder) / 'arena.yaml')
+    assert 'arena.yaml' in str(err)
+    assert 'arena.yaml' in err.short()

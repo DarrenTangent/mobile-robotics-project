@@ -50,6 +50,10 @@ __all__ = [
 # from flooding a log line.
 _MAX_VALUE_CHARS = 80
 
+# Longest rendering of a file path.  Paths are clipped at the start, not the
+# end, so the file name is never lost.
+_MAX_PATH_CHARS = 120
+
 # Indent for the context and hint lines, and for wrapped hint lines.
 _INDENT = '  '
 _HINT_LABEL = 'Hint: '
@@ -64,13 +68,29 @@ _repr.maxstring = 60
 _repr.maxother = 60
 
 
+def _format_path(value: Any) -> str:
+    """Render a path as one line, clipping the start so the file name stays."""
+    try:
+        text = os.fspath(value) if isinstance(value, os.PathLike) else str(value)
+        if not isinstance(text, str):  # bytes path
+            text = repr(text)
+    except Exception:   # noqa: BLE001
+        return f'<unprintable {type(value).__name__}>'
+    text = ' '.join(text.split())
+    if not text:
+        return "''"
+    if len(text) > _MAX_PATH_CHARS:
+        text = '...' + text[-(_MAX_PATH_CHARS - 3):]
+    return text
+
+
 def _format_value(value: Any) -> str:
     """Render any value as a short, single-line string.  Never raises."""
     try:
         if isinstance(value, str):
             text = value
         elif isinstance(value, os.PathLike):
-            text = os.fspath(value)
+            return _format_path(value)
             if not isinstance(text, str):  # bytes path
                 text = repr(text)
         else:
@@ -144,7 +164,7 @@ class MappingError(Exception):
         count = len(items)
         head = '{} problem{} found'.format(count, '' if count == 1 else 's')
         if source is not None:
-            head += f' in {_format_value(source)}'
+            head += f' in {_format_path(source)}'
         message = head + ':\n' + '\n'.join(f'{_INDENT}- {p}' for p in items)
         return cls(message, hint=hint, **context)
 
