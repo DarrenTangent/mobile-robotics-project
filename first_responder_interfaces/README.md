@@ -1,0 +1,52 @@
+# ROS 2 mission contracts
+
+Build this package with ROS 2 Humble. Each teammate can implement their node against these contracts while the others use test fixtures or their own stand-ins.
+
+## Endpoints
+
+| Owner | Endpoint | Type | Delivery |
+| --- | --- | --- | --- |
+| Maryse · Localization | `localization/pose` | `geometry_msgs/msg/PoseWithCovarianceStamped` | Reliable, volatile, keep last 10 |
+| Kiran · Mapping | `/map` | `nav_msgs/msg/OccupancyGrid` | Match the mapping publisher and Nav2 static layer configuration |
+| Kiran · Mapping | `exploration/viewpoints` | `geometry_msgs/msg/PoseArray` | Reliable, transient local, keep last 1 |
+| Koko · Perception | `perception/standee_detections` | [StandeeDetection](msg/StandeeDetection.msg) | Reliable, volatile, keep last 10 |
+| Koko · Perception | `perception/exit_clue` | [ExitClue](msg/ExitClue.msg) | Reliable, volatile, keep last 10 |
+| Darren · Navigation | `navigation/estimate_travel_time` | [EstimateTravelTime](srv/EstimateTravelTime.srv) | Default ROS service QoS |
+| Darren · Navigation | `navigate_to_pose` | `nav2_msgs/action/NavigateToPose` | Default Nav2 action QoS |
+
+Names without a leading slash are relative to the robot namespace. Use the same namespace when launching each package. The occupancy grid uses the absolute topic `/map`. All spatial fields are in the right-handed `map` frame, aligned with the course frame for scoring. Coordinates are in metres. Encode heading as the yaw in a unit quaternion. Use ROS timestamps for messages and a monotonic clock for the scored run duration.
+
+## Message and service semantics
+
+- **Pose.** Publish the pose of `base_link` in `map` with the estimate timestamp and covariance. Covariance uses ROS’s row-major 6 × 6 ordering of x, y, z, roll, pitch, yaw. Navigation uses it for the localisation watchdog. Publish `map → odom → base_link` for coordinate transforms and assign one publisher to each transform.
+- **Occupancy grid.** Publish the arena grid in `map`. Preserve unknown cells as `-1` for Navigation’s static layer.
+- **Viewpoints.** Publish a full snapshot. Each pose gives a stopping position and the heading for the camera view. An empty array clears the candidates. The controller treats all entries as proposals until Navigation checks reachability.
+- **Standee detections.** Publish the ground-plane position of each 3D localized standee. Use the image capture timestamp and transform the detection into `map` at that time. Repeated sightings are allowed. The controller associates them into one report per standee. A detection with class `UNKNOWN` can update a track and needs a valid class before submission.
+- **Exit clue.** Publish the star color when read. Subscribe before starting the run and discard clues from earlier runs. A value of `UNKNOWN` cannot select an exit. The controller rejects the assigned start zone as an exit.
+- **Travel estimate.** Send an explicit start and destination pose. The start can be a hypothetical viewpoint. The goal heading is part of the request. For an exit, request a goal pose that places the entire car inside the zone. Return a non-negative driving duration only with `OK`. Return `UNREACHABLE` when planning finds no feasible route, `NOT_READY` when the stack cannot estimate yet, or `INVALID_REQUEST` for malformed poses or an unsupported frame. Estimating leaves the active navigation goal untouched. The controller adds scan time and skips timed-out or superseded estimates.
+- **Navigation goal.** Send one pose at a time and await the result asynchronously. When changing goals, request cancellation and wait for the previous goal to terminate. The controller checks full footprint containment to decide whether the exit was completed.
+
+## Work in parallel
+
+1. Review changes to shared types and endpoint semantics in a contracts pull request. Describe which producers and consumers have to change.
+2. Branch each ROS package from the same contract revision. Use stand-ins for the nodes you depend on and replace them as teammates' packages become available.
+3. Run the contract tests on each interface change. For a new provider, add a check that exercises your real node against the same contract.
+
+From the repository root with ROS 2 Humble and the package dependencies installed:
+
+```bash
+source /opt/ros/humble/setup.bash
+colcon build --packages-select first_responder_interfaces
+source install/setup.bash
+colcon test --packages-select first_responder_interfaces
+colcon test-result --verbose
+```
+
+The tests use stand-in ROS nodes on a local domain. They check message delivery including pose covariance, late receipt of a retained viewpoint snapshot, a travel estimate from a hypothetical pose, service failure statuses, and a Nav2 goal and result. Run the same handoffs with each team's real node during integration.
+
+## References
+
+- [ROS 2 Humble custom interfaces](https://github.com/ros2/ros2_documentation/blob/humble/source/Tutorials/Beginner-Client-Libraries/Custom-ROS2-Interfaces.rst)
+- [ROS 2 Humble QoS](https://github.com/ros2/ros2_documentation/blob/humble/source/Concepts/Intermediate/About-Quality-of-Service-Settings.rst)
+- [ROS coordinate frames, REP 105](https://reps.openrobotics.org/rep-0105/)
+- [Nav2 Humble NavigateToPose action](https://github.com/ros-navigation/navigation2/blob/humble/nav2_msgs/action/NavigateToPose.action)
