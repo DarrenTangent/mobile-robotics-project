@@ -17,8 +17,30 @@ Standees always lean on obstacles, so searching means seeing every obstacle face
 |---|---|---|
 | `package.xml`, `CMakeLists.txt` | Package definition, dependencies, install and test rules | Done |
 | `mapping_package/__init__.py` | Marks the pure-Python library | Done |
+| `mapping_package/errors.py` | Shared error types with a fixed message, context and hint layout | Done |
+| `test/conftest.py`, `test/test_errors.py` | Test setup (imports from source, no build needed) and the errors tests | Done |
 
-Planned, in writing order: `errors.py`, `geometry.py`, `config.py`, `grid.py`, `io_utils.py`, `cloud.py`, `premap_builder_node.py`, `walls.py`, `landmarks.py`, `faces.py`, `visibility.py`, `cover.py`, `premap_process.py`, `viewpoint_manager_node.py`.
+Planned, in writing order: `geometry.py`, `config.py`, `grid.py`, `io_utils.py`, `cloud.py`, `premap_builder_node.py`, `walls.py`, `landmarks.py`, `faces.py`, `visibility.py`, `cover.py`, `premap_process.py`, `viewpoint_manager_node.py`.
+
+## Errors
+
+Every deliberate error derives from `MappingError`, so `except MappingError` catches them all. Each prints the same way:
+
+```
+WallFitError: only 2 walls found (need 3)
+  step: walls | inliers: [412, 388] | threshold_m: 0.05
+  Hint: drive closer to the front wall, or raise wall_ransac_threshold_m
+```
+
+| Error | Raised when |
+|---|---|
+| `ConfigError` | A config file has a missing, mistyped or out-of-range value. Lists every problem at once |
+| `DataFileError` | A data file is missing, corrupt, or from a different premap run |
+| `WallFitError` | The court walls were not found, or are in the wrong place |
+| `LandmarkError` | A corner sheet is missing or ambiguous, or the frame cannot be set |
+| `CoverageError` | No usable viewpoint candidates, or too many faces nothing can see |
+
+Writing code: `raise WallFitError('message', hint='what to try', step='walls', inliers=n)`. To add detail while an error travels up, use `raise exc.add_context(step='walls')`. For logs, `exc.short()` gives a single line and `exc.signature` identifies repeats.
 
 ## Design rule
 
