@@ -19,8 +19,10 @@ Standees always lean on obstacles, so searching means seeing every obstacle face
 | `mapping_package/__init__.py` | Marks the pure-Python library | Done |
 | `mapping_package/errors.py` | Shared error types with a fixed message, context and hint layout | Done |
 | `test/conftest.py`, `test/test_errors.py` | Test setup (imports from source, no build needed) and the errors tests | Done |
+| `mapping_package/geometry.py` | Angles, quaternions, 2D poses and rigid transforms | Done |
+| `test/test_geometry.py` | Tests for `geometry.py` | Done |
 
-Planned, in writing order: `geometry.py`, `config.py`, `grid.py`, `io_utils.py`, `cloud.py`, `premap_builder_node.py`, `walls.py`, `landmarks.py`, `faces.py`, `visibility.py`, `cover.py`, `premap_process.py`, `viewpoint_manager_node.py`.
+Planned, in writing order: `config.py`, `grid.py`, `io_utils.py`, `cloud.py`, `premap_builder_node.py`, `walls.py`, `landmarks.py`, `faces.py`, `visibility.py`, `cover.py`, `premap_process.py`, `viewpoint_manager_node.py`.
 
 ## Errors
 
@@ -41,6 +43,29 @@ WallFitError: only 2 walls found (need 3)
 | `CoverageError` | No usable viewpoint candidates, or too many faces nothing can see |
 
 Writing code: `raise WallFitError('message', hint='what to try', step='walls', inliers=n)`. To add detail while an error travels up, use `raise exc.add_context(step='walls')`. For logs, `exc.short()` gives a single line and `exc.signature` identifies repeats.
+
+## Geometry conventions
+
+All code in the package follows these, so values can be passed between modules without conversion.
+
+| Topic | Convention |
+|---|---|
+| Angles | Radians. `wrap_angle` returns values in [-pi, pi] |
+| Quaternions | Order (x, y, z, w), as in ROS messages. An all-zero quaternion raises `ValueError` (ROS messages default to it, so it usually means an unset field) |
+| `Rigid2D` | The transform `T_parent_child`. `T.apply(points)` takes points in the child frame and returns them in the parent frame. `points` has shape `(..., 2)` |
+| `T.compose(U)` or `T @ U` | Applies `U` first, then `T` |
+| Quarter turns | `Rigid2D.from_quarter_turns(k)` is exact (no rounding error), so use it for the 90-degree alignment to the judges' frame |
+| Errors | `geometry` raises plain `ValueError`. The calling node adds the file, topic or step context |
+ 
+Typical use:
+
+```python
+from mapping_package.geometry import Rigid2D, nearest_quarter_turn
+
+k, residual = nearest_quarter_turn(heading_rad)        # k in 0..3, residual in [-pi/4, pi/4]
+to_judges = Rigid2D.from_quarter_turns(k).compose(shift)
+points_in_judges_frame = to_judges.apply(points_xy)    # shape (N, 2)
+```
 
 ## Design rule
 
