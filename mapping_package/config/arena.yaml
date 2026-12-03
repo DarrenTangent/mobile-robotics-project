@@ -1,0 +1,27 @@
+# Arena settings for the mapping package.
+#
+# Change start_zone and heading_towards after the start-zone draw.
+# Measure the court with a tape before the first premap: the two court
+# values below are PLACEHOLDERS taken from the scoring sheet ("about 7 m x 10 m").
+#
+# Every key is required.  Unknown keys are rejected, so a typo cannot be
+# silently ignored.
+
+# Long side of the court, wall to wall, in metres.  PLACEHOLDER: measure it.
+court_length_m: 10.0
+
+# Short side of the court, wall to wall, in metres.  PLACEHOLDER: measure it.
+court_width_m: 7.0
+
+# Edge length of each square coloured corner sheet, in metres (about 1 m).
+sheet_size_m: 1.0
+
+# Colour of the sheet the car starts on.  The map origin is the centre of
+# this sheet.  One of: red, blue, green, yellow.
+start_zone: red
+
+# The map x axis points from the start sheet towards the sheet of this
+# colour, rounded to the nearest wall direction.  Pick a colour on the same
+# long or short wall as the start sheet, and tell the organisers the same
+# heading.  Must differ from start_zone.
+heading_towards: green

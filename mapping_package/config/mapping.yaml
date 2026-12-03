@@ -1,0 +1,93 @@
+# Parameters for the mapping package.  Units are in the key names.
+#
+# Every key is required: the code has no hidden defaults, so this file is the
+# single source of truth.  Unknown keys are rejected, so a typo cannot be
+# silently ignored.
+#
+# Tags on comments:
+#   [CHECK]  value not yet verified on the real robot or arena; confirm it.
+#   [TUNE]   starting value; tune it from real recordings.
+
+# ---------------------------------------------------------------- robot
+robot:
+  radius_m: 0.25           # [CHECK] radius of a circle around the whole car, measure it
+  clearance_margin_m: 0.10 # extra gap kept between the car and obstacles when choosing viewpoints
+  camera_height_m: 0.10    # [CHECK] camera height above the floor (project notes say about 10 cm)
+  camera_x_m: 0.0          # [CHECK] camera position forward of base_link origin
+  camera_y_m: 0.0          # [CHECK] camera position left of base_link origin
+
+# ----------------------------------------------------------------- grid
+grid:
+  resolution_m: 0.05       # cell edge length
+  half_size_m: 14.0        # premap grid spans -half_size..+half_size around the start; must be at least the court diagonal
+  p_hit: 0.70              # occupancy probability after one laser hit in a cell
+  p_miss: 0.40             # occupancy probability after a ray passes through a cell
+  p_min: 0.12              # lowest probability a cell can reach (clamp)
+  p_max: 0.97              # highest probability a cell can reach (clamp)
+  p_free: 0.35             # at or below this a cell counts as free
+  p_occupied: 0.75         # at or above this a cell counts as occupied; between is unknown
+
+# ---------------------------------------------------------------- cloud
+cloud:
+  stride: 4                # keep every Nth point of the cloud
+  min_range_m: 0.3         # ignore points closer than this (ZED2 minimum depth)
+  max_range_m: 8.0         # [TUNE] ignore points farther than this (stereo depth gets noisy)
+  obstacle_z_min_m: 0.05   # obstacle points are this high above the floor or more
+  obstacle_z_max_m: 0.60   # ... and no higher than this
+  sheet_z_max_m: 0.04      # coloured sheet points are no higher than this above the floor
+  sheet_max_range_m: 2.5   # only use sheet points closer than this (seen almost edge-on from 10 cm)
+  # Colour boxes in OpenCV HSV (H 0-179, S 0-255, V 0-255).
+  # Each box is [h_min, s_min, v_min, h_max, s_max, v_max].
+  # [TUNE] starting values only; sample the real sheets under the court lights.
+  sheet_hsv:
+    red:
+      - [0, 120, 80, 8, 255, 255]
+      - [172, 120, 80, 179, 255, 255]    # red wraps round the hue circle, so it needs two boxes
+    blue:
+      - [100, 120, 60, 130, 255, 255]
+    green:
+      - [45, 80, 50, 85, 255, 255]
+    yellow:
+      - [20, 100, 100, 35, 255, 255]
+
+# ---------------------------------------------------------------- walls
+walls:
+  ransac_threshold_m: 0.05 # a point within this distance of a line counts as part of the wall
+  ransac_iterations: 500   # random line guesses per wall
+  min_inliers: 50          # fewest points a wall needs to be accepted
+  size_warn_m: 0.03        # fitted court size differs from arena.yaml by more than this: warning
+  size_error_m: 0.10       # ... by more than this: error (usually drift)
+
+# ------------------------------------------------------------ landmarks
+landmarks:
+  wall_exclusion_band_m: 0.15      # ignore occupied cells this close to a wall when finding obstacles
+  min_obstacle_area_m2: 0.01       # smaller blobs are noise, not obstacles
+  cone_max_size_m: 0.45            # obstacles no wider than this are labelled cones, others boxes
+  sheet_min_points: 30             # fewest points a coloured patch needs to count as a sheet
+  sheet_min_area_frac: 0.4         # patch area must be at least this fraction of sheet_size_m squared
+  sheet_max_area_frac: 1.6         # ... and at most this fraction
+  heading_correction_warn_deg: 10.0 # warn if the declared heading is this far from a wall direction
+
+# ----------------------------------------------------------- visibility
+visibility:
+  yolo_range_m: 3.0        # [CHECK] farthest a standee can be classified; measure once YOLO is trained
+  hfov_deg: 110.0          # [CHECK] ZED2 horizontal field of view; confirm in the datasheet
+  fov_margin_deg: 10.0     # a face must be this far inside the edge of the view to count as seen
+  max_incidence_deg: 60.0  # largest angle between the line of sight and the face's outward direction
+
+# ----------------------------------------------------------- candidates
+candidates:
+  spacing_m: 0.25          # distance between candidate viewpoint positions
+  n_headings: 16           # headings tried at each position
+  face_length_m: 0.30      # obstacle outlines are cut into faces about this long
+  max_blind_fraction: 0.20 # error if more than this fraction of faces cannot be seen from anywhere
+
+# ------------------------------------------------------------------ ros
+ros:
+  update_rate_hz: 5.0      # how often viewpoint_manager checks which faces were seen
+  tf_max_age_s: 0.5        # skip a cycle if the newest pose is older than this
+  status_period_s: 5.0     # how often each node logs its status line
+  map_frame: map
+  odom_frame: odom
+  base_frame: base_link    # [CHECK] with: ros2 run tf2_tools view_frames
+  cloud_topic: /zed/zed_node/point_cloud/cloud_registered   # [CHECK] with: ros2 topic list

@@ -21,8 +21,12 @@ Standees always lean on obstacles, so searching means seeing every obstacle face
 | `test/conftest.py`, `test/test_errors.py` | Test setup (imports from source, no build needed) and the errors tests | Done |
 | `mapping_package/geometry.py` | Angles, quaternions, 2D poses and rigid transforms | Done |
 | `test/test_geometry.py` | Tests for `geometry.py` | Done |
+| `mapping_package/config.py` | Loads and validates the two YAML files into frozen dataclasses | Done |
+| `config/arena.yaml` | Court size, start zone and heading. Edit per competition day | Done |
+| `config/mapping.yaml` | Robot, grid, cloud, wall, landmark, visibility, candidate and ROS settings | Done |
+| `test/test_config.py` | Tests for `config.py` and the shipped YAML files | Done |
 
-Planned, in writing order: `config.py`, `grid.py`, `io_utils.py`, `cloud.py`, `premap_builder_node.py`, `walls.py`, `landmarks.py`, `faces.py`, `visibility.py`, `cover.py`, `premap_process.py`, `viewpoint_manager_node.py`.
+Planned, in writing order: `grid.py`, `io_utils.py`, `cloud.py`, `premap_builder_node.py`, `walls.py`, `landmarks.py`, `faces.py`, `visibility.py`, `cover.py`, `premap_process.py`, `viewpoint_manager_node.py`.
 
 ## Errors
 
@@ -67,6 +71,36 @@ to_judges = Rigid2D.from_quarter_turns(k).compose(shift)
 points_in_judges_frame = to_judges.apply(points_xy)    # shape (N, 2)
 ```
 
+## Configuration
+
+Two files in `config/`. Both are read by `config.py`, which checks every value before anything runs.
+
+| File | Holds | Edit when |
+|---|---|---|
+| `arena.yaml` | Court length and width, sheet size, start zone colour, heading colour | The court is measured, or the judges change the start zone |
+| `mapping.yaml` | Everything else, grouped by section: `robot`, `grid`, `cloud`, `walls`, `landmarks`, `visibility`, `candidates`, `ros` | A part is remeasured, or a threshold needs tuning |
+
+Rules the loader enforces:
+
+- Every key is required. There are no hidden defaults in the code, so the YAML is the single source of truth.
+- Unknown keys are rejected, with a suggestion for typos (`resoluton_m` gives "did you mean 'resolution_m'?").
+- Duplicate keys are rejected instead of the last one silently winning.
+- Booleans, NaN and infinity are rejected for numbers. Whole numbers are accepted for decimal fields.
+- Fields that depend on each other are checked together (for example `min_range_m` below `max_range_m`).
+- All problems are reported in one error, each with its full key, so one edit-and-retry fixes everything.
+- `check_compatible(arena, config)` checks the two files against each other (the grid must cover the court diagonal).
+
+Comments in the YAML mark each value: `[CHECK]` means unverified, measure or confirm it; `[TUNE]` means a starting value to adjust from test data. `court_length_m` and `court_width_m` are placeholders until the court is measured.
+
+```python
+from mapping_package.config import load_arena_config, load_mapping_config, check_compatible
+
+arena = load_arena_config('config/arena.yaml')
+config = load_mapping_config('config/mapping.yaml')
+check_compatible(arena, config)
+print(config.grid.resolution_m, arena.start_zone)
+
+```
 ## Design rule
 
 Only the two `scripts/*_node.py` files import `rclpy`. Everything in `mapping_package/` is plain Python and numpy, so it can be tested without ROS running.

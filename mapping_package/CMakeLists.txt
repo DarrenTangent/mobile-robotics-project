@@ -16,9 +16,9 @@ ament_python_install_package(${PROJECT_NAME})
 
 # Config and launch folders: uncomment once both contain files.
 # Git does not keep empty folders, so an empty one breaks a fresh clone.
-# install(DIRECTORY config launch
-#   DESTINATION share/${PROJECT_NAME}
-# )
+install(DIRECTORY config launch
+  DESTINATION share/${PROJECT_NAME}
+)
 
 if(BUILD_TESTING)
   # flake8, pep257, copyright, xmllint, lint_cmake
