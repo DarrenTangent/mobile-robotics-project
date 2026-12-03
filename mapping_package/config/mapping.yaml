@@ -13,6 +13,7 @@ robot:
   radius_m: 0.25           # [CHECK] radius of a circle around the whole car, measure it
   clearance_margin_m: 0.10 # extra gap kept between the car and obstacles when choosing viewpoints
   camera_height_m: 0.10    # [CHECK] camera height above the floor (project notes say about 10 cm)
+  # [CHECK] The code assumes the camera is level (no tilt); tilt is not modelled. Check it is mounted level.
   camera_x_m: 0.0          # [CHECK] camera position forward of base_link origin
   camera_y_m: 0.0          # [CHECK] camera position left of base_link origin
 
@@ -30,12 +31,12 @@ grid:
 # ---------------------------------------------------------------- cloud
 cloud:
   stride: 4                # keep every Nth point of the cloud
-  min_range_m: 0.3         # ignore points closer than this (ZED2 minimum depth)
+  min_range_m: 0.3         # [CHECK] ignore points closer than this; 0.3 m is from memory, confirm the ZED2 minimum depth
   max_range_m: 8.0         # [TUNE] ignore points farther than this (stereo depth gets noisy)
-  obstacle_z_min_m: 0.05   # obstacle points are this high above the floor or more
-  obstacle_z_max_m: 0.60   # ... and no higher than this
-  sheet_z_max_m: 0.04      # coloured sheet points are no higher than this above the floor
-  sheet_max_range_m: 2.5   # only use sheet points closer than this (seen almost edge-on from 10 cm)
+  obstacle_z_min_m: 0.05   # [CHECK] obstacle points are this high above the floor or more; keep above floor noise
+  obstacle_z_max_m: 0.60   # [CHECK] ... and no higher than this; compare with the real obstacle and standee heights
+  sheet_z_max_m: 0.04      # [TUNE] coloured sheet points are no higher than this above the floor
+  sheet_max_range_m: 2.5   # [TUNE] only use sheet points closer than this (seen almost edge-on from 10 cm)
   # Colour boxes in OpenCV HSV (H 0-179, S 0-255, V 0-255).
   # Each box is [h_min, s_min, v_min, h_max, s_max, v_max].
   # [TUNE] starting values only; sample the real sheets under the court lights.
@@ -52,17 +53,17 @@ cloud:
 
 # ---------------------------------------------------------------- walls
 walls:
-  ransac_threshold_m: 0.05 # a point within this distance of a line counts as part of the wall
+  ransac_threshold_m: 0.05 # [TUNE] a point within this distance of a line counts as part of the wall
   ransac_iterations: 500   # random line guesses per wall
   min_inliers: 50          # fewest points a wall needs to be accepted
-  size_warn_m: 0.03        # fitted court size differs from arena.yaml by more than this: warning
-  size_error_m: 0.10       # ... by more than this: error (usually drift)
+  size_warn_m: 0.03        # [TUNE] fitted court size differs from arena.yaml by more than this: warning
+  size_error_m: 0.10       # [TUNE] ... by more than this: error (usually drift)
 
 # ------------------------------------------------------------ landmarks
 landmarks:
   wall_exclusion_band_m: 0.15      # ignore occupied cells this close to a wall when finding obstacles
   min_obstacle_area_m2: 0.01       # smaller blobs are noise, not obstacles
-  cone_max_size_m: 0.45            # obstacles no wider than this are labelled cones, others boxes
+  cone_max_size_m: 0.45            # [CHECK] measure the real cones and boxes; obstacles no wider than this are labelled cones, others boxes
   sheet_min_points: 30             # fewest points a coloured patch needs to count as a sheet
   sheet_min_area_frac: 0.4         # patch area must be at least this fraction of sheet_size_m squared
   sheet_max_area_frac: 1.6         # ... and at most this fraction
@@ -87,7 +88,7 @@ ros:
   update_rate_hz: 5.0      # how often viewpoint_manager checks which faces were seen
   tf_max_age_s: 0.5        # skip a cycle if the newest pose is older than this
   status_period_s: 5.0     # how often each node logs its status line
-  map_frame: map
-  odom_frame: odom
+  map_frame: map           # [CHECK] must match the frame name Localisation and Navigation use
+  odom_frame: odom         # [CHECK] must match the odom frame the ZED or odometry publishes
   base_frame: base_link    # [CHECK] with: ros2 run tf2_tools view_frames
-  cloud_topic: /zed/zed_node/point_cloud/cloud_registered   # [CHECK] with: ros2 topic list
+  cloud_topic: /zed/zed_node/point_cloud/cloud_registered   # [CHECK] with: ros2 topic list; also check it has an rgb field and note its frame

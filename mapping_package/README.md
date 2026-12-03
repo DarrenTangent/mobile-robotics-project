@@ -29,8 +29,10 @@ Standees always lean on obstacles, so searching means seeing every obstacle face
 | `test/test_grid.py` | Tests for `grid.py` | Done |
 | `mapping_package/io_utils.py` | Atomic writes, hashes, YAML data files, and `raw_grid.npz` save and load | Done |
 | `test/test_io_utils.py` | Tests for `io_utils.py` | Done |
+| `mapping_package/cloud.py` | Filters one camera frame into obstacle points and colour-matched floor points | Done |
+| `test/test_cloud.py` | Tests for `cloud.py` | Done |
 
-Planned, in writing order: `cloud.py`, `premap_builder_node.py`, `walls.py`, `landmarks.py`, `faces.py`, `visibility.py`, `cover.py`, `premap_process.py`, `viewpoint_manager_node.py`.
+Planned, in writing order: `premap_builder_node.py`, `walls.py`, `landmarks.py`, `faces.py`, `visibility.py`, `cover.py`, `premap_process.py`, `viewpoint_manager_node.py`.
 
 ## Errors
 
@@ -64,7 +66,7 @@ All code in the package follows these, so values can be passed between modules w
 | `T.compose(U)` or `T @ U` | Applies `U` first, then `T` |
 | Quarter turns | `Rigid2D.from_quarter_turns(k)` is exact (no rounding error), so use it for the 90-degree alignment to the judges' frame |
 | Errors | `geometry` raises plain `ValueError`. The calling node adds the file, topic or step context |
-
+ 
 Typical use:
 
 ```python
@@ -166,8 +168,73 @@ save_raw_grid('premap/raw_grid.npz', grid, frame_id='odom')   # end of the prema
 grid = load_raw_grid('premap/raw_grid.npz').to_grid()          # start of premap_process
 ```
 
+## How the files fit together
 
+Solid boxes are built and tested. Dashed boxes are planned, following the agreed design.
+
+```mermaid
+flowchart TD
+    config["config.py<br/>reads the two YAML files"]
+    geometry["geometry.py<br/>angles and 2D transforms"]
+    errors["errors.py<br/>errors with hints"]
+    grid["grid.py<br/>log-odds occupancy map"]
+    io["io_utils.py<br/>save and load files"]
+    cloud["cloud.py<br/>filter and colour a frame"]
+    builder["premap_builder_node.py<br/>Phase 1: drive and record"]
+    raw[("raw_grid.npz")]
+    process["premap_process<br/>walls, landmarks, faces, cover"]
+    out[("prior_map, landmarks.yaml,<br/>viewpoints.yaml")]
+    manager["viewpoint_manager_node.py<br/>Phase 2: tracks unseen faces"]
+
+    config --> grid
+    geometry --> grid
+    config --> cloud
+    errors --> io
+    grid --> io
+    cloud --> builder
+    grid --> builder
+    io --> builder
+    builder --> raw
+    raw --> process
+    process --> out
+    out --> manager
+
+    classDef built fill:#E1F5EE,stroke:#0F6E56,color:#04342C
+    classDef planned fill:#F1EFE8,stroke:#5F5E5A,color:#2C2C2A,stroke-dasharray:5 4
+    class config,geometry,errors,grid,io,cloud built
+    class builder,raw,process,out,manager planned
 ```
+
+Only the two `*_node.py` files talk to ROS. Everything else is plain Python and numpy, so it is tested without ROS running.
+
+| File | What it does | Takes in | Gives out |
+|---|---|---|---|
+| `errors.py` | One error family (`ConfigError`, `DataFileError`, `WallFitError`, `LandmarkError`, `CoverageError`) that always prints message, context and hint the same way | A message, a hint and context values | An exception that names the file or step and says what to try |
+| `geometry.py` | Angle wrapping, quaternions, 2D poses and `Rigid2D` transforms, including exact quarter turns | Angles, quaternions, poses, points | Wrapped angles, transforms, moved points |
+| `config.py` | Loads and checks `arena.yaml` and `mapping.yaml`, reporting every problem at once | The two YAML files | Frozen settings objects (`config.grid`, `config.cloud`, ...), or one `ConfigError` |
+| `grid.py` | The map built while driving: free space is carved along each ray, hits mark cells occupied | A scan (hit points and sensor position) | Occupancy probabilities and free, occupied and unknown masks |
+| `io_utils.py` | Safe file writing, hashes, YAML data files, and `raw_grid.npz` save and load | Paths, data, a grid | Files on disk, or a `RawGrid` that rebuilds a `LogOddsGrid` |
+| `cloud.py` | Turns one camera frame into obstacle points and floor points matched to each sheet colour | Points `(N, 3)`, colours `(N, 3)`, the `cloud` settings, camera height | Obstacle x, y points, sheet x, y points per colour, and counts |
+| `premap_builder_node.py` (planned) | Phase 1. Runs while you drive: reads the camera cloud and odom, feeds `cloud.py` and `grid.py`, saves `raw_grid.npz` | ZED2 `PointCloud2`, odom TF | `raw_grid.npz` |
+| `walls.py`, `landmarks.py`, `faces.py`, `visibility.py`, `cover.py` (planned) | Fit the court walls, find sheets and obstacles, cut obstacles into faces, test what can be seen from where, pick the fewest viewpoints that cover every face | The grid and the settings | Walls, landmarks, faces, viewpoints |
+| `premap_process.py` (planned) | Command-line tool run after driving. Chains the five modules above and aligns the map to the judges' frame | `raw_grid.npz`, both YAML files | `prior_map.yaml` and `.pgm`, `landmarks.yaml`, `viewpoints.yaml`, a report |
+| `viewpoint_manager_node.py` (planned) | Phase 2. Every 0.2 s checks which faces have been seen and publishes the viewpoints that remain | The Phase 1 files, robot pose | `exploration/viewpoints`, the `mapping/reset_coverage` service |
+
+## Point cloud filtering
+
+`cloud.py` expects points in a camera-level frame (x forward, y left, z up, no tilt, origin at the camera). Height above the floor is `z + camera_height_m`, so a tilted camera or a wrong camera height shifts every height.
+
+| Step | Rule | Setting |
+|---|---|---|
+| 1 | Keep every Nth point | `cloud.stride` |
+| 2 | Drop NaN and infinite points | |
+| 3 | Drop points nearer or farther than the range limits (straight-line distance from the camera) | `min_range_m`, `max_range_m` |
+| 4 | Obstacle point: height within the band, edges included | `obstacle_z_min_m`, `obstacle_z_max_m` |
+| 5 | Floor point: height at most `sheet_z_max_m` (no lower limit) and range at most `sheet_max_range_m` | `sheet_z_max_m`, `sheet_max_range_m` |
+| 6 | Colour each floor point against the HSV boxes. A point inside two colours' boxes is dropped and counted as ambiguous | `sheet_hsv` |
+
+The node, not `cloud.py`, unpacks the camera message. `cloud.py` takes plain `uint8` red, green and blue values, so it does not depend on how the ZED2 packs its `rgb` field. HSV uses OpenCV's scale (hue 0 to 179) and matches OpenCV to within one unit, without needing OpenCV installed. Check the real packing and byte order before tuning any HSV range, otherwise a swapped red and blue would look like bad ranges.
+
 ## Design rule
 
 Only the two `scripts/*_node.py` files import `rclpy`. Everything in `mapping_package/` is plain Python and numpy, so it can be tested without ROS running.
@@ -195,4 +262,12 @@ colcon test --packages-select mapping_package && colcon test-result --verbose
 
 ## Troubleshooting
 
-Filled in as each file is added.
+Rows are added as problems are found. Add the exact message you saw.
+
+| Symptom | Cause | Fix |
+|---|---|---|
+| Editor reports "unknown symbol" on `from mapping_package import errors` | The outer and inner folders are both named `mapping_package`, so the editor sees a namespace package | Keep `pyrightconfig.json` in the outer package folder (`pythonVersion` 3.10, `include` list) |
+| A `ConfigError` header shows `...` and no file name | Not expected: paths are clipped at the start so the file name stays. If it happens, the path limit in `errors.py` was changed | Check `_MAX_PATH_CHARS` (120) and `_MAX_VALUE_CHARS` (80) in `errors.py` |
+| `DataFileError: ... do not match their stored hash` | `raw_grid.npz` was edited, or the copy was cut short | Re-run `premap_builder`, or copy the file again |
+| Sheet colours are never found, or red and blue look swapped | The camera colour bytes were unpacked in the wrong order, or the HSV boxes are untuned | Check the packed `rgb` layout on the Jetson first, then sample the real sheets under the court lights and edit `cloud.sheet_hsv` |
+| `colcon test` fails in `flake8` or `pep257` but `pytest` passes | ament has stricter rules (docstring layout D213, two blank lines, import order) | Run `colcon test-result --verbose` and fix the lines it lists |
