@@ -25,8 +25,10 @@ Standees always lean on obstacles, so searching means seeing every obstacle face
 | `config/arena.yaml` | Court size, start zone and heading. Edit per competition day | Done |
 | `config/mapping.yaml` | Robot, grid, cloud, wall, landmark, visibility, candidate and ROS settings | Done |
 | `test/test_config.py` | Tests for `config.py` and the shipped YAML files | Done |
+| `mapping_package/grid.py` | Log-odds occupancy grid: scan integration, free-space carving, free, occupied and unknown masks | Done |
+| `test/test_grid.py` | Tests for `grid.py` | Done |
 
-Planned, in writing order: `grid.py`, `io_utils.py`, `cloud.py`, `premap_builder_node.py`, `walls.py`, `landmarks.py`, `faces.py`, `visibility.py`, `cover.py`, `premap_process.py`, `viewpoint_manager_node.py`.
+Planned, in writing order: `io_utils.py`, `cloud.py`, `premap_builder_node.py`, `walls.py`, `landmarks.py`, `faces.py`, `visibility.py`, `cover.py`, `premap_process.py`, `viewpoint_manager_node.py`.
 
 ## Errors
 
@@ -60,7 +62,7 @@ All code in the package follows these, so values can be passed between modules w
 | `T.compose(U)` or `T @ U` | Applies `U` first, then `T` |
 | Quarter turns | `Rigid2D.from_quarter_turns(k)` is exact (no rounding error), so use it for the 90-degree alignment to the judges' frame |
 | Errors | `geometry` raises plain `ValueError`. The calling node adds the file, topic or step context |
- 
+
 Typical use:
 
 ```python
@@ -99,6 +101,38 @@ arena = load_arena_config('config/arena.yaml')
 config = load_mapping_config('config/mapping.yaml')
 check_compatible(arena, config)
 print(config.grid.resolution_m, arena.start_zone)
+```
+
+## Occupancy grid
+
+`LogOddsGrid` in `grid.py` is the map the premap builder fills while you drive. It is square, axis aligned and centred on a point you choose, in one fixed frame (odom during the premap run). Unobserved cells sit at probability 0.5.
+
+| Item | Behaviour |
+|---|---|
+| Cell indexing | Arrays are `[iy, ix]`. Cell `(ix, iy)` covers `x0 + ix * res` up to the next cell edge, where `origin_xy` is the lower left corner. A point exactly on an edge belongs to the upper cell |
+| One scan | Each cell gets at most one hit update and one miss update per scan, however many points land in it, so a dense cloud cannot saturate a cell in one frame |
+| Hit and free in one scan | A cell that is hit is never also marked free in the same scan |
+| Clamping | Log-odds stay between `p_min` and `p_max`, so a cell can always recover from noise |
+| Bad points | Non-finite points, points beyond `max_range_m` and points outside the grid are ignored, never an error |
+| Masks | `occupied_mask(p_occupied)` is at or above the threshold, `free_mask(p_free)` is at or below it, `unknown_mask(p_free, p_occupied)` is everything between, including unobserved cells |
+| Errors | Bad constructor or argument values raise plain `ValueError` |
+
+```python
+from mapping_package.config import load_mapping_config
+from mapping_package.geometry import Rigid2D
+from mapping_package.grid import LogOddsGrid
+
+config = load_mapping_config('config/mapping.yaml')
+grid = LogOddsGrid.from_config(config.grid)           # centred on the odom origin
+
+# One scan: points in the sensor frame, plus T_odom_sensor from TF.
+t_odom_sensor = Rigid2D.from_yaw(0.3, tx=1.0, ty=2.0)
+grid.integrate_cloud(t_odom_sensor, points_xy, max_range_m=config.cloud.max_range_m)
+
+occupied = grid.occupied_mask(config.grid.p_occupied)   # bool array, [iy, ix]
+```
+
+`integrate_scan(sensor_xy, hits_xy, max_range_m=...)` does the same for points already in the grid frame. `integrate_hits_only(hits_xy)` marks hits without carving free space, which suits the floor-level sheet points.
 
 ```
 ## Design rule
