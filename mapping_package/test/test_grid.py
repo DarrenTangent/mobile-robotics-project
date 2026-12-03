@@ -26,7 +26,7 @@ from mapping_package.config import load_mapping_config
 
 MAPPING_YAML = Path(__file__).resolve().parent.parent / 'config' / 'mapping.yaml'
 
-KW = dict(p_hit=0.7, p_miss=0.4, p_min=0.12, p_max=0.97)
+KW = {'p_hit': 0.7, 'p_miss': 0.4, 'p_min': 0.12, 'p_max': 0.97}
 
 
 def make(res=0.1, half=2.0, **over):
@@ -313,3 +313,30 @@ def test_bad_sensor():
     g = make()
     with pytest.raises(ValueError):
         g.integrate_scan((math.nan, 0), np.array([[1.0, 0.0]]), max_range_m=5)
+
+
+def test_properties_report_construction_values():
+    g = make(res=0.1, half=2.0, center_xy=(1.0, -2.0))
+    assert g.half_size_m == 2.0
+    assert g.model == (0.7, 0.4, 0.12, 0.97)
+    assert g.center_xy == pytest.approx((1.0, -2.0))
+
+
+def test_load_log_odds_round_trip():
+    a = make()
+    a.integrate_scan((0.05, 0.05), np.array([[1.05, 0.05]]), max_range_m=5)
+    b = make()
+    b.load_log_odds(a.log_odds)
+    assert np.array_equal(a.log_odds, b.log_odds)
+    a.integrate_hits_only(np.array([[0.5, 0.5]]))
+    assert not np.array_equal(a.log_odds, b.log_odds)  # b holds its own copy
+
+
+def test_load_log_odds_rejects_bad_input():
+    g = make()
+    with pytest.raises(ValueError):
+        g.load_log_odds(np.zeros((3, 3)))
+    bad = np.zeros((g.size, g.size))
+    bad[0, 0] = math.nan
+    with pytest.raises(ValueError):
+        g.load_log_odds(bad)

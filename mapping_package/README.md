@@ -27,8 +27,10 @@ Standees always lean on obstacles, so searching means seeing every obstacle face
 | `test/test_config.py` | Tests for `config.py` and the shipped YAML files | Done |
 | `mapping_package/grid.py` | Log-odds occupancy grid: scan integration, free-space carving, free, occupied and unknown masks | Done |
 | `test/test_grid.py` | Tests for `grid.py` | Done |
+| `mapping_package/io_utils.py` | Atomic writes, hashes, YAML data files, and `raw_grid.npz` save and load | Done |
+| `test/test_io_utils.py` | Tests for `io_utils.py` | Done |
 
-Planned, in writing order: `io_utils.py`, `cloud.py`, `premap_builder_node.py`, `walls.py`, `landmarks.py`, `faces.py`, `visibility.py`, `cover.py`, `premap_process.py`, `viewpoint_manager_node.py`.
+Planned, in writing order: `cloud.py`, `premap_builder_node.py`, `walls.py`, `landmarks.py`, `faces.py`, `visibility.py`, `cover.py`, `premap_process.py`, `viewpoint_manager_node.py`.
 
 ## Errors
 
@@ -115,6 +117,7 @@ print(config.grid.resolution_m, arena.start_zone)
 | Clamping | Log-odds stay between `p_min` and `p_max`, so a cell can always recover from noise |
 | Bad points | Non-finite points, points beyond `max_range_m` and points outside the grid are ignored, never an error |
 | Masks | `occupied_mask(p_occupied)` is at or above the threshold, `free_mask(p_free)` is at or below it, `unknown_mask(p_free, p_occupied)` is everything between, including unobserved cells |
+| Restoring | `load_log_odds(array)` replaces the stored values (used when loading `raw_grid.npz`). `model`, `half_size_m`, `center_xy` and `origin_xy` report how the grid was built |
 | Errors | Bad constructor or argument values raise plain `ValueError` |
 
 ```python
@@ -133,6 +136,36 @@ occupied = grid.occupied_mask(config.grid.p_occupied)   # bool array, [iy, ix]
 ```
 
 `integrate_scan(sensor_xy, hits_xy, max_range_m=...)` does the same for points already in the grid frame. `integrate_hits_only(hits_xy)` marks hits without carving free space, which suits the floor-level sheet points.
+
+## Data files and raw grid
+
+`io_utils.py` holds the file helpers every later step uses. Every failure is a `DataFileError` that names the file and says what to try.
+
+| Function | Does |
+|---|---|
+| `atomic_write_bytes(path, data)` | Writes through a temporary file and renames it, so a crash or power loss never leaves half a file. Creates parent folders |
+| `array_sha256(array)`, `file_sha256(path)` | Fingerprints used to tie the output files of one premap run together |
+| `load_yaml(path)`, `save_yaml(path, data)` | YAML data files (`landmarks.yaml`, `viewpoints.yaml`, reports). `save_yaml` keeps key order and converts numpy values and tuples for you |
+| `plain(value)` | The converter behind `save_yaml`: numpy scalars and arrays, tuples and paths become plain YAML types |
+| `save_raw_grid(path, grid, frame_id=...)`, `load_raw_grid(path)` | Write and read `raw_grid.npz`. `load_raw_grid` returns a `RawGrid`, and `.to_grid()` rebuilds a `LogOddsGrid` |
+
+`raw_grid.npz` stores the log-odds array and the grid metadata only: frame name, resolution, half size, lower left corner, the four update probabilities, a format version and a hash of the array. It does **not** store a start pose. The start position on competition day can differ from where the premap run began, so the start pose is recorded when a run starts.
+
+`load_raw_grid` refuses the file with a `DataFileError` when:
+
+- the file is missing, truncated, or not a valid archive (pickled objects are never loaded);
+- keys are missing or extra (all of them are listed in one error);
+- the format version differs from the code, which means re-running `premap_builder`;
+- the log-odds do not match the stored hash, meaning the file was edited or corrupted;
+- the metadata does not describe a valid grid, for example a resolution that does not fit the array.
+
+```python
+from mapping_package.io_utils import load_raw_grid, save_raw_grid
+
+save_raw_grid('premap/raw_grid.npz', grid, frame_id='odom')   # end of the premap run
+grid = load_raw_grid('premap/raw_grid.npz').to_grid()          # start of premap_process
+```
+
 
 ```
 ## Design rule

@@ -101,6 +101,8 @@ class LogOddsGrid:
             raise ValueError('center_xy must be finite')
 
         self._res = resolution_m
+        self._half = half_size_m
+        self._model = (p_hit, p_miss, p_min, p_max)
         self._n = int(math.ceil(2.0 * half_size_m / resolution_m))  # noqa: RUF046
         extent = self._n * resolution_m
         self._x0 = cx - extent / 2.0
@@ -143,6 +145,38 @@ class LogOddsGrid:
     def origin_xy(self) -> tuple[float, float]:
         """World position of the lower left corner of cell (0, 0)."""
         return (self._x0, self._y0)
+
+    @property
+    def half_size_m(self) -> float:
+        """Return the half size in metres that the grid was built with."""
+        return self._half
+
+    @property
+    def model(self) -> tuple[float, float, float, float]:
+        """Return (p_hit, p_miss, p_min, p_max), the update model in use."""
+        return self._model
+
+    @property
+    def center_xy(self) -> tuple[float, float]:
+        """Return the world position of the grid centre."""
+        extent = self._n * self._res
+        return (self._x0 + extent / 2.0, self._y0 + extent / 2.0)
+
+    def load_log_odds(self, array: np.ndarray) -> None:
+        """
+        Replace the stored log-odds, for restoring a saved grid.
+
+        Inputs:  array of shape (size, size), indexed [iy, ix], all finite.
+        Outputs: none. The grid keeps its own float32 copy of the values.
+        Errors:  ValueError if the shape is wrong or any value is not finite.
+        """
+        arr = np.asarray(array, dtype=np.float32)
+        if arr.shape != (self._n, self._n):
+            raise ValueError(f'log-odds must have shape {(self._n, self._n)}, '
+                             f'got {arr.shape}')
+        if not np.isfinite(arr).all():
+            raise ValueError('log-odds contain NaN or infinity')
+        self._log_odds = arr.copy()
 
     @property
     def log_odds(self) -> np.ndarray:
