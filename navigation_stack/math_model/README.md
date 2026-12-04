@@ -85,6 +85,8 @@ The CSV values are **made-up examples** so the scripts run. Replace them with me
 
 Use at least 3 points per model, spread across the speeds we'll actually drive at. 5 or more is better.
 
+The [vehicle_calibration](../vehicle_calibration/) package automates all of the steps below. It drives supervised runs at a list of speeds and writes these CSVs for you. Do it by hand only if that package can't drive the car yet.
+
 - **Turning radius:** hold full steering lock at a constant speed (from odometry) and let the car drive a full circle. Measure the diameter with tape and halve it. Repeat at several speeds.
 - **Acceleration:** from a standstill, give full throttle and log speed against time (ZED odometry or a ROS bag). Take pairs of samples: `a = (v2 − v1)/(t2 − t1)` at `v = (v1 + v2)/2`.
 - **Deceleration:** cruise at a speed, then command a stop. Use the same calculation and enter **positive** magnitudes.

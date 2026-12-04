@@ -17,6 +17,7 @@ Built on **ROS 2 Nav2** with:
 | Folder | What it holds |
 | --- | --- |
 | [first_responder_navigation/](first_responder_navigation/) | The ROS 2 Humble package: Nav2 config, launch, Cost Service, keep-out mask and localisation watchdog |
+| [vehicle_calibration/](vehicle_calibration/) | ROS 2 package that drives supervised test runs and records the measured points for `math_model/` |
 | [math_model/](math_model/) | Fits turning-radius, acceleration and deceleration curves from measured points, to tune the Nav2 parameters |
 | [hybrid_astar/](hybrid_astar/) | Python prototype of the Smac Hybrid-A* planner (forward-only Dubins) with random test arenas, for tuning and testing planner parameters without ROS |
 

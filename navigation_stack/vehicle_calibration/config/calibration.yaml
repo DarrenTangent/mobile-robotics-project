@@ -1,0 +1,37 @@
+# Calibration runs for ../math_model. One run per entry in `speeds`.
+# Override anything on the command line, e.g.  -p test:=turn  -p speeds:="[0.4, 0.8]"
+
+calibration_runner:
+  ros__parameters:
+    test: straight                # straight (accel + brake curves) | turn (turning radius)
+    speeds: [0.3, 0.6, 0.9, 1.2]  # m/s commanded, one run each: these are the speed intervals
+    cmd_topic: cmd_vel            # TBD: the car driver's command topic (geometry_msgs/Twist assumed)
+    odom_topic: odom              # TBD: odometry topic, e.g. from the ZED
+    speed_source: twist           # twist, or position if the odometry twist is always zero
+    output_dir: ~/calibration     # raw runs in runs/, points in *.csv next to it
+    control_rate: 20.0            # Hz
+    preroll_s: 1.0                # s standing still before each run (checks the car is stopped)
+
+    # straight runs: accelerate -> hold speed -> brake
+    max_distance: 5.0             # m of clear straight floor in front of the car
+    brake_margin: 1.5             # m kept for stopping: brakes at max_distance - brake_margin
+    cruise_s: 1.0                 # s held at speed before braking
+    plateau_tol: 0.03             # m/s spread over 0.5 s that counts as "at speed"
+    max_accel_s: 6.0              # s, give up waiting for a plateau
+
+    # turn runs: full steering lock at constant speed
+    full_lock_curvature: 5.0      # 1/m; angular.z = speed x this. TBD: large enough to hit full lock in the driver
+    turn_direction: left          # left | right (measure both: they often differ)
+    turn_duration: 12.0           # s, aim for at least one full circle
+    max_offset: 3.0               # m from the start before aborting (steering not working)
+
+    # safety
+    odom_timeout: 0.3             # s without odometry -> abort and stop
+    stop_timeout: 5.0             # s to wait for the car to stop after braking
+
+    # analysis: the sampling intervals of the output points
+    time_interval: 0.25           # s between speed-vs-time points
+    speed_interval: 0.2           # m/s width of each acceleration / deceleration band
+    stop_speed: 0.03              # m/s counts as stopped
+    smooth_s: 0.10                # s moving average on speed
+    turn_settle_s: 1.5            # s ignored at the start of a turn
