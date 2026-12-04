@@ -65,4 +65,4 @@ The arena frame here has its origin at the lower-left corner and is a convenienc
 
 - Smooth paths (Nav2 has a smoother, but this prototype doesn't).
 - Load a real `/map` from a ROS bag instead of generated arenas.
-- Build the Cost Service on top of this: a time-weighted Dijkstra over the costmap, combined with `dubins.shortest_length` divided by speed.
+- The Cost Service is built in [../first_responder_navigation](../first_responder_navigation/). It uses a copy of `dubins.py`, so keep the two identical (a test checks this).

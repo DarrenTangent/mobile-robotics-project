@@ -1,0 +1,55 @@
+# Car, site and integration values for the navigation stack.
+#
+# This is the ONE file for values that are measured on the car or not yet
+# agreed with the team. Everything marked TBD is a PLACEHOLDER: measure or
+# agree it before trusting the car near anything. params.py copies these into
+# nav2_params.yaml wherever that file says "${...}", and refuses to launch if
+# a CLAUDE.md rule is broken (see README.md).
+
+vehicle:
+  length: 0.45                  # m, TBD: bumper to bumper
+  width: 0.30                   # m, TBD: widest point incl. wheels
+  base_link_to_center: 0.15     # m, TBD: base_link (rear axle) -> footprint centre, + is forward
+  footprint_padding: 0.05       # m, margin on every side; width/2 + padding must stay < 0.4
+  minimum_turning_radius: 0.90  # m, TBD: R(v_max) from math_model, plus a margin
+
+speeds:                         # from ../math_model fits, TBD until measured
+  max_linear_vel: 0.5           # m/s, TBD: moderate cruise speed for RPP
+  max_accel: 0.5                # m/s^2, TBD: a0 from fit_acceleration.py
+  max_decel: 0.8                # m/s^2, TBD: d0 from fit_acceleration.py (braking)
+  command_latency: 0.2          # s, TBD: command -> wheels reaction time
+  backup_speed: 0.05            # m/s, slow reverse for recovery only (camera is blind behind)
+
+frames:
+  map: map                      # agreed: contracts README
+  odom: odom                    # agreed: contracts README
+  base_link: base_link          # agreed: contracts README
+
+topics:
+  map: /map                     # agreed: absolute, from Mapping
+  pose: localization/pose       # agreed: from Localisation (watchdog input)
+  exit_clue: perception/exit_clue  # agreed: from Perception (keep-out lift)
+  odom: odom                    # TBD: odometry topic (e.g. ZED visual odometry)
+  pointcloud: /zed/zed_node/point_cloud/cloud_registered  # TBD: depends on the ZED launch
+  cmd_vel_out: cmd_vel          # TBD: what the car driver subscribes to (Twist assumed)
+
+# Collision Monitor polygons, built around the footprint above.
+collision_monitor:
+  stop_front_extension: 0.30    # m past the front bumper; must cover latency + braking distance (checked)
+  slowdown_front_extension: 0.60  # m past the front bumper
+  side_margin: 0.05             # m beyond the padded sides
+  slowdown_ratio: 0.3           # speed multiplier inside the slowdown polygon
+
+# Arena in the map frame. Zone positions are computed from these at launch;
+# the start zone and arena origin are launch arguments on the day.
+arena:
+  width: 7.0                    # m, along the arena's own x
+  length: 10.0                  # m, along the arena's own y
+  zone_size: 1.5                # m, square corner zones
+  exit_margin: 0.15             # m, kept between the car and the zone edge at the exit goal
+  origin_in_map: [0.0, 0.0, 0.0]  # TBD: [x, y, yaw] of the arena's bottom-left corner in map
+  corners:                      # TBD: which colour is in which corner (seen from the origin)
+    bottom_left: red
+    bottom_right: blue
+    top_left: green
+    top_right: yellow
