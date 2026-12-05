@@ -1,0 +1,12 @@
+# Paths resolve relative to the dataset directory when used by Ultralytics.
+path: data/dataset
+train: images/train
+val: images/val
+test: images/test
+names:
+  0: SAFE
+  1: INJURED
+  2: HOSTAGE
+  3: THREAT
+  4: star          # coloured star on a card; colour read separately (HSV) -> which floor square
+  5: floor_square  # R/Y/G/B exit squares on the floor; the exit is the square matching the star colour
