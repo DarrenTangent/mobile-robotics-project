@@ -58,11 +58,11 @@ __all__ = [
     'CandidatesConfig',
     'CloudConfig',
     'GridConfig',
-    'HsvRanges',
     'LandmarksConfig',
     'MappingConfig',
     'RobotConfig',
     'RosConfig',
+    'SheetsConfig',
     'VisibilityConfig',
     'WallsConfig',
     'arena_config_from_dict',
@@ -72,13 +72,9 @@ __all__ = [
     'mapping_config_from_dict',
 ]
 
-# The four coloured corner sheets.
+# The four coloured corner sheets.  Also the only valid sheet labels: every
+# YOLO class in ``sheets.yolo_classes`` maps to one of these.
 COLOURS = ('red', 'blue', 'green', 'yellow')
-
-# [h_min, s_min, v_min, h_max, s_max, v_max] in OpenCV HSV.
-# typing.Tuple, not tuple[...]: this alias is evaluated at import time and
-# Foxy runs Python 3.8, where the built-in tuple cannot be subscripted.
-HsvBox = Tuple[int, int, int, int, int, int]
 
 _HINT = (
     'every key is required and the code has no hidden defaults; '
@@ -241,27 +237,41 @@ def _parse(cls: type, data: Any, source: Any) -> Any:
     return obj
 
 
-def _parse_hsv_boxes(value: Any) -> tuple[HsvBox, ...]:
-    """Check a list of HSV boxes for one colour."""
-    form = '[h_min, s_min, v_min, h_max, s_max, v_max]'
-    if not isinstance(value, (list, tuple)) or not value:
-        raise _Invalid(f'must be a non-empty list of {form} boxes, got {_show(value)}')
-    boxes = []
-    for index, box in enumerate(value):
-        is_box = (
-            isinstance(box, (list, tuple)) and len(box) == 6
-            and all(isinstance(v, int) and not isinstance(v, bool) for v in box))
-        if not is_box:
-            raise _Invalid(f'box {index} must be 6 whole numbers {form}, got {_show(box)}')
-        h_min, s_min, v_min, h_max, s_max, v_max = box
-        for name, low, high, limit in (
-                ('h', h_min, h_max, 179), ('s', s_min, s_max, 255), ('v', v_min, v_max, 255)):
-            if not 0 <= low <= high <= limit:
-                raise _Invalid(
-                    f'box {index} needs 0 <= {name}_min <= {name}_max <= {limit}, '
-                    f'got {low} and {high}')
-        boxes.append((h_min, s_min, v_min, h_max, s_max, v_max))
-    return tuple(boxes)
+def _parse_yolo_classes(value: Any) -> Tuple[Tuple[str, str], ...]:
+    """
+    Check the YOLO class name to sheet colour map.
+
+    Input:   the YAML mapping, e.g. ``{red_sheet: red, blue_sheet: blue}``.
+    Output:  ``((class_name, colour), ...)`` in file order.  A tuple of pairs,
+             not a dict, so the frozen config stays hashable.
+    Errors:  ``_Invalid`` if it is not a non-empty mapping, a class name is
+             not text, a colour is not one of ``COLOURS``, or a colour has no
+             class (every corner sheet must be detectable).  Several classes
+             may share one colour.
+    """
+    if not isinstance(value, Mapping) or not value:
+        raise _Invalid(
+            f'must be a non-empty mapping of YOLO class name to colour, got {_show(value)}')
+    pairs = []
+    for name, colour in value.items():
+        if not isinstance(name, str):
+            raise _Invalid(
+                f'class name {_show(name)} must be text; quote a numeric class id, '
+                f"e.g. '0': red")
+        if not name or name != name.strip():
+            raise _Invalid(
+                f'class name {_show(name)} must be non-empty without leading or trailing spaces')
+        if colour not in COLOURS:
+            raise _Invalid(
+                "class '{}' maps to {}, must be one of {}{}".format(
+                    name, _show(colour), ', '.join(COLOURS), _suggest(colour, COLOURS)))
+        pairs.append((name, colour))
+    used = {colour for _, colour in pairs}
+    missing = [colour for colour in COLOURS if colour not in used]
+    if missing:
+        raise _Invalid(
+            f"no class maps to {', '.join(missing)}; every corner sheet colour needs a class")
+    return tuple(pairs)
 
 
 # ------------------------------------------------------------------- schema
@@ -300,52 +310,41 @@ class GridConfig:
 
 
 @dataclasses.dataclass(frozen=True)
-class HsvRanges:
-    """HSV colour boxes for each corner sheet colour."""
-
-    red: Tuple[HsvBox, ...] = _f(parser=_parse_hsv_boxes)
-    blue: Tuple[HsvBox, ...] = _f(parser=_parse_hsv_boxes)
-    green: Tuple[HsvBox, ...] = _f(parser=_parse_hsv_boxes)
-    yellow: Tuple[HsvBox, ...] = _f(parser=_parse_hsv_boxes)
-
-    def for_colour(self, colour: str) -> Tuple[HsvBox, ...]:
-        """Return the HSV boxes for one of ``COLOURS``."""
-        if colour not in COLOURS:
-            raise ValueError(f'unknown colour {colour!r}, expected one of {COLOURS}')
-        return getattr(self, colour)
-
-
-@dataclasses.dataclass(frozen=True)
 class CloudConfig:
-    """Point cloud filtering and corner sheet colour detection."""
+    """Point cloud filtering into obstacle points (no upper height limit)."""
 
     stride: int = _f(ge=1, le=50)
     min_range_m: float = _f(ge=0.0, le=5.0)
     max_range_m: float = _f(gt=0.5, le=40.0)
     obstacle_z_min_m: float = _f(ge=0.0, le=2.0)
-    obstacle_z_max_m: float = _f(gt=0.0, le=3.0)
-    sheet_z_max_m: float = _f(ge=0.0, le=0.5)
-    sheet_max_range_m: float = _f(gt=0.0, le=40.0)
-    sheet_hsv: HsvRanges
 
     def _cross_check(self) -> list[str]:
-        problems = []
         if self.min_range_m >= self.max_range_m:
-            problems.append(
-                f'min_range_m ({self.min_range_m}) must be below max_range_m ({self.max_range_m})')
-        if self.obstacle_z_min_m >= self.obstacle_z_max_m:
-            problems.append(
-                f'obstacle_z_min_m ({self.obstacle_z_min_m}) must be below '
-                f'obstacle_z_max_m ({self.obstacle_z_max_m})')
-        if self.sheet_z_max_m > self.obstacle_z_min_m:
-            problems.append(
-                f'sheet_z_max_m ({self.sheet_z_max_m}) must not exceed obstacle_z_min_m '
-                f'({self.obstacle_z_min_m}), or sheets would be mapped as obstacles')
-        if self.sheet_max_range_m > self.max_range_m:
-            problems.append(
-                f'sheet_max_range_m ({self.sheet_max_range_m}) must not exceed '
-                f'max_range_m ({self.max_range_m})')
-        return problems
+            return [
+                f'min_range_m ({self.min_range_m}) must be below max_range_m ({self.max_range_m})'
+            ]
+        return []
+
+
+@dataclasses.dataclass(frozen=True)
+class SheetsConfig:
+    """Which YOLO detections are corner sheets, and how sure YOLO must be."""
+
+    yolo_classes: Tuple[Tuple[str, str], ...] = _f(parser=_parse_yolo_classes)
+    min_confidence: float = _f(gt=0.0, lt=1.0)
+
+    def colour_of(self, class_name: str) -> str | None:
+        """
+        Return the sheet colour for a YOLO class name.
+
+        Input:  the class name exactly as the detector reports it.
+        Output: one of ``COLOURS``, or None when the class is not a sheet
+                (a standee, for example).
+        """
+        for name, colour in self.yolo_classes:
+            if name == class_name:
+                return colour
+        return None
 
 
 @dataclasses.dataclass(frozen=True)
@@ -446,6 +445,7 @@ class MappingConfig:
     robot: RobotConfig
     grid: GridConfig
     cloud: CloudConfig
+    sheets: SheetsConfig
     walls: WallsConfig
     landmarks: LandmarksConfig
     visibility: VisibilityConfig

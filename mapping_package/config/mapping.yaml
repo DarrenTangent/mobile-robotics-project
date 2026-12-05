@@ -13,7 +13,7 @@ robot:
   radius_m: 0.25           # [CHECK] radius of a circle around the whole car, measure it
   clearance_margin_m: 0.10 # extra gap kept between the car and obstacles when choosing viewpoints
   camera_height_m: 0.10    # [CHECK] camera height above the floor (project notes say about 10 cm)
-  # [CHECK] The code assumes the camera is level (no tilt); tilt is not modelled. Check it is mounted level.
+  # [CHECK] Measure the camera tilt too. The premap builder removes roll and pitch using TF, which needs the ZED odom to be gravity aligned (unverified).
   camera_x_m: 0.0          # [CHECK] camera position forward of base_link origin
   camera_y_m: 0.0          # [CHECK] camera position left of base_link origin
 
@@ -30,26 +30,23 @@ grid:
 
 # ---------------------------------------------------------------- cloud
 cloud:
-  stride: 4                # keep every Nth point of the cloud
-  min_range_m: 0.3         # [CHECK] ignore points closer than this; 0.3 m is from memory, confirm the ZED2 minimum depth
+  stride: 4                # [TUNE] keep every Nth point; the ZED cloud is only 320x180, so 1 may suit better
+  min_range_m: 0.3         # [CHECK] ignore points closer than this; 0.3 m is from memory, confirm the ZED 2i minimum depth
   max_range_m: 8.0         # [TUNE] ignore points farther than this (stereo depth gets noisy)
-  obstacle_z_min_m: 0.05   # [CHECK] obstacle points are this high above the floor or more; keep above floor noise
-  obstacle_z_max_m: 0.60   # [CHECK] ... and no higher than this; compare with the real obstacle and standee heights
-  sheet_z_max_m: 0.04      # [TUNE] coloured sheet points are no higher than this above the floor
-  sheet_max_range_m: 2.5   # [TUNE] only use sheet points closer than this (seen almost edge-on from 10 cm)
-  # Colour boxes in OpenCV HSV (H 0-179, S 0-255, V 0-255).
-  # Each box is [h_min, s_min, v_min, h_max, s_max, v_max].
-  # [TUNE] starting values only; sample the real sheets under the court lights.
-  sheet_hsv:
-    red:
-      - [0, 120, 80, 8, 255, 255]
-      - [172, 120, 80, 179, 255, 255]    # red wraps round the hue circle, so it needs two boxes
-    blue:
-      - [100, 120, 60, 130, 255, 255]
-    green:
-      - [45, 80, 50, 85, 255, 255]
-    yellow:
-      - [20, 100, 100, 35, 255, 255]
+  obstacle_z_min_m: 0.05   # [TUNE] points this high above the floor or more are obstacles (no upper limit: the map is 2D); keep above floor noise
+
+# --------------------------------------------------------------- sheets
+# Corner sheets are found by the YOLO model, not from the point cloud.
+sheets:
+  # YOLO class name -> sheet colour. Every colour needs at least one class;
+  # classes not listed (standees, for example) are ignored. Quote numeric ids ('0': red).
+  # [CHECK] placeholder names: copy the exact class names from the YOLO model.
+  yolo_classes:
+    red_sheet: red
+    blue_sheet: blue
+    green_sheet: green
+    yellow_sheet: yellow
+  min_confidence: 0.5      # [TUNE] ignore sheet detections below this YOLO confidence
 
 # ---------------------------------------------------------------- walls
 walls:
@@ -64,6 +61,8 @@ landmarks:
   wall_exclusion_band_m: 0.15      # ignore occupied cells this close to a wall when finding obstacles
   min_obstacle_area_m2: 0.01       # smaller blobs are noise, not obstacles
   cone_max_size_m: 0.45            # [CHECK] measure the real cones and boxes; obstacles no wider than this are labelled cones, others boxes
+  # The three sheet_ keys below describe point-cloud colour patches, which YOLO replaced.
+  # Nothing reads them yet; they are replaced when landmarks.py is written.
   sheet_min_points: 30             # fewest points a coloured patch needs to count as a sheet
   sheet_min_area_frac: 0.4         # patch area must be at least this fraction of sheet_size_m squared
   sheet_max_area_frac: 1.6         # ... and at most this fraction
@@ -72,7 +71,7 @@ landmarks:
 # ----------------------------------------------------------- visibility
 visibility:
   yolo_range_m: 3.0        # [CHECK] farthest a standee can be classified; measure once YOLO is trained
-  hfov_deg: 110.0          # [CHECK] ZED2 horizontal field of view; confirm in the datasheet
+  hfov_deg: 110.0          # [CHECK] ZED 2i horizontal field of view; 110 is for the 2.1 mm lens, confirm which lens is fitted
   fov_margin_deg: 10.0     # a face must be this far inside the edge of the view to count as seen
   max_incidence_deg: 60.0  # largest angle between the line of sight and the face's outward direction
 

@@ -102,22 +102,26 @@ def test_shipped_values_have_the_right_types():
     assert type(config.grid.half_size_m) is float
     assert type(config.cloud.stride) is int
     assert type(config.ros.map_frame) is str
-    for colour in COLOURS:
-        boxes = config.cloud.sheet_hsv.for_colour(colour)
-        assert isinstance(boxes, tuple) and boxes
-        assert all(isinstance(box, tuple) and len(box) == 6 for box in boxes)
+    assert isinstance(config.sheets.yolo_classes, tuple)
+    assert all(isinstance(pair, tuple) and len(pair) == 2 for pair in config.sheets.yolo_classes)
 
 
-def test_every_colour_has_hsv_boxes_and_red_wraps():
-    hsv = load_mapping_config(MAPPING_YAML).cloud.sheet_hsv
-    assert len(hsv.red) == 2
-    assert hsv.for_colour('blue') == hsv.blue
+def test_shipped_sheet_classes_cover_every_colour():
+    sheets = load_mapping_config(MAPPING_YAML).sheets
+    assert {colour for _, colour in sheets.yolo_classes} == set(COLOURS)
 
 
-def test_for_colour_rejects_unknown_colour():
-    hsv = load_mapping_config(MAPPING_YAML).cloud.sheet_hsv
-    with pytest.raises(ValueError, match='purple'):
-        hsv.for_colour('purple')
+def test_colour_of_maps_known_classes_and_ignores_others():
+    sheets = load_mapping_config(MAPPING_YAML).sheets
+    for name, colour in sheets.yolo_classes:
+        assert sheets.colour_of(name) == colour
+    assert sheets.colour_of('standee') is None
+    assert sheets.colour_of('') is None
+
+
+def test_configs_are_hashable():
+    # Frozen configs are hashed when cached or put in sets; a dict field would break this.
+    assert hash(load_mapping_config(MAPPING_YAML)) == hash(load_mapping_config(MAPPING_YAML))
 
 
 def test_configs_are_frozen():
@@ -216,29 +220,58 @@ def test_text_choice_suggests_the_closest_match(arena_data):
     assert "did you mean 'red'" in err.message
 
 
+ALL_FOUR = {'r': 'red', 'b': 'blue', 'g': 'green', 'y': 'yellow'}
+
+
 @pytest.mark.parametrize('value, expected', [
-    ([], 'non-empty list'),
-    ('red', 'non-empty list'),
-    (None, 'non-empty list'),
-    ([[1, 2, 3]], 'box 0 must be 6 whole numbers'),
-    ([[0, 0, 0, 1, 1, 1.5]], 'box 0 must be 6 whole numbers'),
-    ([[0, 0, 0, 1, 1, True]], 'box 0 must be 6 whole numbers'),
-    ([[0, 0, 0, 300, 255, 255]], 'h_min <= h_max <= 179'),
-    ([[10, 0, 0, 5, 255, 255]], 'h_min <= h_max <= 179'),
-    ([[0, 0, 0, 10, 300, 255]], 's_min <= s_max <= 255'),
-    ([[0, 0, 0, 10, 255, -1]], 'v_min <= v_max <= 255'),
-    ([[0, 0, 0, 10, 255, 255], [1, 2]], 'box 1 must be 6 whole numbers'),
+    ({}, 'non-empty mapping'),
+    (None, 'non-empty mapping'),
+    ('red_sheet', 'non-empty mapping'),
+    ([['r', 'red']], 'non-empty mapping'),
+    ({**ALL_FOUR, 0: 'red'}, "quote a numeric class id"),
+    ({**ALL_FOUR, '': 'red'}, 'must be non-empty'),
+    ({**ALL_FOUR, ' r2': 'red'}, 'leading or trailing spaces'),
+    ({**ALL_FOUR, 'p': 'purple'}, "class 'p' maps to 'purple', must be one of"),
+    ({**ALL_FOUR, 'n': None}, "class 'n' maps to None"),
+    ({**ALL_FOUR, 'gr': 'gren'}, "did you mean 'green'"),
+    ({'r': 'red', 'b': 'blue'}, 'no class maps to green, yellow'),
 ])
-def test_bad_hsv_boxes_are_reported(mapping_data, value, expected):
+def test_bad_yolo_classes_are_reported(mapping_data, value, expected):
     err = problems_of(
-        mapping_config_from_dict, set_path(mapping_data, 'cloud.sheet_hsv.blue', value))
-    assert 'cloud.sheet_hsv.blue' in err.message
+        mapping_config_from_dict, set_path(mapping_data, 'sheets.yolo_classes', value))
+    assert 'sheets.yolo_classes' in err.message
     assert expected in err.message
 
 
-def test_hsv_boxes_accept_tuples(mapping_data):
-    data = set_path(mapping_data, 'cloud.sheet_hsv.blue', [(100, 120, 60, 130, 255, 255)])
-    assert mapping_config_from_dict(data).cloud.sheet_hsv.blue == ((100, 120, 60, 130, 255, 255),)
+def test_yolo_classes_keep_file_order_and_allow_shared_colours(mapping_data):
+    classes = {'r': 'red', 'r_far': 'red', 'b': 'blue', 'g': 'green', 'y': 'yellow'}
+    sheets = mapping_config_from_dict(
+        set_path(mapping_data, 'sheets.yolo_classes', classes)).sheets
+    assert sheets.yolo_classes == tuple(classes.items())
+    assert sheets.colour_of('r_far') == 'red'
+
+
+def test_numeric_class_ids_work_when_quoted(mapping_data):
+    classes = yaml.safe_load("{'0': red, '1': blue, '2': green, '3': yellow}")
+    data = set_path(mapping_data, 'sheets.yolo_classes', classes)
+    assert mapping_config_from_dict(data).sheets.colour_of('2') == 'green'
+
+
+@pytest.mark.parametrize('value, expected', [
+    (0.0, '> 0.0'), (1.0, '< 1.0'), ('high', 'must be a number')])
+def test_bad_min_confidence_is_reported(mapping_data, value, expected):
+    err = problems_of(
+        mapping_config_from_dict, set_path(mapping_data, 'sheets.min_confidence', value))
+    assert 'sheets.min_confidence' in err.message
+    assert expected in err.message
+
+
+@pytest.mark.parametrize('old_key', [
+    'obstacle_z_max_m', 'sheet_z_max_m', 'sheet_max_range_m', 'sheet_hsv'])
+def test_removed_cloud_keys_are_rejected(mapping_data, old_key):
+    # An old mapping.yaml must fail loudly, not keep a setting that does nothing.
+    err = problems_of(mapping_config_from_dict, set_path(mapping_data, f'cloud.{old_key}', 1))
+    assert f'cloud.{old_key}: unknown key' in err.message
 
 
 # --------------------------------------------------- missing and unknown keys
@@ -254,9 +287,9 @@ def test_missing_section_is_reported(mapping_data):
     assert 'walls: missing' in problems_of(mapping_config_from_dict, data).message
 
 
-def test_missing_hsv_colour_is_reported(mapping_data):
-    err = problems_of(mapping_config_from_dict, del_path(mapping_data, 'cloud.sheet_hsv.green'))
-    assert 'cloud.sheet_hsv.green: missing' in err.message
+def test_missing_sheets_section_is_reported(mapping_data):
+    err = problems_of(mapping_config_from_dict, del_path(mapping_data, 'sheets'))
+    assert 'sheets: missing' in err.message
 
 
 def test_unknown_key_is_rejected_with_a_suggestion(mapping_data):
@@ -288,7 +321,7 @@ def test_non_string_key_does_not_crash_the_loader(mapping_data):
     assert 'grid.5: unknown key' in problems_of(mapping_config_from_dict, data).message
 
 
-@pytest.mark.parametrize('section', ['grid', 'robot', 'ros'])
+@pytest.mark.parametrize('section', ['grid', 'robot', 'ros', 'sheets'])
 @pytest.mark.parametrize('bad', [5, 'text', None, [1, 2]])
 def test_section_that_is_not_a_mapping_is_reported(mapping_data, section, bad):
     err = problems_of(mapping_config_from_dict, set_path(mapping_data, section, bad))
@@ -325,9 +358,6 @@ def test_error_names_the_file_and_has_a_hint():
 @pytest.mark.parametrize('dotted, value, expected', [
     ('grid.p_min', 0.4, 'p_min (0.4) must be below p_free'),
     ('grid.p_occupied', 0.99, 'p_occupied (0.99) must be below p_max'),
-    ('cloud.obstacle_z_min_m', 0.7, 'obstacle_z_min_m (0.7) must be below obstacle_z_max_m'),
-    ('cloud.sheet_z_max_m', 0.2, 'sheet_z_max_m (0.2) must not exceed obstacle_z_min_m'),
-    ('cloud.sheet_max_range_m', 20.0, 'sheet_max_range_m (20.0) must not exceed max_range_m'),
     ('walls.size_warn_m', 0.2, 'size_warn_m (0.2) must be below size_error_m'),
     ('landmarks.sheet_min_area_frac', 2.0, 'sheet_min_area_frac (2.0) must be below'),
     ('visibility.fov_margin_deg', 60.0, 'fov_margin_deg (60.0) must be below half of hfov_deg'),
