@@ -14,9 +14,10 @@ ament_python_install_package(${PROJECT_NAME})
 #   DESTINATION lib/${PROJECT_NAME}
 # )
 
-# Config and launch folders: uncomment once both contain files.
-# Git does not keep empty folders, so an empty one breaks a fresh clone.
-install(DIRECTORY config launch
+# Config folder.  Add launch here in the step that creates the first launch
+# file: git does not keep empty folders, so listing an empty one breaks the
+# build on a fresh clone.
+install(DIRECTORY config
   DESTINATION share/${PROJECT_NAME}
 )
 
