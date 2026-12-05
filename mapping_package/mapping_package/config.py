@@ -39,19 +39,18 @@ Typical use::
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 import dataclasses
 import difflib
 import functools
 import math
 import operator
-import re
-from collections.abc import Mapping
 from pathlib import Path
-from typing import Any, get_type_hints
-
-import yaml
+import re
+from typing import Any, get_type_hints, Tuple
 
 from mapping_package.errors import ConfigError
+import yaml
 
 __all__ = [
     'COLOURS',
@@ -77,7 +76,9 @@ __all__ = [
 COLOURS = ('red', 'blue', 'green', 'yellow')
 
 # [h_min, s_min, v_min, h_max, s_max, v_max] in OpenCV HSV.
-HsvBox = tuple[int, int, int, int, int, int]
+# typing.Tuple, not tuple[...]: this alias is evaluated at import time and
+# Foxy runs Python 3.8, where the built-in tuple cannot be subscripted.
+HsvBox = Tuple[int, int, int, int, int, int]
 
 _HINT = (
     'every key is required and the code has no hidden defaults; '
@@ -176,8 +177,16 @@ def _join(where: str, key: Any) -> str:
     return f'{where}.{key}' if where else str(key)
 
 
-@functools.cache
+@functools.lru_cache(maxsize=None)
 def _hints(cls: type) -> dict[str, Any]:
+    """
+    Return the resolved field types of a schema dataclass, cached per class.
+
+    The annotations are strings (``from __future__ import annotations``), so
+    ``get_type_hints`` evaluates them here.  On Python 3.8 that only works
+    for forms 3.8 knows: plain classes and ``typing.Tuple``, not ``X | Y``
+    or ``tuple[...]``.  Running the tests on 3.8 catches a bad annotation.
+    """
     return get_type_hints(cls)
 
 
@@ -257,7 +266,7 @@ def _parse_hsv_boxes(value: Any) -> tuple[HsvBox, ...]:
 
 # ------------------------------------------------------------------- schema
 
-@dataclasses.dataclass(frozen=True, slots=True)
+@dataclasses.dataclass(frozen=True)
 class RobotConfig:
     """Size and camera mounting of the car."""
 
@@ -268,7 +277,7 @@ class RobotConfig:
     camera_y_m: float = _f(ge=-1.0, le=1.0)
 
 
-@dataclasses.dataclass(frozen=True, slots=True)
+@dataclasses.dataclass(frozen=True)
 class GridConfig:
     """Occupancy grid size and the log-odds update model."""
 
@@ -290,23 +299,23 @@ class GridConfig:
         return problems
 
 
-@dataclasses.dataclass(frozen=True, slots=True)
+@dataclasses.dataclass(frozen=True)
 class HsvRanges:
     """HSV colour boxes for each corner sheet colour."""
 
-    red: tuple[HsvBox, ...] = _f(parser=_parse_hsv_boxes)
-    blue: tuple[HsvBox, ...] = _f(parser=_parse_hsv_boxes)
-    green: tuple[HsvBox, ...] = _f(parser=_parse_hsv_boxes)
-    yellow: tuple[HsvBox, ...] = _f(parser=_parse_hsv_boxes)
+    red: Tuple[HsvBox, ...] = _f(parser=_parse_hsv_boxes)
+    blue: Tuple[HsvBox, ...] = _f(parser=_parse_hsv_boxes)
+    green: Tuple[HsvBox, ...] = _f(parser=_parse_hsv_boxes)
+    yellow: Tuple[HsvBox, ...] = _f(parser=_parse_hsv_boxes)
 
-    def for_colour(self, colour: str) -> tuple[HsvBox, ...]:
+    def for_colour(self, colour: str) -> Tuple[HsvBox, ...]:
         """Return the HSV boxes for one of ``COLOURS``."""
         if colour not in COLOURS:
             raise ValueError(f'unknown colour {colour!r}, expected one of {COLOURS}')
         return getattr(self, colour)
 
 
-@dataclasses.dataclass(frozen=True, slots=True)
+@dataclasses.dataclass(frozen=True)
 class CloudConfig:
     """Point cloud filtering and corner sheet colour detection."""
 
@@ -339,7 +348,7 @@ class CloudConfig:
         return problems
 
 
-@dataclasses.dataclass(frozen=True, slots=True)
+@dataclasses.dataclass(frozen=True)
 class WallsConfig:
     """Wall fitting and the checks on the fitted court."""
 
@@ -360,7 +369,7 @@ class WallsConfig:
         return []
 
 
-@dataclasses.dataclass(frozen=True, slots=True)
+@dataclasses.dataclass(frozen=True)
 class LandmarksConfig:
     """Finding the corner sheets and the obstacles in the premap."""
 
@@ -383,7 +392,7 @@ class LandmarksConfig:
         return []
 
 
-@dataclasses.dataclass(frozen=True, slots=True)
+@dataclasses.dataclass(frozen=True)
 class VisibilityConfig:
     """When an obstacle face counts as seen."""
 
@@ -403,7 +412,7 @@ class VisibilityConfig:
         return []
 
 
-@dataclasses.dataclass(frozen=True, slots=True)
+@dataclasses.dataclass(frozen=True)
 class CandidatesConfig:
     """Viewpoint candidate generation and the face coverage limit."""
 
@@ -417,7 +426,7 @@ _NAME = (r'\S+', 'text without spaces')
 _FRAME = (r'[^\s/]\S*', 'a frame name without spaces or a leading slash')
 
 
-@dataclasses.dataclass(frozen=True, slots=True)
+@dataclasses.dataclass(frozen=True)
 class RosConfig:
     """Timing, frame names and topic names for the nodes."""
 
@@ -430,7 +439,7 @@ class RosConfig:
     cloud_topic: str = _f(regex=_NAME)
 
 
-@dataclasses.dataclass(frozen=True, slots=True)
+@dataclasses.dataclass(frozen=True)
 class MappingConfig:
     """All tuning parameters, as loaded from ``mapping.yaml``."""
 
@@ -444,7 +453,7 @@ class MappingConfig:
     ros: RosConfig
 
 
-@dataclasses.dataclass(frozen=True, slots=True)
+@dataclasses.dataclass(frozen=True)
 class ArenaConfig:
     """The court and the competition-day choices, as loaded from ``arena.yaml``."""
 

@@ -27,9 +27,9 @@ Conventions used everywhere in the package:
 
 from __future__ import annotations
 
-import math
 from collections.abc import Sequence
 from dataclasses import dataclass
+import math
 
 import numpy as np
 
@@ -167,7 +167,7 @@ def matrix_from_transform(
 
 # ------------------------------------------------------------------- poses
 
-@dataclass(frozen=True, slots=True)
+@dataclass(frozen=True)
 class Pose2D:
     """A position (x, y) in metres and a heading ``yaw`` in radians."""
 
@@ -189,7 +189,7 @@ class Pose2D:
         return Rigid2D.from_yaw(self.yaw, self.x, self.y)
 
 
-@dataclass(frozen=True, slots=True, kw_only=True)
+@dataclass(frozen=True, init=False)
 class Rigid2D:
     """
     A 2D rotation followed by a translation: the transform ``T_parent_child``.
@@ -211,7 +211,28 @@ class Rigid2D:
     # Points are transformed with ``T.apply(points)``.
     __array_ufunc__ = None
 
-    def __post_init__(self) -> None:
+    def __init__(self, *, cos: float, sin: float, tx: float, ty: float) -> None:
+        """
+        Store the rotation and translation, then check them.
+
+        Inputs:  cos, sin of the rotation angle; tx, ty the translation in
+                 metres.  Keyword-only, so cos and sin cannot be swapped by
+                 a positional call.
+        Errors:  TypeError for a positional call; ValueError as described
+                 in the class docstring.
+
+        Written by hand because ``dataclass(kw_only=True)`` needs Python
+        3.10 and Foxy runs 3.8.  The dataclass still provides ``__eq__``,
+        ``__hash__``, ``__repr__`` and the frozen ``__setattr__``.
+        """
+        object.__setattr__(self, 'cos', cos)
+        object.__setattr__(self, 'sin', sin)
+        object.__setattr__(self, 'tx', tx)
+        object.__setattr__(self, 'ty', ty)
+        self._check()
+
+    def _check(self) -> None:
+        """Check all values are finite and (cos, sin) has length 1; remove small drift."""
         values = (self.cos, self.sin, self.tx, self.ty)
         if not all(math.isfinite(v) for v in values):
             raise ValueError(

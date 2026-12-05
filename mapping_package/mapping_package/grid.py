@@ -237,7 +237,10 @@ class LogOddsGrid:
             return 0
         d = pts - np.array([sx, sy])
         dist = np.hypot(d[:, 0], d[:, 1])
-        keep = np.isfinite(dist) & (dist <= max_range_m)
+        # NaN <= x is False, which is what we want.  numpy 1.17 (Ubuntu
+        # 20.04, Foxy) also warns about it, so silence that one warning.
+        with np.errstate(invalid='ignore'):
+            keep = np.isfinite(dist) & (dist <= max_range_m)
         pts, dist = pts[keep], dist[keep]
         if pts.shape[0] == 0:
             return 0

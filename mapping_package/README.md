@@ -235,9 +235,11 @@ Only the two `*_node.py` files talk to ROS. Everything else is plain Python and 
 
 The node, not `cloud.py`, unpacks the camera message. `cloud.py` takes plain `uint8` red, green and blue values, so it does not depend on how the ZED2 packs its `rgb` field. HSV uses OpenCV's scale (hue 0 to 179) and matches OpenCV to within one unit, without needing OpenCV installed. Check the real packing and byte order before tuning any HSV range, otherwise a swapped red and blue would look like bad ranges.
 
-## Design rule
+## Design rules
 
-Only the two `scripts/*_node.py` files import `rclpy`. Everything in `mapping_package/` is plain Python and numpy, so it can be tested without ROS running.
+- Only the two `scripts/*_node.py` files import `rclpy`. Everything in `mapping_package/` is plain Python and numpy, so it can be tested without ROS running.
+- The code must run on Python 3.8 (ROS 2 Foxy on the Jetson) as well as 3.10 (Humble on the laptop). Not available on 3.8, so not used: `dataclass(slots=True)` and `dataclass(kw_only=True)` (3.10), `functools.cache` (3.9), and `tuple[...]`, `list[...]`, `dict[...]` or `X | Y` anywhere Python evaluates them at run time (aliases, `get_type_hints`). Inside annotations they are fine, because every module starts with `from __future__ import annotations`. `pyrightconfig.json` is set to 3.8 so the editor flags these.
+- Imports follow ament's flake8 rules (`google` import order). ament does not know `mapping_package` is this package, so it counts it as third party: `from mapping_package...` lines sort alphabetically with `numpy`, `pytest` and `yaml` (so before them), names inside one import are sorted ignoring case, and `from x import y` sorts with `import x` by module name.
 
 ## Interfaces
 
@@ -250,7 +252,7 @@ Only the two `scripts/*_node.py` files import `rclpy`. Everything in `mapping_pa
 
 ## Build and test
 
-From the repository root, inside the ROS 2 Humble environment:
+From the repository root, inside the ROS 2 Humble environment (laptop). On the Jetson the same commands work with `foxy` in place of `humble`:
 
 ```bash
 source /opt/ros/humble/setup.bash
@@ -258,6 +260,16 @@ rosdep install --from-paths mapping_package --ignore-src -y
 colcon build --packages-select mapping_package --symlink-install
 source install/setup.bash
 colcon test --packages-select mapping_package && colcon test-result --verbose
+```
+
+`colcon test-result` counts one extra failure for the `unit_tests` wrapper when any test fails; the real failures are listed above it.
+
+Without ROS, from the package folder (needs `numpy`, `pyyaml`, `pytest`; add `uv` for the 3.8 check):
+
+```bash
+python3 -m pytest test -q
+uv run --python 3.8 --with "numpy==1.17.4" --with "pyyaml==5.3.1" --with "pytest<8" \
+    python -m pytest test -q -p no:cacheprovider       # Foxy's Python and Ubuntu 20.04 library versions
 ```
 
 ## Troubleshooting
@@ -270,4 +282,6 @@ Rows are added as problems are found. Add the exact message you saw.
 | A `ConfigError` header shows `...` and no file name | Not expected: paths are clipped at the start so the file name stays. If it happens, the path limit in `errors.py` was changed | Check `_MAX_PATH_CHARS` (120) and `_MAX_VALUE_CHARS` (80) in `errors.py` |
 | `DataFileError: ... do not match their stored hash` | `raw_grid.npz` was edited, or the copy was cut short | Re-run `premap_builder`, or copy the file again |
 | Sheet colours are never found, or red and blue look swapped | The camera colour bytes were unpacked in the wrong order, or the HSV boxes are untuned | Check the packed `rgb` layout on the Jetson first, then sample the real sheets under the court lights and edit `cloud.sheet_hsv` |
-| `colcon test` fails in `flake8` or `pep257` but `pytest` passes | ament has stricter rules (docstring layout D213, two blank lines, import order) | Run `colcon test-result --verbose` and fix the lines it lists |
+| `colcon test` fails in `flake8` or `pep257` but `pytest` passes | ament has stricter rules (docstring layout D213, two blank lines, import order) | Run `colcon test-result --verbose` and fix the lines it lists. For `I100`/`I101`, see the import rule under Design rules |
+| On the Jetson: `TypeError: dataclass() got an unexpected keyword argument 'slots'`, `'type' object is not subscriptable`, or `module 'functools' has no attribute 'cache'` | A 3.9+ feature reached a file Foxy's Python 3.8 runs | Replace it as listed under Design rules, then run the 3.8 test command above |
+| `colcon build` fails on a fresh clone: `install DIRECTORY given unknown argument` or a missing `launch` folder | A folder listed in `install(DIRECTORY ...)` is empty, and git does not keep empty folders | List a folder in `CMakeLists.txt` only once it holds a file |
