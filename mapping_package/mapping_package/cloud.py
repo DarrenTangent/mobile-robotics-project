@@ -39,9 +39,8 @@ from __future__ import annotations
 
 import dataclasses
 
+from mapping_package.config import CloudConfig, COLOURS, HsvRanges
 import numpy as np
-
-from mapping_package.config import COLOURS, CloudConfig, HsvRanges
 
 __all__ = [
     'AMBIGUOUS',

@@ -32,9 +32,9 @@ This module has no ROS or numpy imports, so it is cheap to import anywhere.
 
 from __future__ import annotations
 
+from collections.abc import Iterable
 import os
 import reprlib
-from collections.abc import Iterable
 from typing import Any
 
 __all__ = [

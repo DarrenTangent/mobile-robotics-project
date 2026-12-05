@@ -15,10 +15,10 @@
 """Tests for mapping_package.errors."""
 
 import copy
-import pickle
 from pathlib import Path
+import pickle
 
-import pytest
+from mapping_package import errors
 from mapping_package.errors import (
     ConfigError,
     CoverageError,
@@ -27,8 +27,7 @@ from mapping_package.errors import (
     MappingError,
     WallFitError,
 )
-
-from mapping_package import errors
+import pytest
 
 ALL_SUBCLASSES = [ConfigError, DataFileError, WallFitError, LandmarkError, CoverageError]
 
@@ -189,7 +188,7 @@ def test_add_context_works_when_re_raised():
         try:
             raise WallFitError('x')
         except MappingError as exc:
-            raise exc.add_context(step='walls')
+            raise exc.add_context(step='walls')  # noqa: B904 (same object re-raised)
     assert info.value.context['step'] == 'walls'
 
 

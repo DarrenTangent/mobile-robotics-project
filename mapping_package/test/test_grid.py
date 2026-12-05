@@ -17,12 +17,11 @@
 import math
 from pathlib import Path
 
-import numpy as np
-import pytest
+from mapping_package.config import load_mapping_config
 from mapping_package.geometry import Rigid2D
 from mapping_package.grid import LogOddsGrid
-
-from mapping_package.config import load_mapping_config
+import numpy as np
+import pytest
 
 MAPPING_YAML = Path(__file__).resolve().parent.parent / 'config' / 'mapping.yaml'
 

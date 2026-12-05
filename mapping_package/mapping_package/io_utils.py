@@ -39,17 +39,16 @@ import dataclasses
 import hashlib
 import io
 import os
+from pathlib import Path
 import pickle
 import tempfile
-import zipfile
-from pathlib import Path
 from typing import Any
-
-import numpy as np
-import yaml
+import zipfile
 
 from mapping_package.errors import DataFileError
 from mapping_package.grid import LogOddsGrid
+import numpy as np
+import yaml
 
 __all__ = [
     'RAW_GRID_FORMAT_VERSION',

@@ -19,20 +19,19 @@ import dataclasses
 import math
 from pathlib import Path
 
-import pytest
-import yaml
-from mapping_package.errors import ConfigError
-
 from mapping_package.config import (
-    COLOURS,
-    ArenaConfig,
-    MappingConfig,
     arena_config_from_dict,
+    ArenaConfig,
     check_compatible,
+    COLOURS,
     load_arena_config,
     load_mapping_config,
     mapping_config_from_dict,
+    MappingConfig,
 )
+from mapping_package.errors import ConfigError
+import pytest
+import yaml
 
 CONFIG_DIR = Path(__file__).resolve().parent.parent / 'config'
 ARENA_YAML = CONFIG_DIR / 'arena.yaml'

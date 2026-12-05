@@ -14,8 +14,8 @@
 
 """Shared pytest setup for the mapping package tests."""
 
-import sys
 from pathlib import Path
+import sys
 
 # Lets `python3 -m pytest` import mapping_package straight from the source
 # tree, with no colcon build or workspace sourcing needed.

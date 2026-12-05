@@ -18,18 +18,18 @@ import dataclasses
 import math
 from pathlib import Path
 
-import numpy as np
-import pytest
 from mapping_package.cloud import (
     AMBIGUOUS,
-    NO_COLOUR,
-    CloudResult,
     classify_sheet_colours,
+    CloudResult,
+    NO_COLOUR,
     process_cloud,
     rgb_to_hsv,
 )
 
 from mapping_package.config import COLOURS, HsvRanges, load_mapping_config
+import numpy as np
+import pytest
 
 MAPPING_YAML = Path(__file__).resolve().parent.parent / 'config' / 'mapping.yaml'
 CFG = load_mapping_config(MAPPING_YAML)

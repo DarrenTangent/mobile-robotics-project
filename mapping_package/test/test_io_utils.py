@@ -20,22 +20,22 @@ import math
 import os
 from pathlib import Path
 
-import numpy as np
-import pytest
 from mapping_package.errors import DataFileError
 from mapping_package.grid import LogOddsGrid
 from mapping_package.io_utils import (
-    RAW_GRID_FORMAT_VERSION,
-    RawGrid,
     array_sha256,
     atomic_write_bytes,
     file_sha256,
     load_raw_grid,
     load_yaml,
     plain,
+    RAW_GRID_FORMAT_VERSION,
+    RawGrid,
     save_raw_grid,
     save_yaml,
 )
+import numpy as np
+import pytest
 
 
 def make_grid(center=(0.0, 0.0)):

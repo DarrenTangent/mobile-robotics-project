@@ -18,18 +18,18 @@ import dataclasses
 import math
 import warnings
 
-import numpy as np
-import pytest
 from mapping_package.geometry import (
-    Pose2D,
-    Rigid2D,
     angle_diff,
     matrix_from_transform,
     nearest_quarter_turn,
+    Pose2D,
     quaternion_from_yaw,
+    Rigid2D,
     wrap_angle,
     yaw_from_quaternion,
 )
+import numpy as np
+import pytest
 
 PI = math.pi
 
