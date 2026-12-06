@@ -27,6 +27,7 @@ setup(
             "cost_service = first_responder_navigation.cost_service_node:main",
             "keepout_mask = first_responder_navigation.keepout_mask_node:main",
             "localisation_watchdog = first_responder_navigation.localisation_watchdog_node:main",
+            "make_arena_zones = first_responder_navigation.make_arena_zones:main",
         ],
     },
 )

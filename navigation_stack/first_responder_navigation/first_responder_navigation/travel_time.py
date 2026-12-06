@@ -7,8 +7,9 @@
 3. The grid ignores heading, so also take Dubins length / max speed from the
    start pose to the goal pose, and return the larger estimate.
 
-The Dijkstra field from a start cell is cached per costmap update, because
-the Mission Controller asks for many goals from the same start.
+Dijkstra fields are cached per costmap update. Edge times are symmetric, so a
+field from either end answers a request: many goals from the car's pose share
+one field, and many viewpoints to one exit share the exit's field.
 
 ROS-free so it can be unit-tested anywhere.
 """
@@ -17,7 +18,7 @@ from __future__ import annotations
 
 import heapq
 import math
-from collections import OrderedDict
+from collections import Counter, OrderedDict
 from dataclasses import dataclass
 
 import numpy as np
@@ -102,10 +103,39 @@ def dijkstra_times(speed: np.ndarray, resolution: float, start: tuple[int, int],
     return np.array(t).reshape(rows, cols)
 
 
+def approach_blocked(free_at, goal, rho: float, length: float, body_offsets=(0.0,), n_curvatures: int = 9,
+                     step: float = 0.05) -> bool:
+    """True if a forward-only car cannot arrive at `goal`: every arc it could arrive on
+    (curvature from full left to full right) runs into non-free space within `length`
+    metres behind the goal. Catches poses such as "close to a wall, facing away from it",
+    which the grid search (no heading) and the Dubins length (no obstacles) both miss.
+
+    free_at(x, y) -> bool; body_offsets: points along the car's axis to test (m ahead of base_link).
+    """
+    x, y, th = goal
+    for k in np.linspace(-1.0 / rho, 1.0 / rho, n_curvatures):
+        s = step
+        clear = True
+        while s <= length + 1e-9 and clear:
+            if abs(k) < 1e-9:
+                px, py, ph = x - s * math.cos(th), y - s * math.sin(th), th
+            else:
+                ph = th - k * s
+                px, py = x + (math.sin(ph) - math.sin(th)) / k, y - (math.cos(ph) - math.cos(th)) / k
+            clear = all(free_at(px + o * math.cos(ph), py + o * math.sin(ph)) for o in body_offsets)
+            s += step
+        if clear:
+            return False
+    return True
+
+
 class TravelTimeEstimator:
     def __init__(self, model: SpeedModel, minimum_turning_radius: float, *, time_scale: float = 1.0,
-                 fixed_overhead_s: float = 0.0, start_escape_radius: float = 0.3, cache_size: int = 8):
+                 fixed_overhead_s: float = 0.0, start_escape_radius: float = 0.3, cache_size: int = 8,
+                 approach_length: float | None = None, body_offsets=(0.0,)):
         self.model = model
+        self.approach_length = minimum_turning_radius if approach_length is None else approach_length
+        self.body_offsets = tuple(body_offsets)
         self.rho = minimum_turning_radius
         self.time_scale = time_scale
         self.fixed_overhead_s = fixed_overhead_s
@@ -116,6 +146,8 @@ class TravelTimeEstimator:
         self.resolution = None
         self.origin = None
         self._cache: OrderedDict = OrderedDict()
+        self._seen: Counter = Counter()
+        self.fields_computed = 0
 
     def set_costmap(self, costs: np.ndarray, resolution: float, origin_xy: tuple[float, float]) -> None:
         """costs: uint8 [rows, cols], row 0 at origin_y (Nav2 costmap_raw layout)."""
@@ -124,6 +156,7 @@ class TravelTimeEstimator:
         self.origin = (float(origin_xy[0]), float(origin_xy[1]))
         self.speed = speed_field(self.costs, self.model)
         self._cache.clear()
+        self._seen.clear()
 
     @property
     def ready(self) -> bool:
@@ -136,19 +169,42 @@ class TravelTimeEstimator:
         rows, cols = self.costs.shape
         return (row, col) if 0 <= row < rows and 0 <= col < cols else None
 
-    def _field(self, start_cell):
-        if start_cell in self._cache:
-            self._cache.move_to_end(start_cell)
-            return self._cache[start_cell]
-        rows, cols = self.costs.shape
-        rr, cc = np.ogrid[:rows, :cols]
-        near = (rr - start_cell[0]) ** 2 + (cc - start_cell[1]) ** 2 <= (self.start_escape_radius / self.resolution) ** 2
-        start_ok = near & (self.costs < INSCRIBED)
-        field = dijkstra_times(self.speed, self.resolution, start_cell, start_ok)
-        self._cache[start_cell] = field
+    def _field(self, source):
+        """Seconds from `source` to every cell. Edge times are symmetric, so the same field
+        also gives the time from every cell TO `source`."""
+        if source in self._cache:
+            self._cache.move_to_end(source)
+            return self._cache[source]
+        start_ok = None
+        if self.speed[source] <= 0:  # the real car can sit closer to an obstacle than a path may pass
+            start_ok = self._near(source) & (self.costs < INSCRIBED)
+        field = dijkstra_times(self.speed, self.resolution, source, start_ok)
+        self.fields_computed += 1
+        self._cache[source] = field
         if len(self._cache) > self.cache_size:
             self._cache.popitem(last=False)
         return field
+
+    def _free_at(self, x: float, y: float) -> bool:
+        c = self.cell(x, y)
+        return c is not None and self.speed[c] > 0
+
+    def _near(self, cell):
+        rows, cols = self.costs.shape
+        rr, cc = np.ogrid[:rows, :cols]
+        return (rr - cell[0]) ** 2 + (cc - cell[1]) ** 2 <= (self.start_escape_radius / self.resolution) ** 2
+
+    def _time_from_start(self, field, s) -> float:
+        """Time between a goal-sourced field and start cell s, letting the car escape the
+        too-close cells around s at the slowest regulated speed."""
+        if self.speed[s] > 0:
+            return float(field[s])
+        ok = self._near(s) & (self.speed > 0) & np.isfinite(field)
+        if not np.any(ok):
+            return math.inf
+        rr, cc = np.nonzero(ok)
+        dist = np.hypot(rr - s[0], cc - s[1]) * self.resolution
+        return float(np.min(field[rr, cc] + dist / self.model.min_regulated_vel))
 
     def estimate(self, start, goal) -> tuple[str, float]:
         """start, goal: (x, y, yaw) in the costmap frame. Returns (status, seconds)."""
@@ -159,7 +215,17 @@ class TravelTimeEstimator:
         s, g = self.cell(start[0], start[1]), self.cell(goal[0], goal[1])
         if s is None or g is None or self.costs[s] >= INSCRIBED or self.speed[g] <= 0:
             return UNREACHABLE, 0.0
-        t_grid = float(self._field(s)[g])
+        if self.approach_length > 0 and approach_blocked(self._free_at, goal, self.rho, self.approach_length,
+                                                         self.body_offsets, step=self.resolution):
+            return UNREACHABLE, 0.0
+        # Search from whichever end is already cached, else from the end asked about more
+        # often (many viewpoints -> one exit: search once from the exit).
+        self._seen[s] += 1
+        self._seen[g] += 1
+        if s in self._cache or (g not in self._cache and self._seen[s] >= self._seen[g]):
+            t_grid = float(self._field(s)[g])
+        else:
+            t_grid = self._time_from_start(self._field(g), s)
         if not math.isfinite(t_grid):
             return UNREACHABLE, 0.0
         t_dubins = dubins.shortest_length(tuple(start), tuple(goal), self.rho) / self.model.max_linear_vel

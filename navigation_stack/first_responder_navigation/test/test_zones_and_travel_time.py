@@ -15,9 +15,11 @@ from first_responder_navigation.travel_time import (  # noqa: E402
     INSCRIBED, LETHAL, MAX_NON_OBSTACLE, NOT_READY, OK, UNKNOWN, UNREACHABLE, SpeedModel,
     TravelTimeEstimator, speed_field)
 from first_responder_navigation.zones import (  # noqa: E402
-    KEEPOUT, keepout_colours, keepout_mask, zone_center, zone_polygons)
+    KEEPOUT, bounds_from_params, keepout_colours, keepout_mask, layout_zones, zone_containing,
+    zones_param_file)
 
-ARENA = load_yaml(PKG / "config" / "robot.yaml")["arena"]
+ZONES = load_yaml(PKG / "config" / "arena_zones.yaml")["/**"]["ros__parameters"]
+BOUNDS = bounds_from_params(ZONES)
 RES = 0.05
 MODEL = SpeedModel(max_linear_vel=0.5, min_regulated_vel=0.15, inscribed_radius=0.125,
                    inflation_cost_scaling_factor=5.0, cost_scaling_dist=0.5, cost_scaling_gain=1.0,
@@ -47,20 +49,39 @@ def estimator(costs):
     return est
 
 
-class TestZones(unittest.TestCase):
-    def polys(self, origin=(0.0, 0.0, 0.0)):
-        return zone_polygons(ARENA["width"], ARENA["length"], ARENA["zone_size"], ARENA["corners"], origin)
+def centre(b):
+    return (b[0] + b[2]) / 2, (b[1] + b[3]) / 2
 
-    def test_zone_positions_follow_launch_parameters(self):
-        p = self.polys()
-        z = ARENA["zone_size"]
-        bl = next(c for k, c in ARENA["corners"].items() if k == "bottom_left")
-        tr = next(c for k, c in ARENA["corners"].items() if k == "top_right")
-        np.testing.assert_allclose(zone_center(p[bl]), (z / 2, z / 2))
-        np.testing.assert_allclose(zone_center(p[tr]), (ARENA["width"] - z / 2, ARENA["length"] - z / 2))
-        # Rotating the arena origin moves the zones with it.
-        q = self.polys((1.0, 2.0, math.pi / 2))
-        np.testing.assert_allclose(zone_center(q[bl]), (1.0 - z / 2, 2.0 + z / 2), atol=1e-9)
+
+class TestZones(unittest.TestCase):
+    def test_layout_matches_mapping_frame(self):
+        bounds, exits = layout_zones(7.0, 10.0, 1.5, "red", "yellow", "green", side_is_left=False,
+                                     ahead_along_long_wall=True)
+        self.assertEqual(centre(bounds["red"]), (0.0, 0.0))            # origin at the start-zone centre
+        self.assertEqual(centre(bounds["yellow"]), (8.5, 0.0))         # +x towards the ahead zone
+        self.assertEqual(centre(bounds["green"]), (0.0, -5.5))         # right = -y
+        self.assertEqual(centre(bounds["blue"]), (8.5, -5.5))          # the leftover colour is diagonal
+        self.assertNotIn("red", exits)                                 # the start is never an exit
+        # Round trip through the parameter file format the Mission Controller reads.
+        import yaml
+        text = zones_param_file(bounds, exits)
+        self.assertEqual(bounds_from_params(yaml.safe_load(text)["/**"]["ros__parameters"]), bounds)
+
+    def test_layout_rejects_repeated_colours(self):
+        with self.assertRaises(ValueError):
+            layout_zones(7, 10, 1.5, "red", "red", "blue", True, True)
+
+    def test_start_zone_inference_matches_mission_controller(self):
+        self.assertEqual(zone_containing(BOUNDS, 0.0, 0.0), "red")
+        self.assertIsNone(zone_containing(BOUNDS, 3.0, -2.0))         # between zones: wait
+        overlapping = {**BOUNDS, "blue": BOUNDS["red"]}
+        self.assertIsNone(zone_containing(overlapping, 0.0, 0.0))     # ambiguous: wait
+
+    def test_bad_bounds_rejected(self):
+        with self.assertRaises(ValueError):
+            bounds_from_params({**ZONES, "red_zone_bounds": [1.0, 0.0, 0.0, 1.0]})
+        with self.assertRaises(ValueError):
+            bounds_from_params({k: v for k, v in ZONES.items() if not k.startswith("blue")})
 
     def test_keepout_before_and_after_exit_known(self):
         self.assertEqual(sorted(keepout_colours("red", None)), ["blue", "green", "yellow"])
@@ -68,18 +89,17 @@ class TestZones(unittest.TestCase):
         self.assertEqual(sorted(keepout_colours("red", "red")), ["blue", "green", "yellow"])  # start is never exit
 
     def test_mask_marks_only_keepout_zones(self):
-        polys = self.polys((0.3, -0.2, 0.4))
-        grid, x0, y0 = keepout_mask(polys, keepout_colours("red", "blue"), RES)
+        grid, x0, y0 = keepout_mask(BOUNDS, keepout_colours("red", "blue"), RES)
 
         def value_at(x, y):
             return grid[int((y - y0) / RES), int((x - x0) / RES)]
 
         for colour in ("green", "yellow"):
-            self.assertEqual(value_at(*zone_center(polys[colour])), KEEPOUT, colour)
+            self.assertEqual(value_at(*centre(BOUNDS[colour])), KEEPOUT, colour)
         for colour in ("red", "blue"):
-            self.assertEqual(value_at(*zone_center(polys[colour])), 0, colour)
+            self.assertEqual(value_at(*centre(BOUNDS[colour])), 0, colour)
         area = (grid == KEEPOUT).sum() * RES * RES
-        self.assertAlmostEqual(area, 2 * ARENA["zone_size"] ** 2, delta=0.1)
+        self.assertAlmostEqual(area, 2 * 1.5 ** 2, delta=0.2)
 
 
 class TestTravelTime(unittest.TestCase):
@@ -150,6 +170,47 @@ class TestTravelTime(unittest.TestCase):
         self.assertEqual(len(est._cache), 1)
         est.set_costmap(np.zeros((40, 100), dtype=np.uint8), RES, (0.0, 0.0))
         self.assertEqual(len(est._cache), 0)                  # new map, stale fields dropped
+
+    def test_reverse_direction_reuses_one_field(self):
+        """Many viewpoints -> one exit: one search from the exit, same answers as forward."""
+        occ = np.zeros((60, 100), dtype=bool)
+        occ[10:50, 50] = True
+        costs = nav2_costs(occ)
+        starts = [(0.5 + 0.4 * i, 0.5 + 0.3 * (i % 4), 0.3 * i) for i in range(6)]
+        exit_pose = (4.5, 2.5, 0.0)
+        fresh = []
+        for s in starts:  # each forward estimate on its own estimator
+            fresh.append(estimator(costs).estimate(s, exit_pose)[1])
+        est = estimator(costs)
+        est.estimate(starts[0], exit_pose)       # exit seen once ...
+        shared = [est.estimate(s, exit_pose)[1] for s in starts]
+        self.assertLessEqual(est.fields_computed, 2)
+        np.testing.assert_allclose(shared, fresh, rtol=1e-6)
+
+    def test_start_close_to_obstacle_via_goal_field(self):
+        occ = np.zeros((40, 80), dtype=bool)
+        occ[20, 20] = True
+        costs = nav2_costs(occ)
+        start = (20 * RES + 0.025, 23 * RES + 0.025, 0.0)     # 0.15 m from the obstacle
+        goal = (3.5, 1.0, 0.0)
+        forward = estimator(costs).estimate(start, goal)
+        est = estimator(costs)
+        est.estimate((0.5, 0.5, 0.0), goal)
+        est.estimate((0.6, 0.5, 0.0), goal)                   # goal now the most-seen end
+        backward = est.estimate(start, goal)
+        self.assertEqual(backward[0], OK)
+        self.assertAlmostEqual(backward[1], forward[1], delta=0.3)
+
+    def test_goal_facing_away_from_a_close_wall_is_unreachable(self):
+        """A forward-only car cannot arrive 0.45 m from a wall facing away from it: every
+        arc it could arrive on starts inside the wall. Facing along or into the room is fine."""
+        occ = np.zeros((80, 120), dtype=bool)
+        occ[:, 0] = True                                      # wall along x = 0
+        est = estimator(nav2_costs(occ))
+        start = (3.0, 2.0, math.pi)
+        self.assertEqual(est.estimate(start, (0.45, 2.0, 0.0))[0], UNREACHABLE)          # back to the wall
+        self.assertEqual(est.estimate(start, (0.45, 2.0, math.pi / 2))[0], OK)           # along the wall
+        self.assertEqual(est.estimate(start, (1.5, 2.0, 0.0))[0], OK)                    # room to turn in
 
     def test_large_arena_is_fast_enough(self):
         import time

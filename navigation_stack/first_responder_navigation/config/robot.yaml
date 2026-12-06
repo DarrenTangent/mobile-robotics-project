@@ -40,16 +40,7 @@ collision_monitor:
   side_margin: 0.05             # m beyond the padded sides
   slowdown_ratio: 0.3           # speed multiplier inside the slowdown polygon
 
-# Arena in the map frame. Zone positions are computed from these at launch;
-# the start zone and arena origin are launch arguments on the day.
+# Corner zones come from the shared zone file (config/arena_zones.yaml, the
+# `arena_zones` launch argument), the same file the Mission Controller loads.
 arena:
-  width: 7.0                    # m, along the arena's own x
-  length: 10.0                  # m, along the arena's own y
-  zone_size: 1.5                # m, square corner zones
-  exit_margin: 0.15             # m, kept between the car and the zone edge at the exit goal
-  origin_in_map: [0.0, 0.0, 0.0]  # TBD: [x, y, yaw] of the arena's bottom-left corner in map
-  corners:                      # TBD: which colour is in which corner (seen from the origin)
-    bottom_left: red
-    bottom_right: blue
-    top_left: green
-    top_right: yellow
+  exit_margin: 0.10             # m kept between the car and the zone edge at the exit goal (checked)

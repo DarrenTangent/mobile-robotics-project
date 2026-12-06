@@ -1,9 +1,15 @@
-"""Corner zones in the map frame and the keep-out mask for Nav2's KeepoutFilter.
+"""Corner zones in the map frame, shared with the Mission Controller.
 
-Zone positions come from launch parameters (arena origin, size and which
-colour is in which corner); nothing about the exit is hardcoded. Before the
-exit is known every non-start zone is keep-out; once it is known, only that
-zone is lifted.
+Zones use the Mission Controller's parameter format, so one file configures
+both packages:
+
+    <colour>_zone_bounds: [min_x, min_y, max_x, max_y]   # axis-aligned, metres, map frame
+    <colour>_exit_pose:   [x, y, reference_yaw]          # optional exit goal point
+
+The map frame comes from Mapping: origin at the start-zone centre, x axis
+towards the `ahead` zone. Nothing about the exit is hardcoded: before the exit
+is known every non-start zone is keep-out; once it is known only that zone is
+lifted.
 """
 
 from __future__ import annotations
@@ -18,28 +24,55 @@ KEEPOUT = 100  # OccupancyGrid value -> lethal in the keepout filter
 FREE = 0
 
 
-def zone_polygons(width: float, length: float, zone_size: float, corners: dict,
-                  origin=(0.0, 0.0, 0.0)) -> dict[str, np.ndarray]:
-    """Colour -> (4, 2) zone corners in map. corners maps 'bottom_left' etc. to a colour."""
-    z = zone_size
-    lower_left = {"bottom_left": (0.0, 0.0), "bottom_right": (width - z, 0.0),
-                  "top_left": (0.0, length - z), "top_right": (width - z, length - z)}
-    ox, oy, yaw = origin
-    c, s = math.cos(yaw), math.sin(yaw)
-    out = {}
-    for corner, colour in corners.items():
-        x0, y0 = lower_left[corner]
-        local = np.array([(x0, y0), (x0 + z, y0), (x0 + z, y0 + z), (x0, y0 + z)])
-        out[colour] = np.column_stack((ox + c * local[:, 0] - s * local[:, 1],
-                                       oy + s * local[:, 0] + c * local[:, 1]))
+# --------------------------------------------------------------------------- reading zones
+def bounds_from_params(params: dict) -> dict[str, tuple[float, float, float, float]]:
+    """Colour -> (min_x, min_y, max_x, max_y). Raises ValueError unless all four are valid."""
+    out, problems = {}, []
+    for colour in ZONE_COLOURS:
+        b = params.get(f"{colour}_zone_bounds")
+        if b is None or len(b) != 4 or not all(math.isfinite(float(v)) for v in b):
+            problems.append(f"{colour}_zone_bounds missing or not 4 finite numbers")
+            continue
+        b = tuple(float(v) for v in b)
+        if not (b[0] < b[2] and b[1] < b[3]):
+            problems.append(f"{colour}_zone_bounds must be [min_x, min_y, max_x, max_y]")
+            continue
+        out[colour] = b
+    if problems:
+        raise ValueError("; ".join(problems))
     return out
 
 
-def zone_center(polygon: np.ndarray) -> tuple[float, float]:
-    cx, cy = polygon.mean(axis=0)
-    return float(cx), float(cy)
+def exit_poses_from_params(params: dict) -> dict[str, tuple[float, float, float]]:
+    out = {}
+    for colour in ZONE_COLOURS:
+        p = params.get(f"{colour}_exit_pose")
+        if p is not None and len(p) == 3 and all(math.isfinite(float(v)) for v in p):
+            out[colour] = tuple(float(v) for v in p)
+    return out
 
 
+def zone_containing(bounds: dict, x: float, y: float) -> str | None:
+    """The one zone containing (x, y), or None if it is in none or several (same rule as
+    the Mission Controller, so both infer the same start zone)."""
+    hits = [c for c, (x0, y0, x1, y1) in bounds.items() if x0 <= x <= x1 and y0 <= y <= y1]
+    return hits[0] if len(hits) == 1 else None
+
+
+def arena_center(bounds: dict) -> tuple[float, float]:
+    b = np.array(list(bounds.values()))
+    return float((b[:, 0].min() + b[:, 2].max()) / 2), float((b[:, 1].min() + b[:, 3].max()) / 2)
+
+
+def exit_heading_range(bounds: dict, exit_pose) -> tuple[float, float]:
+    """Headings the Mission Controller may use for this exit: the quadrant facing the
+    exit corner (diagonal +- 45 deg)."""
+    cx, cy = arena_center(bounds)
+    diagonal = math.atan2(math.copysign(1.0, exit_pose[1] - cy), math.copysign(1.0, exit_pose[0] - cx))
+    return diagonal - math.pi / 4, diagonal + math.pi / 4
+
+
+# --------------------------------------------------------------------------- keep-out
 def keepout_colours(start_zone: str, exit_zone: str | None) -> list[str]:
     """Zones the car must not enter: every non-start zone except the known exit."""
     if exit_zone == start_zone:
@@ -47,33 +80,59 @@ def keepout_colours(start_zone: str, exit_zone: str | None) -> list[str]:
     return [c for c in ZONE_COLOURS if c != start_zone and c != exit_zone]
 
 
-def _inside_convex(px: np.ndarray, py: np.ndarray, poly: np.ndarray) -> np.ndarray:
-    inside = np.ones(px.shape, dtype=bool)
-    e1, e2 = poly[1] - poly[0], poly[2] - poly[1]
-    sign = np.sign(e1[0] * e2[1] - e1[1] * e2[0])  # winding direction
-    for i in range(len(poly)):
-        a, b = poly[i], poly[(i + 1) % len(poly)]
-        cross = (b[0] - a[0]) * (py - a[1]) - (b[1] - a[1]) * (px - a[0])
-        inside &= sign * cross >= 0
-    return inside
-
-
-def keepout_mask(polygons: dict[str, np.ndarray], keepout: list[str], resolution: float,
-                 margin: float = 0.5):
-    """Rasterise the arena zones. Returns (grid int8 [rows, cols], origin_x, origin_y).
+def keepout_mask(bounds: dict, keepout: list[str], resolution: float, margin: float = 0.5):
+    """Rasterise the zones. Returns (grid int8 [rows, cols], origin_x, origin_y).
 
     Cells whose centre lies in a keep-out zone are KEEPOUT, all others FREE.
-    The grid covers every zone plus `margin`, so it spans the whole arena.
+    The grid spans every zone plus `margin`, so it covers the whole arena.
     """
-    pts = np.vstack(list(polygons.values()))
-    x0, y0 = pts.min(axis=0) - margin
-    x1, y1 = pts.max(axis=0) + margin
+    b = np.array(list(bounds.values()))
+    x0, y0 = b[:, 0].min() - margin, b[:, 1].min() - margin
+    x1, y1 = b[:, 2].max() + margin, b[:, 3].max() + margin
     cols = int(math.ceil((x1 - x0) / resolution))
     rows = int(math.ceil((y1 - y0) / resolution))
     xs = x0 + (np.arange(cols) + 0.5) * resolution
     ys = y0 + (np.arange(rows) + 0.5) * resolution
-    px, py = np.meshgrid(xs, ys)
     grid = np.full((rows, cols), FREE, dtype=np.int8)
     for colour in keepout:
-        grid[_inside_convex(px, py, polygons[colour])] = KEEPOUT
+        zx0, zy0, zx1, zy1 = bounds[colour]
+        grid[np.ix_((ys >= zy0) & (ys <= zy1), (xs >= zx0) & (xs <= zx1))] = KEEPOUT
     return grid, float(x0), float(y0)
+
+
+# --------------------------------------------------------------------------- generating zones
+def layout_zones(court_width: float, court_length: float, zone_size: float, start: str,
+                 ahead: str, side: str, side_is_left: bool, ahead_along_long_wall: bool):
+    """Zone bounds and exit poses in Mapping's map frame.
+
+    Origin at the start-zone centre, x towards the `ahead` zone (on the same wall),
+    `side` is the zone on the other wall next to the start, to the left (+y) or right.
+    The fourth colour takes the diagonal corner.
+    """
+    colours = {start, ahead, side}
+    if len(colours) != 3 or not colours <= set(ZONE_COLOURS):
+        raise ValueError(f"start, ahead and side must be three different colours from {ZONE_COLOURS}")
+    diagonal = next(c for c in ZONE_COLOURS if c not in colours)
+    along, across = (court_length, court_width) if ahead_along_long_wall else (court_width, court_length)
+    dx, dy = along - zone_size, (across - zone_size) * (1 if side_is_left else -1)
+    centres = {start: (0.0, 0.0), ahead: (dx, 0.0), side: (0.0, dy), diagonal: (dx, dy)}
+    h = zone_size / 2
+    bounds = {c: (round(x - h, 4), round(y - h, 4), round(x + h, 4), round(y + h, 4)) for c, (x, y) in centres.items()}
+    cx, cy = dx / 2, dy / 2
+    exits = {c: (x, y, round(math.atan2(y - cy, x - cx), 4)) for c, (x, y) in centres.items() if c != start}
+    return bounds, exits
+
+
+def zones_param_file(bounds: dict, exits: dict, comment: str = "") -> str:
+    """A ROS 2 parameter file any node can load (wildcard node name)."""
+    lines = ["# Corner zones in the map frame (origin: start-zone centre, x towards the ahead zone).",
+             "# Same keys as mission_control; load this file into both packages."]
+    if comment:
+        lines += [f"# {line}" for line in comment.splitlines()]
+    lines += ["/**:", "  ros__parameters:"]
+    for c in ZONE_COLOURS:
+        lines.append(f"    {c}_zone_bounds: [{', '.join(f'{v:.3f}' for v in bounds[c])}]")
+    for c in ZONE_COLOURS:
+        if c in exits:
+            lines.append(f"    {c}_exit_pose: [{', '.join(f'{v:.3f}' for v in exits[c])}]")
+    return "\n".join(lines) + "\n"

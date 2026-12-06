@@ -1,8 +1,10 @@
 """Launch the navigation stack (ROS 2 Humble).
 
-    ros2 launch first_responder_navigation navigation.launch.py start_zone:=red
-    ros2 launch first_responder_navigation navigation.launch.py start_zone:=blue \
-        namespace:=robot arena_origin:="0.0,0.0,0.0"
+    ros2 launch first_responder_navigation navigation.launch.py arena_zones:=/path/arena_zones.yaml
+    ros2 launch first_responder_navigation navigation.launch.py namespace:=robot start_zone:=red
+
+The zone file is the one the Mission Controller loads (make_arena_zones writes it).
+The start zone is inferred from the first pose inside exactly one zone unless given.
 
 Velocity chain:
     controller_server / behavior_server -> cmd_vel_nav -> velocity_smoother
@@ -34,12 +36,12 @@ def _setup(context):
     namespace = arg("namespace")
     robot_path, nav2_path = arg("robot_config"), arg("nav2_params")
     bt_xml = str(share / "behavior_trees" / "navigate_no_spin.xml")
-    origin = [float(v) for v in arg("arena_origin").split(",")] if arg("arena_origin") else None
+    zones_path = arg("arena_zones")
 
     robot = load_yaml(robot_path)
     check_bt_xml(bt_xml, robot)
-    params, warnings = build_params(load_yaml(nav2_path), robot, start_zone=arg("start_zone"),
-                                    namespace=namespace, arena_origin=origin, bt_xml=bt_xml)
+    params, warnings = build_params(load_yaml(nav2_path), robot, load_yaml(zones_path),
+                                    start_zone=arg("start_zone"), namespace=namespace, bt_xml=bt_xml)
     out = tempfile.NamedTemporaryFile("w", prefix="nav_params_", suffix=".yaml", delete=False)
     with out:
         yaml.safe_dump(wrap_namespace(params, namespace), out, sort_keys=False)
@@ -64,7 +66,8 @@ def _setup(context):
              name="costmap_filter_info_server", **common),
         Node(package="nav2_lifecycle_manager", executable="lifecycle_manager",
              name="lifecycle_manager_navigation", **common),
-        Node(package=PKG, executable="keepout_mask", name="keepout_mask", **common),
+        Node(package=PKG, executable="keepout_mask", name="keepout_mask", namespace=namespace,
+             output="screen", parameters=[out.name, zones_path]),
         Node(package=PKG, executable="cost_service", name="cost_service", **common),
         Node(package=PKG, executable="localisation_watchdog", name="localisation_watchdog", **common),
     ]
@@ -74,10 +77,11 @@ def _setup(context):
 def generate_launch_description():
     share = Path(get_package_share_directory(PKG))
     return LaunchDescription([
-        DeclareLaunchArgument("start_zone", description="Start zone colour, drawn on the day: red|blue|green|yellow"),
+        DeclareLaunchArgument("arena_zones", default_value=str(share / "config" / "arena_zones.yaml"),
+                              description="Shared zone file (the same one the Mission Controller loads)"),
+        DeclareLaunchArgument("start_zone", default_value="",
+                              description="red|blue|green|yellow, or empty to infer it from the pose"),
         DeclareLaunchArgument("namespace", default_value="", description="Robot namespace (same for every package)"),
-        DeclareLaunchArgument("arena_origin", default_value="",
-                              description="x,y,yaw of the arena's bottom-left corner in map (overrides robot.yaml)"),
         DeclareLaunchArgument("robot_config", default_value=str(share / "config" / "robot.yaml")),
         DeclareLaunchArgument("nav2_params", default_value=str(share / "config" / "nav2_params.yaml")),
         OpaqueFunction(function=_setup),

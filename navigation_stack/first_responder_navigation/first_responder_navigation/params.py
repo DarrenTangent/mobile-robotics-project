@@ -18,8 +18,8 @@ from pathlib import Path
 
 import yaml
 
-ZONE_COLOURS = ("red", "blue", "green", "yellow")
-CORNERS = ("bottom_left", "bottom_right", "top_left", "top_right")
+from .zones import ZONE_COLOURS, bounds_from_params, exit_heading_range, exit_poses_from_params
+
 MAX_PADDED_HALF_WIDTH = 0.4  # m: obstacles are only 0.8 m apart
 _PLACEHOLDER = re.compile(r"^\$\{([A-Za-z0-9_.]+)\}$")
 
@@ -130,7 +130,43 @@ def _get(params: dict, path: str):
 
 
 # --------------------------------------------------------------------------- validation
-def validate(params: dict, robot: dict, start_zone: str) -> list[str]:
+def zone_params(zones_file: dict) -> dict:
+    """The ros__parameters of a wildcard ("/**") zone file such as config/arena_zones.yaml."""
+    for key, section in (zones_file or {}).items():
+        if isinstance(section, dict) and "ros__parameters" in section:
+            return section["ros__parameters"]
+    raise ParamError("zone file has no '/**: ros__parameters:' section")
+
+
+def exit_fit_problems(vehicle: dict, bounds: dict, exits: dict, xy_tol: float, yaw_tol: float,
+                      margin: float) -> list[str]:
+    """Check the whole (unpadded) car ends inside the exit zone, with `margin` to spare, for
+    every heading the Mission Controller may pick (the quadrant facing the corner) and any
+    stop the goal checker accepts (within xy_tol and yaw_tol of the goal)."""
+    problems = []
+    pts = footprint_points(vehicle)
+    for colour, pose in exits.items():
+        x0, y0, x1, y1 = bounds[colour]
+        lo, hi = exit_heading_range(bounds, pose)
+        worst = math.inf
+        n_yaw = 25
+        for i in range(n_yaw):
+            yaw = lo - yaw_tol + (hi - lo + 2 * yaw_tol) * i / (n_yaw - 1)
+            c, s_ = math.cos(yaw), math.sin(yaw)
+            for k in range(9):  # goal point, and 8 points on the xy tolerance circle
+                ox = pose[0] + (xy_tol * math.cos(k * math.pi / 4) if k else 0.0)
+                oy = pose[1] + (xy_tol * math.sin(k * math.pi / 4) if k else 0.0)
+                for px, py in pts:
+                    wx, wy = ox + c * px - s_ * py, oy + s_ * px + c * py
+                    worst = min(worst, wx - x0, x1 - wx, wy - y0, y1 - wy)
+        if worst < margin:
+            problems.append(f"{colour} exit: the car can end {margin - worst:.3f} m short of fitting inside the zone "
+                            f"(goal tolerance {xy_tol} m / {yaw_tol} rad, margin {margin} m); "
+                            "move the exit pose towards the zone centre or tighten the goal tolerance")
+    return problems
+
+
+def validate(params: dict, robot: dict, start_zone: str, zones: dict) -> list[str]:
     """Raise ParamError for a broken rule; return warnings for doubtful values."""
     errors, warnings = [], []
     v, s, arena = robot["vehicle"], robot["speeds"], robot["arena"]
@@ -163,15 +199,18 @@ def validate(params: dict, robot: dict, start_zone: str) -> list[str]:
     if len(csf) != 1:
         errors.append("RPP inflation_cost_scaling_factor must equal both inflation layers' cost_scaling_factor")
 
-    max_xy = (arena["zone_size"] - v["length"]) / 2 - arena["exit_margin"]
-    if goal["xy_goal_tolerance"] > max_xy:
-        errors.append(f"xy_goal_tolerance {goal['xy_goal_tolerance']} m > {max_xy:.3f} m: "
-                      "the whole car might not end inside the exit zone")
-    if start_zone not in ZONE_COLOURS:
-        errors.append(f"start_zone must be one of {ZONE_COLOURS}, got {start_zone!r}")
-    corners = arena["corners"]
-    if set(corners) != set(CORNERS) or sorted(corners.values()) != sorted(ZONE_COLOURS):
-        errors.append(f"arena.corners must map {CORNERS} to the four colours {ZONE_COLOURS} once each")
+    if start_zone and start_zone not in ZONE_COLOURS:
+        errors.append(f"start_zone must be empty (infer from pose) or one of {ZONE_COLOURS}, got {start_zone!r}")
+    try:
+        bounds = bounds_from_params(zones)
+    except ValueError as e:
+        errors.append(f"zone file: {e}")
+    else:
+        exits = exit_poses_from_params(zones)
+        errors += exit_fit_problems(v, bounds, exits, goal["xy_goal_tolerance"], goal["yaw_goal_tolerance"],
+                                    arena["exit_margin"])
+        if not exits:
+            warnings.append("zone file has no <colour>_exit_pose: exit fit not checked")
 
     if errors:
         raise ParamError("navigation parameters break CLAUDE.md rules:\n  - " + "\n  - ".join(errors))
@@ -201,12 +240,15 @@ def check_bt_xml(path, robot: dict) -> None:
 
 
 # --------------------------------------------------------------------------- entry point
-def build_params(nav2: dict, robot: dict, *, start_zone: str, namespace: str = "",
-                 arena_origin=None, bt_xml: str = "") -> tuple[dict, list[str]]:
-    """Return (final parameter dict, warnings). Raises ParamError on a broken rule."""
+def build_params(nav2: dict, robot: dict, zones_file: dict, *, start_zone: str = "", namespace: str = "",
+                 bt_xml: str = "") -> tuple[dict, list[str]]:
+    """Return (final parameter dict, warnings). Raises ParamError on a broken rule.
+
+    zones_file is the parsed shared zone file (config/arena_zones.yaml); the launch
+    file also passes it to keepout_mask directly.
+    """
     robot = copy.deepcopy(robot)
-    if arena_origin is not None:
-        robot["arena"]["origin_in_map"] = [float(x) for x in arena_origin]
+    zones = zone_params(zones_file)
     ctx = {**robot, "derived": derive(robot, namespace),
            "launch": {"start_zone": start_zone, "bt_xml": bt_xml}}
     params = substitute(copy.deepcopy(nav2), ctx)
@@ -221,17 +263,7 @@ def build_params(nav2: dict, robot: dict, *, start_zone: str, namespace: str = "
         "cost_scaling_gain": float(rpp["cost_scaling_gain"]),
         "inflation_cost_scaling_factor": float(rpp["inflation_cost_scaling_factor"]),
     })
-    a = robot["arena"]
-    keepout = _get(params, "keepout_mask.ros__parameters")
-    keepout.update({
-        "arena_width": float(a["width"]),
-        "arena_length": float(a["length"]),
-        "zone_size": float(a["zone_size"]),
-        "origin_in_map": [float(x) for x in a["origin_in_map"]],
-        **{f"corner_{c}": a["corners"][c] for c in CORNERS},
-    })
-
-    warnings = validate(params, robot, start_zone)
+    warnings = validate(params, robot, start_zone, zones)
     return params, warnings
 
 
