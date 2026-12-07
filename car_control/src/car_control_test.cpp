@@ -5,23 +5,34 @@
 #include <algorithm>
 
 #include "rclcpp/rclcpp.hpp"
+#include "std_msgs/msg/bool.hpp"
 #include "std_msgs/msg/int32.hpp"
 #include "sensor_msgs/msg/joy.hpp"
 #include "geometry_msgs/msg/twist.hpp"
 #include "nav_msgs/msg/odometry.hpp"
 
 using std::placeholders::_1;
-bool button_pressed;
-bool prev_button_state;
+
+// Steering 97, throttle 100: the stop command the Arduino also uses on disconnect.
+constexpr int32_t kStopCommand = 97100;
+// The Mission Controller repeats mission/manual_control at 2 Hz. Without a fresh
+// "true", the gamepad cannot drive.
+constexpr double kManualPermissionTimeout = 1.0;
+// joy_node repeats at 20 Hz while the gamepad is connected. Stop if it goes quiet.
+constexpr double kJoystickTimeout = 0.5;
 
 class CarControlNode : public rclcpp::Node
 {
 public:
     CarControlNode()
-    : Node("car_control"), joynavigation(97100),autonavigation(97100), flag(false), timeSinceLastMessage(0.0)
+    : Node("car_control"), joynavigation(kStopCommand),autonavigation(kStopCommand), flag(false), timeSinceLastMessage(0.0)
     {
         subscription_ = this->create_subscription<sensor_msgs::msg::Joy>(
             "joy", 10, std::bind(&CarControlNode::joystickCallback, this, _1));
+
+        // The gamepad may drive only while the Mission Controller is premapping.
+        manual_sub_ = this->create_subscription<std_msgs::msg::Bool>(
+            "mission/manual_control", 10, std::bind(&CarControlNode::manualControlCallback, this, _1));
 
         cmd_sub_ = this->create_subscription<geometry_msgs::msg::Twist>(
             "cmd_vel", 10, std::bind(&CarControlNode::realNavigationCallback, this, _1));
@@ -38,30 +49,17 @@ public:
     }
 
 private:
-    void joystickCallback(const sensor_msgs::msg::Joy::SharedPtr msg) 
+    void manualControlCallback(const std_msgs::msg::Bool::SharedPtr msg)
     {
-        //int button = msg->buttons[1];
-        //if (button == 1)
-        //{
-        //    flag = !flag;
-        //}
+        manualAllowed = msg->data;
+        lastManualPermission = steadyClock.now();
+    }
 
-        bool current_button_state = msg->buttons[1]==1;
-
-        if(current_button_state && !prev_button_state && !button_pressed)
-        {
-            RCLCPP_INFO(this->get_logger(), "Button 0 Pressed once!");
-            button_pressed = true;
-            flag =!flag;
-        }
-
-        else if(!current_button_state && prev_button_state)
-        {
-            button_pressed = false;
-
-        }
-
-        prev_button_state = current_button_state;
+    void joystickCallback(const sensor_msgs::msg::Joy::SharedPtr msg)
+    {
+        // Button 1 no longer toggles the mode: the Mission Controller decides, through
+        // mission/manual_control, and allows the gamepad only while premapping.
+        lastJoystickMessage = steadyClock.now();
 
         // Store value here for manipulation (-1 for flipping between forward)
         double frontBackAx = msg->axes[1] * -1;  	
@@ -78,8 +76,8 @@ private:
         throttleLeverPositionGlobal = throttleLeverPosition;
         steeringJoystickPositionGlobal = steeringJoystickPosition;
 
-        RCLCPP_INFO(this->get_logger(), "throttleLeverPositionGlobal: '%i'", throttleLeverPositionGlobal);
-        RCLCPP_INFO(this->get_logger(), "steeringJoystickPositionGlobal: '%i'", steeringJoystickPositionGlobal);
+        RCLCPP_DEBUG(this->get_logger(), "throttleLeverPositionGlobal: '%i'", throttleLeverPositionGlobal);
+        RCLCPP_DEBUG(this->get_logger(), "steeringJoystickPositionGlobal: '%i'", steeringJoystickPositionGlobal);
 
         // First three digits steering, last three digits throttle
         joynavigation = (steeringJoystickPosition * 1000) + throttleLeverPosition;
@@ -91,7 +89,8 @@ private:
         // message.data = joynavigation;
 
         // publisher_->publish(message);
-        timeSinceLastMessage = 0.0;
+        // timeSinceLastMessage tracks cmd_vel only. Resetting it here let the gamepad's
+        // 20 Hz repeat keep a stale autonomous command alive.
     }
 
     void realNavigationCallback(const geometry_msgs::msg::Twist::SharedPtr msg)
@@ -199,23 +198,49 @@ private:
 
     void stopCallback()
     {
-        navigation.data = 97100;
+        navigation.data = kStopCommand;
     }
 
     void publishNavigationData()
     {
         timeSinceLastMessage += 1.0 / run_frequency;
+        const rclcpp::Time now = steadyClock.now();
+
+        // flag true means the gamepad drives. It follows the Mission Controller.
+        const bool manual =
+            manualAllowed && (now - lastManualPermission).seconds() < kManualPermissionTimeout;
+        if (manual != flag)
+        {
+            flag = manual;
+            RCLCPP_INFO(this->get_logger(), flag
+                ? "Manual control enabled: the gamepad drives while premapping"
+                : "Manual control disabled: following cmd_vel");
+            // Neither mode may resume with a command from before the switch.
+            joynavigation = kStopCommand;
+            autonavigation = kStopCommand;
+            timeSinceLastMessage = noMessageThreshold;
+        }
 
         if(flag)
         {
-            navigation.data = joynavigation;
+            if ((now - lastJoystickMessage).seconds() > kJoystickTimeout)
+            {
+                RCLCPP_WARN_THROTTLE(this->get_logger(), *this->get_clock(), 2000,
+                    "No gamepad message received for too long! Stopping.");
+                navigation.data = kStopCommand;
+            }
+            else
+            {
+                navigation.data = joynavigation;
+            }
         }
         else
         {
             navigation.data = autonavigation;
             if(timeSinceLastMessage > noMessageThreshold)
             {
-                RCLCPP_INFO(this->get_logger(), "No joystick message received for too long! Stopping.");
+                RCLCPP_INFO_THROTTLE(this->get_logger(), *this->get_clock(), 2000,
+                    "No cmd_vel message received for too long! Stopping.");
                 stopCallback();
             }
         }
@@ -231,6 +256,11 @@ private:
 
 
     rclcpp::Subscription<sensor_msgs::msg::Joy>::SharedPtr subscription_;
+    rclcpp::Subscription<std_msgs::msg::Bool>::SharedPtr manual_sub_;
+    rclcpp::Clock steadyClock{RCL_STEADY_TIME};
+    bool manualAllowed = false;
+    rclcpp::Time lastManualPermission{0, 0, RCL_STEADY_TIME};
+    rclcpp::Time lastJoystickMessage{0, 0, RCL_STEADY_TIME};
     rclcpp::Subscription<geometry_msgs::msg::Twist>::SharedPtr cmd_sub_;
     rclcpp::Subscription<nav_msgs::msg::Odometry>::SharedPtr odom_sub_;
     rclcpp::Publisher<std_msgs::msg::Int32>::SharedPtr publisher_;
@@ -261,7 +291,7 @@ private:
     double deltaTime;
     double linearVelocity = 0;
     const double noMessageThreshold = 0.15;
-    double timeSinceLastMessage = noMessageThreshold; // Time in seconds since last joy message received
+    double timeSinceLastMessage = noMessageThreshold; // Ticks since the last cmd_vel, counted at 1/run_frequency per 100 ms timer tick
 };
 
 int main(int argc, char * argv[])
