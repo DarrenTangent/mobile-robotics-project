@@ -22,6 +22,7 @@ from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy, qos_profi
 from sensor_msgs.msg import PointCloud2, PointField
 from std_msgs.msg import Header, UInt32
 from tf2_ros import StaticTransformBroadcaster, TransformBroadcaster
+from visualization_msgs.msg import Marker, MarkerArray
 
 from first_responder_interfaces.msg import ExitClue, StandeeDetection
 
@@ -94,6 +95,7 @@ class SimWorld(Node):
         self.clue_pub = self.create_publisher(ExitClue, "perception/exit_clue", volatile)
         self.det_pub = self.create_publisher(StandeeDetection, "perception/standee_detections", volatile)
         self.bump_pub = self.create_publisher(UInt32, "sim/bumps", latched)
+        self.truth_pub = self.create_publisher(MarkerArray, "sim/truth_markers", latched)  # display only
         self.tf = TransformBroadcaster(self)
         self.static_tf = StaticTransformBroadcaster(self)
         self.create_subscription(Twist, p["cmd_topic"], self._on_cmd, 10)
@@ -121,6 +123,32 @@ class SimWorld(Node):
         return m
 
     # ------------------------------------------------------------------ publishers
+    def _publish_truth(self):
+        """The simulated arena's answer key, for Foxglove/RViz: obstacles, standees, the star."""
+        a, out = self.arena, MarkerArray()
+
+        def box(ns, i, rect, rgba, height, text=""):
+            x0, y0, x1, y1 = rect
+            m = Marker(header=self._header(self.p["map_frame"]), ns=ns, id=i, action=Marker.ADD,
+                       type=Marker.TEXT_VIEW_FACING if text else Marker.CUBE)
+            m.pose.position.x, m.pose.position.y = (x0 + x1) / 2, (y0 + y1) / 2
+            m.pose.position.z = height + 0.25 if text else height / 2
+            m.pose.orientation.w = 1.0
+            m.scale.x, m.scale.y, m.scale.z = (0.15, 0.15, 0.15) if text else (x1 - x0, y1 - y0, height)
+            m.color.r, m.color.g, m.color.b, m.color.a = rgba
+            m.text = text
+            return m
+
+        for i, r in enumerate(a.obstacles):
+            out.markers.append(box("obstacles", i, r, (0.5, 0.5, 0.5, 0.8), 0.3))
+        for i, r in enumerate(a.standees):
+            star = i == a.star
+            rgba = (1.0, 0.8, 0.0, 1.0) if star else (1.0, 0.5, 0.1, 0.9)
+            out.markers.append(box("standees", i, r, rgba, 0.5))
+            label = f"STAR -> {a.exit_colour}" if star else a.standee_classes[i]
+            out.markers.append(box("standee_labels", i, r, (1.0, 1.0, 1.0, 1.0), 0.5, label))
+        self.truth_pub.publish(out)
+
     def _publish_static(self):
         grid, ox, oy = occupancy(self.arena, 0.05)
         m = OccupancyGrid(header=self._header(self.p["map_frame"]))
@@ -136,6 +164,7 @@ class SimWorld(Node):
         self.vp_pub.publish(PoseArray(header=self._header(self.p["map_frame"]),
                                       poses=[self._pose_msg(v) for v in vps]))
         self.get_logger().info(f"published /map and {len(vps)} viewpoints")
+        self._publish_truth()
 
         t = TransformStamped(header=self._header(self.p["map_frame"]))
         t.child_frame_id = self.p["odom_frame"]

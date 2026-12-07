@@ -12,6 +12,7 @@
   <depend>nav_msgs</depend>
   <depend>sensor_msgs</depend>
   <depend>std_msgs</depend>
+  <depend>visualization_msgs</depend>
 
   <exec_depend>first_responder_navigation</exec_depend>
   <exec_depend condition="$ROS_DISTRO != foxy">tf2_ros_py</exec_depend>

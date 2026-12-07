@@ -68,8 +68,10 @@ controller_server:
       plugin: "nav2_controller::SimpleGoalChecker"
       stateful: true
       # Whole car inside a zone needs xy <= (zone_size - length)/2 - exit_margin (checked).
-      xy_goal_tolerance: 0.25                     # reached before the corner squeeze (exit fit checked)
-      yaw_goal_tolerance: 0.6                     # 34 deg: inside the camera's +-55 deg view
+      xy_goal_tolerance: 0.30                     # max that keeps the whole car in a 1.5 m zone at ANY heading (checked);
+                                                  # accepts the goal before pure pursuit's final approach pins the steering
+      yaw_goal_tolerance: 1.0                     # 57 deg. Exits don't need heading; viewpoints do (camera +-55 deg).
+                                                  # Foxy has one goal checker for both, so this is the compromise.
     FollowPath:
       plugin: "nav2_regulated_pure_pursuit_controller::RegulatedPurePursuitController"
       desired_linear_vel: "${speeds.max_linear_vel}"
