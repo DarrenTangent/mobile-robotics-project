@@ -55,7 +55,11 @@ wait_for() {  # wait_for <regex> <logfile> <seconds>
 }
 
 start_sim() {  # start_sim <with_mission true|false> <logfile>
-    leftovers && { fail "a simulator from an earlier run is still running: bash $0 clean"; return 1; }
+    if leftovers; then
+        fail "a simulator from an earlier run is still running: bash $0 clean"
+        pgrep -af "$TEST_PROCS" | head -5 | sed 's/^/         /'
+        return 1
+    fi
     # Own process group (setsid), so stop_sim can stop the launch and every node it started.
     setsid ros2 launch navigation_sim sim.launch.py seed:="$SEED" with_mission:="$1" > "$2" 2>&1 &
     SIM=$!
@@ -85,11 +89,13 @@ stop_sim() {
     clean_nodes
 }
 
-# Only processes this test started (planning_test_ws or the simulator launch), never the car's own nodes.
-leftovers() { pgrep -f "$WS/install|launch navigation_sim" >/dev/null; }
+# Only what the simulator launch starts: the launch itself, the simulator, our navigation nodes
+# and the mission controller. Never the dashboard, rosbridge, or the car's own nodes.
+TEST_PROCS="launch navigation_sim|$WS/install/navigation_sim/|$WS/install/first_responder_navigation/lib/|mission_control/mission_controller"
+leftovers() { pgrep -f "$TEST_PROCS" >/dev/null; }
 clean_nodes() {
-    pkill -INT -f "$WS/install|launch navigation_sim" 2>/dev/null; sleep 3
-    pkill -KILL -f "$WS/install|launch navigation_sim" 2>/dev/null
+    pkill -INT -f "$TEST_PROCS" 2>/dev/null; sleep 3
+    pkill -KILL -f "$TEST_PROCS" 2>/dev/null
     # Nav2 servers run from /opt/ros; stop the ones on this test's domain only via their launch group above.
     sleep 1
 }
