@@ -49,7 +49,10 @@ class TestBuild(unittest.TestCase):
     def test_values_come_from_robot_yaml(self):
         params, _ = build()
         smac = params["planner_server"]["ros__parameters"]["GridBased"]
-        self.assertEqual(smac["minimum_turning_radius"], ROBOT["vehicle"]["minimum_turning_radius"])
+        v = ROBOT["vehicle"]
+        self.assertAlmostEqual(smac["minimum_turning_radius"],
+                               v["minimum_turning_radius"] * v["turning_radius_margin"], places=4)
+        self.assertGreater(smac["minimum_turning_radius"], v["minimum_turning_radius"])  # steering headroom
         self.assertIsInstance(smac["minimum_turning_radius"], float)
         fp = params["local_costmap"]["local_costmap"]["ros__parameters"]["footprint"]
         self.assertEqual(fp, params["global_costmap"]["global_costmap"]["ros__parameters"]["footprint"])

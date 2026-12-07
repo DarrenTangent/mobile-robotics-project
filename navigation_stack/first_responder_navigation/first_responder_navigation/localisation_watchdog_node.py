@@ -21,7 +21,7 @@ from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy, qos_profi
 from rclpy.time import Time
 from sensor_msgs.msg import PointCloud2
 
-from .gate import Gate, GateSettings, cloud_xyz, count_in_box, quaternion_matrix
+from .gate import Gate, GateSettings, box_hits, cloud_xyz, quaternion_matrix
 
 class LocalisationWatchdog(Node):
     def __init__(self):
@@ -46,6 +46,12 @@ class LocalisationWatchdog(Node):
             ("stop_max_points", 3),
             ("stop_min_height", 0.05),
             ("stop_max_height", 1.5),
+            ("stop_bumper_x", 0.0),
+            ("stop_latency", 0.0),
+            ("stop_decel", 0.0),
+            ("stop_margin", 0.05),
+            ("stop_min_extension", 0.10),
+            ("car_min_turning_radius", 0.0),   # physical limit; > 0 logs commands tighter than it
             ("cloud_stride", 4),
             ("base_frame", "base_link"),
         )}
@@ -58,7 +64,12 @@ class LocalisationWatchdog(Node):
             max_accel=p["max_accel"] if p["smooth"] else 0.0,
             max_decel=p["max_decel"] if p["smooth"] else 0.0,
             stop_box=stop_box, stop_max_points=p["stop_max_points"],
-            stop_min_height=p["stop_min_height"], stop_max_height=p["stop_max_height"]))
+            stop_min_height=p["stop_min_height"], stop_max_height=p["stop_max_height"],
+            stop_bumper_x=p["stop_bumper_x"], stop_latency=p["stop_latency"], stop_decel=p["stop_decel"],
+            stop_margin=p["stop_margin"], stop_min_extension=p["stop_min_extension"]))
+        self.car_radius = float(p["car_min_turning_radius"])
+        self.too_tight = 0      # commands since the last report that asked for a tighter turn than the car has
+        self.tightest = None
         self.stride = p["cloud_stride"]
         self.base_frame = p["base_frame"]
         self.reported = None
@@ -101,10 +112,25 @@ class LocalisationWatchdog(Node):
             return
         t = tf.transform
         pts = pts @ quaternion_matrix(t.rotation).T + [t.translation.x, t.translation.y, t.translation.z]
-        self.gate.on_cloud(self._now(), count_in_box(pts, self.gate.s))
+        hits = box_hits(pts, self.gate.s)
+        self.gate.on_cloud(self._now(), len(hits), hits)
+
+    def _check_turn(self, v: float, w: float) -> None:
+        """Evidence for "the car ran wide": the controller asked for more steering than exists."""
+        if self.car_radius <= 0 or abs(v) < 0.05 or abs(w) < 1e-6:
+            return
+        r = abs(v / w)
+        if r < self.car_radius * 0.98:
+            self.too_tight += 1
+            self.tightest = r if self.tightest is None else min(self.tightest, r)
+            self.get_logger().warn(
+                f"controller asked for a {self.tightest:.2f} m turn, the car can only do {self.car_radius:.2f} m "
+                f"({self.too_tight} commands): it runs wide of the planned path",
+                throttle_duration_sec=2.0)
 
     def _on_cmd(self, msg: Twist):
         now = self._now()
+        self._check_turn(msg.linear.x, msg.angular.z)
         out = self.gate.on_cmd(now, (msg.linear.x, msg.angular.z))
         self._report(now)
         self._send(out, msg)

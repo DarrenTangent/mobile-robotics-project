@@ -55,6 +55,15 @@ class GateSettings:
     stop_max_points: int = 3       # stop when MORE than this many points are inside (Collision Monitor's rule)
     stop_min_height: float = 0.05  # m in base_link: ignore the floor
     stop_max_height: float = 1.5
+    # Speed-dependent reach (on when stop_decel > 0): only points within the braking
+    # distance at the current speed + margin past the front bumper count, never less than
+    # stop_min_extension and never beyond stop_box. A crawling car can then turn away from
+    # an obstacle 20 cm ahead instead of being frozen next to it.
+    stop_bumper_x: float = 0.0     # m, front edge of the padded footprint in base_link
+    stop_latency: float = 0.0      # s, command -> wheels
+    stop_decel: float = 0.0        # m/s^2; 0 = fixed box
+    stop_margin: float = 0.05      # m
+    stop_min_extension: float = 0.10  # m past the bumper
 
 
 def points_in_polygon(xy: np.ndarray, polygon) -> np.ndarray:
@@ -70,13 +79,25 @@ def points_in_polygon(xy: np.ndarray, polygon) -> np.ndarray:
     return inside
 
 
-def count_in_box(points: np.ndarray, s: GateSettings) -> int:
-    """Points (N, 3) in base_link that are inside the stop box and between the heights."""
+def box_hits(points: np.ndarray, s: GateSettings) -> np.ndarray:
+    """x (m ahead of base_link) of the points (N, 3) inside the stop box, between the heights."""
     if not s.stop_box or len(points) == 0:
-        return 0
+        return np.zeros(0)
     pts = points[np.isfinite(points).all(axis=1)]
     pts = pts[(pts[:, 2] >= s.stop_min_height) & (pts[:, 2] <= s.stop_max_height)]
-    return int(points_in_polygon(pts[:, :2], s.stop_box).sum())
+    return pts[points_in_polygon(pts[:, :2], s.stop_box), 0]
+
+
+def count_in_box(points: np.ndarray, s: GateSettings) -> int:
+    """Points (N, 3) in base_link that are inside the (full) stop box and between the heights."""
+    return int(len(box_hits(points, s)))
+
+
+def stop_reach(v: float, s: GateSettings) -> float:
+    """How far past the front bumper obstacles stop the car at speed v (m)."""
+    v = abs(v)
+    brake = v * s.stop_latency + v * v / (2 * s.stop_decel)
+    return max(s.stop_min_extension, brake + s.stop_margin)
 
 
 FLOAT32 = 7  # sensor_msgs/PointField.FLOAT32
@@ -122,6 +143,7 @@ class Gate:
         self.step_time = None
         self.curvature = 0.0
         self.in_box = 0
+        self.hit_x = None  # x of the points in the full box (speed-dependent mode)
 
     def problem(self, now: float, v: float | None = None) -> str | None:
         """Why the car must not move, or None. v: the linear speed about to be sent;
@@ -137,18 +159,27 @@ class Gate:
                 return "no camera point cloud yet"
             if now - self.cloud_time > self.s.cloud_timeout:
                 return f"camera point cloud is {now - self.cloud_time:.1f} s old"
-        if self.s.stop_box and self.in_box > self.s.stop_max_points and (v is None or v > 0):
-            return f"obstacle in the stop box ({self.in_box} points): forward blocked, reversing allowed"
+        if self.s.stop_box and (v is None or v > 0):
+            n = self.blocking_points(self.last_sent[0] if v is None else max(v, self.last_sent[0]))
+            if n > self.s.stop_max_points:
+                return f"obstacle in the stop box ({n} points): forward blocked, reversing allowed"
         return None
 
     def on_pose(self, now: float, cov) -> None:
         self.pose_time = now
         self.pose_issue = pose_problem(cov, self.s.max_xy_std, self.s.max_yaw_std)
 
-    def on_cloud(self, now: float, in_box: int = 0) -> None:
-        """A cloud arrived; in_box = count_in_box(...) when the stop box is on."""
+    def on_cloud(self, now: float, in_box: int = 0, hit_x=None) -> None:
+        """A cloud arrived; in_box = count_in_box(...), hit_x = box_hits(...) when the stop box is on."""
         self.cloud_time = now
         self.in_box = in_box
+        self.hit_x = None if hit_x is None else np.asarray(hit_x, dtype=float)
+
+    def blocking_points(self, v: float) -> int:
+        """Points that stop forward motion at speed v."""
+        if self.s.stop_decel <= 0 or self.hit_x is None:
+            return self.in_box
+        return int(np.count_nonzero(self.hit_x <= self.s.stop_bumper_x + stop_reach(v, self.s)))
 
     def on_cmd(self, now: float, cmd: tuple[float, float]) -> tuple[float, float]:
         """A command arrived; returns what to forward."""

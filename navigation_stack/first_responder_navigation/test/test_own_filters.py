@@ -12,7 +12,8 @@ PKG = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(PKG))
 
 from first_responder_navigation.gate import (  # noqa: E402
-    FLOAT32, ZERO, Gate, GateSettings, cloud_xyz, count_in_box, points_in_polygon, quaternion_matrix)
+    FLOAT32, ZERO, Gate, GateSettings, box_hits, cloud_xyz, count_in_box, points_in_polygon, quaternion_matrix,
+    stop_reach)
 from first_responder_navigation.params import build_params, derive, load_yaml  # noqa: E402
 
 GOOD = [0.0] * 36
@@ -146,6 +147,34 @@ class TestStopBox(unittest.TestCase):
         g = gate(stop_box=BOX)
         g.on_pose(0.1, [0.5 ** 2] * 36)
         self.assertEqual(g.on_cmd(0.1, (-0.05, 0.0)), ZERO)
+
+    def dyn_gate(self):
+        d = derive(ROBOT)
+        return gate(stop_box=BOX, stop_max_points=3, stop_bumper_x=d["stop_bumper_x"], stop_latency=0.2,
+                    stop_decel=0.8, stop_margin=0.05, stop_min_extension=0.10), d["stop_bumper_x"]
+
+    def test_reach_grows_with_speed(self):
+        s = GateSettings(stop_latency=0.2, stop_decel=0.8, stop_margin=0.05, stop_min_extension=0.10)
+        self.assertAlmostEqual(stop_reach(0.0, s), 0.10)
+        self.assertAlmostEqual(stop_reach(0.5, s), 0.5 * 0.2 + 0.25 / 1.6 + 0.05)
+        self.assertLess(stop_reach(0.15, s), stop_reach(0.5, s))
+
+    def test_slow_car_may_turn_away_from_close_obstacle(self):
+        g, bumper = self.dyn_gate()
+        g.on_cloud(0.1, 10, np.full(10, bumper + 0.20))   # 20 cm ahead of the bumper
+        self.assertEqual(g.on_cmd(0.1, (0.15, 0.1)), (0.15, 0.1))  # crawling: reach 0.10-0.13 m
+        self.assertEqual(g.on_cmd(0.2, (0.5, 0.0)), ZERO)          # full speed: reach ~0.31 m
+
+    def test_close_obstacle_always_stops(self):
+        g, bumper = self.dyn_gate()
+        g.on_cloud(0.1, 10, np.full(10, bumper + 0.05))
+        self.assertEqual(g.on_cmd(0.1, (0.15, 0.0)), ZERO)
+        self.assertEqual(g.on_cmd(0.2, (-0.15, 0.0)), (-0.15, 0.0))  # reversing still allowed
+
+    def test_box_hits_returns_x(self):
+        s = GateSettings(stop_box=BOX)
+        pts = np.array([[BOX[0] - 0.05, 0.0, 0.2], [BOX[0] + 0.2, 0.0, 0.2]])
+        np.testing.assert_allclose(box_hits(pts, s), [BOX[0] - 0.05])
 
     def test_off_ignores_counts(self):
         g = gate()

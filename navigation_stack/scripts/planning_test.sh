@@ -160,6 +160,10 @@ test_mission() {
     n=$(grep -c "Estimates timed out" "$log"); [ "$n" -eq 0 ] && pass "no estimate round timed out" \
         || fail "$n estimate rounds timed out (Cost Service too slow)"
     n=$(grep -c "BUMP #" "$log"); [ "$n" -eq 0 ] && pass "no bumps" || fail "$n bumps"
+    n=$(grep -c "controller asked for a" "$log")
+    [ "$n" -eq 0 ] && pass "steering never asked for more than the car has"         || echo "  note: $n warnings that the controller asked for a tighter turn than the car can do (it runs wide)"
+    n=$(grep -c "obstacle in the stop box" "$log")
+    [ "$n" -eq 0 ] || echo "  note: stop box stopped the car $n times"
     n=$(grep -c "Search viewpoint failed" "$log"); [ "$n" -eq 0 ] && pass "no failed viewpoints" \
         || echo "  note: $n viewpoint goals failed (some are expected near walls)"
     grep -q "WRONG zone" "$log" && fail "entered a WRONG zone: keep-out did not hold"

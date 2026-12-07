@@ -34,7 +34,7 @@ controller / recoveries -> cmd_vel_nav -> localisation_watchdog (smoothing + sto
 ```
 
 - **Smoothing:** speed ramps at `speeds.max_accel` / `max_decel` and is capped at `max_linear_vel`. The ratio of steering to speed is kept, so a car still ramping up follows the same arc the controller asked for. Safety stops are immediate, never ramped.
-- **Stop box:** the same polygon as Humble's `PolygonStop`: the footprint extended `stop_front_extension` forward. The car stops while **more than 3** camera points between 5 cm and 1.5 m above `base_link` are inside it. Points are moved into `base_link` with TF. If that transform is missing, the cloud counts as stale and the car stops.
+- **Stop box:** at most the same polygon as Humble's `PolygonStop`: the footprint extended `stop_front_extension` (0.30 m) forward. Only points within the **braking distance at the current speed** plus 5 cm past the bumper count, and never less than 10 cm. That's about 0.30 m at full speed and about 0.10 m when crawling, so a slow car can still turn away from something close ahead instead of freezing next to it. The car stops while **more than 3** camera points between 5 cm and 1.5 m above `base_link` count. Points are moved into `base_link` with TF. If that transform is missing, the cloud counts as stale and the car stops.
 - **CPU:** the watchdog uses every 4th point (`cloud_stride`). If the full ZED cloud is too heavy for the Jetson, point `cloud_topic` at a downsampled cloud.
 
 Run on the Jetson:
@@ -94,6 +94,10 @@ At launch, [params.py](first_responder_navigation/params.py) builds the final pa
 - **The whole car could end outside an exit zone.** For each `<colour>_exit_pose`, it checks every heading the Mission Controller may pick (the quadrant facing the corner) and every stop the goal checker accepts (within `xy_goal_tolerance` and `yaw_goal_tolerance`). The car must stay at least `arena.exit_margin` inside the zone.
 
 It warns, but still starts, if the stop polygon is shorter than the braking distance (from latency and `max_decel`) or if the inflation gives no gradient.
+
+## Turning-radius margin
+
+The planner, the Cost Service and the launch checks use `minimum_turning_radius × turning_radius_margin` (0.9 m × 1.2 = 1.08 m). The simulator and the real car turn at 0.9 m. Planning right at the car's limit left the controller no steering in reserve. In a model of pure pursuit with the steering capped, starting 6° off a 0.9 m planned turn ran 8.7 cm wide with the steering pinned for the whole turn. Leaving a viewpoint that faces an obstacle, "wide" means straight at it. With a 1.08 m plan it ran 2.2 cm wide. The cost is that a few tight spots become unreachable. The watchdog logs `controller asked for a ... m turn` whenever the controller asks for more steering than the car has.
 
 ## How travel time is estimated
 

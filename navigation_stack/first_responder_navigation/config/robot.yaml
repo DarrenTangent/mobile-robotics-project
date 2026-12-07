@@ -13,7 +13,9 @@ vehicle:
   wheelbase: 0.17               # m, measured: front to rear wheel hub (reference only)
   base_link_to_center: 0.085    # m, ASSUMED axles centred: wheelbase/2. Confirm: rear axle -> rear bumper should be 0.115
   footprint_padding: 0.05       # m, margin on every side; width/2 + padding must stay < 0.4
-  minimum_turning_radius: 0.90  # m, TBD: R(v_max) from math_model, plus a margin
+  minimum_turning_radius: 0.90  # m, TBD: the car's physical limit, R(v_max) from math_model
+  turning_radius_margin: 1.2    # planner uses radius x this, so the controller has steering left to correct
+                                # errors (at 1.0 a 6 deg error runs ~9 cm wide with the steering pinned)
 
 speeds:                         # from ../math_model fits, TBD until measured
   max_linear_vel: 0.5           # m/s, TBD: moderate cruise speed for RPP

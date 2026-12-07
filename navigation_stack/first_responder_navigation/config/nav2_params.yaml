@@ -73,7 +73,7 @@ planner_server:
     GridBased:
       plugin: "nav2_smac_planner/SmacPlannerHybrid"
       motion_model_for_search: "DUBIN"              # forward only (checked)
-      minimum_turning_radius: "${vehicle.minimum_turning_radius}"
+      minimum_turning_radius: "${derived.planning_turning_radius}"   # car limit x turning_radius_margin
       angle_quantization_bins: 72
       allow_unknown: false                          # unknown space is not free (checked)
       downsample_costmap: false
@@ -158,7 +158,7 @@ local_costmap:
       height: 3
       resolution: 0.05
       footprint: "${derived.footprint}"
-      footprint_padding: "${vehicle.footprint_padding}"
+      footprint_padding: 0.0                        # BackUp/RPP refuse only on real contact; planning keeps the padding
       always_send_full_costmap: true
       plugins: ["static_layer", "voxel_layer", "inflation_layer"]
       static_layer:                                 # /map: lets BackUp see known obstacles behind the car
@@ -268,11 +268,11 @@ cost_service:
   ros__parameters:
     global_frame: "${frames.map}"
     costmap_topic: global_costmap/costmap_raw
-    minimum_turning_radius: "${vehicle.minimum_turning_radius}"
+    minimum_turning_radius: "${derived.planning_turning_radius}"   # same as the planner
     passable_clearance: "${derived.padded_half_width}"
     inscribed_radius: "${derived.inscribed_radius}"
     start_escape_radius: 0.3      # m, near the start, allow cells closer than passable_clearance
-    approach_length: "${vehicle.minimum_turning_radius}"  # m checked behind each goal (0 disables)
+    approach_length: "${derived.planning_turning_radius}"  # m checked behind each goal (0 disables)
     body_offsets: [0.0, "${vehicle.base_link_to_center}"]  # points on the car axis that must stay clear
     time_scale: 1.0               # calibrate against measured drive times
     fixed_overhead_s: 0.0         # s, e.g. accelerate + brake time from math_model
@@ -312,6 +312,14 @@ localisation_watchdog:
     stop_box_enabled: false
     stop_box: "${derived.stop_polygon}"    # same polygon as collision_monitor's PolygonStop
     stop_max_points: 3            # stop when more points than this are inside (same rule as Humble)
+    # Only points within the braking distance at the current speed (+ margin) count, so a
+    # slow car can still turn away from something close ahead. stop_box is the most it reaches.
+    stop_bumper_x: "${derived.stop_bumper_x}"
+    stop_latency: "${speeds.command_latency}"
+    stop_decel: "${speeds.max_decel}"
+    stop_margin: 0.05
+    stop_min_extension: 0.10
+    car_min_turning_radius: "${vehicle.minimum_turning_radius}"   # logs commands tighter than the car can turn
     stop_min_height: 0.05         # m above base_link: ignore the floor
     stop_max_height: 1.5
     cloud_stride: 4               # use every 4th cloud point (CPU on the Jetson)

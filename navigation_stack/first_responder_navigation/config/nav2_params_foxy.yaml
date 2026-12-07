@@ -102,7 +102,7 @@ planner_server:
     GridBased:
       plugin: "smac_planner/SmacPlanner"            # Foxy's SE2 (hybrid) Smac planner
       motion_model_for_search: "DUBIN"              # forward only (checked)
-      minimum_turning_radius: "${vehicle.minimum_turning_radius}"
+      minimum_turning_radius: "${derived.planning_turning_radius}"   # car limit x turning_radius_margin
       angle_quantization_bins: 72
       allow_unknown: false                          # unknown space is not free (checked)
       downsample_costmap: false
@@ -175,7 +175,7 @@ local_costmap:
       height: 3
       resolution: 0.05
       footprint: "${derived.footprint}"
-      footprint_padding: "${vehicle.footprint_padding}"
+      footprint_padding: 0.0                        # BackUp/RPP refuse only on real contact; planning keeps the padding
       always_send_full_costmap: true
       plugins: ["static_layer", "voxel_layer", "inflation_layer"]
       static_layer:                                 # /map: lets BackUp see known obstacles behind the car

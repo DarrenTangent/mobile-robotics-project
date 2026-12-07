@@ -77,6 +77,8 @@ def derive(robot: dict, namespace: str = "") -> dict:
         "padded_half_width": round(half_w, 4),
         "inscribed_radius": round(inscribed_radius(pts, pad), 4),
         "stop_polygon": _rect(front + cm["stop_front_extension"], rear, half_w + cm["side_margin"]),
+        "stop_bumper_x": round(front, 4),
+        "planning_turning_radius": round(v["minimum_turning_radius"] * v.get("turning_radius_margin", 1.0), 4),
         "slowdown_polygon": _rect(front + cm["slowdown_front_extension"], rear, half_w + cm["side_margin"]),
         "max_velocity": [float(s["max_linear_vel"]), 0.0, round(w_max, 4)],
         "min_velocity": [-float(s["backup_speed"]), 0.0, -round(w_max, 4)],
@@ -185,6 +187,11 @@ def validate(params: dict, robot: dict, start_zone: str, zones: dict) -> list[st
                       "or the 0.8 m gaps between obstacles are impassable")
     if v["minimum_turning_radius"] <= 0:
         errors.append("vehicle.minimum_turning_radius must be > 0")
+    if v.get("turning_radius_margin", 1.0) < 1.0:
+        errors.append("vehicle.turning_radius_margin must be >= 1: plans tighter than the car can turn")
+    elif v.get("turning_radius_margin", 1.0) < 1.1:
+        warnings.append("vehicle.turning_radius_margin < 1.1: the controller has little steering left "
+                        "to correct errors on the tightest planned turns")
     if smac["motion_model_for_search"] != "DUBIN":
         errors.append("planner must use DUBIN (forward only): the camera cannot see behind the car")
     if smac["allow_unknown"] or not gcm["track_unknown_space"]:
