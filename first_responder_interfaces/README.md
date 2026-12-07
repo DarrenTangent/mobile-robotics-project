@@ -1,6 +1,6 @@
 # ROS 2 mission contracts
 
-Build this package with ROS 2 Humble. Each teammate can implement their node against these contracts while the others use test fixtures or their own stand-ins.
+Build this package with ROS 2 Foxy on the car's Jetson, or with Humble. Each teammate can implement their node against these contracts while the others use test fixtures or their own stand-ins.
 
 ## Endpoints
 
@@ -13,6 +13,9 @@ Build this package with ROS 2 Humble. Each teammate can implement their node aga
 | Koko · Perception | `perception/exit_clue` | [ExitClue](msg/ExitClue.msg) | Reliable, volatile, keep last 10 |
 | Darren · Navigation | `navigation/estimate_travel_time` | [EstimateTravelTime](srv/EstimateTravelTime.srv) | Default ROS service QoS |
 | Darren · Navigation | `navigate_to_pose` | `nav2_msgs/action/NavigateToPose` | Default Nav2 action QoS |
+| Ryan · Mission Control | `mission/status` | [MissionStatus](msg/MissionStatus.msg) | Reliable, transient local, keep last 1 |
+| Ryan · Mission Control | `mission/start`, `mission/stop`, `mission/reset`, `mission/premap_start`, `mission/premap_stop` | `std_srvs/srv/Trigger` | Default ROS service QoS |
+| Kiran · Mapping (proposed) | `mapping/premap_start`, `mapping/premap_stop` | `std_srvs/srv/Trigger` | Default ROS service QoS |
 
 Names without a leading slash are relative to the robot namespace. Use the same namespace when launching each package. The occupancy grid uses the absolute topic `/map`. All spatial fields are in the right-handed `map` frame, aligned with the course frame for scoring. Coordinates are in metres. Encode heading as the yaw in a unit quaternion. Use ROS timestamps for messages and a monotonic clock for the scored run duration.
 
@@ -25,6 +28,7 @@ Names without a leading slash are relative to the robot namespace. Use the same 
 - **Exit clue.** Publish the star color when read. Subscribe before starting the run and discard clues from earlier runs. A value of `UNKNOWN` cannot select an exit. The controller rejects the assigned start zone as an exit.
 - **Travel estimate.** Send an explicit start and destination pose. The start can be a hypothetical viewpoint. The goal heading is part of the request. For an exit, request a goal pose that places the entire car inside the zone. Return a non-negative driving duration only with `OK`. Return `UNREACHABLE` when planning finds no feasible route, `NOT_READY` when the stack cannot estimate yet, or `INVALID_REQUEST` for malformed poses or an unsupported frame. Estimating leaves the active navigation goal untouched. The controller adds scan time and skips timed-out or superseded estimates.
 - **Navigation goal.** Send one pose at a time and await the result asynchronously. When changing goals, request cancellation and wait for the previous goal to terminate. The controller checks full footprint containment to decide whether the exit was completed.
+- **Premapping (proposed).** The Mission Controller calls `mapping/premap_start` when the operator starts premapping. Mapping answers `success` once it is recording, or `success: false` with a reason, for example no point cloud. The controller calls `mapping/premap_stop` when the operator stops. Mapping answers once the recording is saved. Put the saved file path or a short summary in `message`, since the controller logs it to the dashboard. The controller waits 5 s for the start answer and 30 s for the stop answer. After a missed start answer it returns to READY. After a missed or refused stop answer it keeps premapping, so the operator can retry. Refuse a start while already recording and a stop while not recording. Runs cannot start while premapping.
 
 ## Work in parallel
 
@@ -32,10 +36,10 @@ Names without a leading slash are relative to the robot namespace. Use the same 
 2. Branch each ROS package from the same contract revision. Use stand-ins for the nodes you depend on and replace them as teammates' packages become available.
 3. Run the contract tests on each interface change. For a new provider, add a check that exercises your real node against the same contract.
 
-From the repository root with ROS 2 Humble and the package dependencies installed:
+From the repository root with ROS 2 (Foxy on the Jetson, or Humble) and the package dependencies installed:
 
 ```bash
-source /opt/ros/humble/setup.bash
+source /opt/ros/foxy/setup.bash  # or humble
 colcon build --packages-select first_responder_interfaces
 source install/setup.bash
 colcon test --packages-select first_responder_interfaces
