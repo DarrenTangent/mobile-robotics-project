@@ -136,7 +136,10 @@ test_mission() {
         && pass "mission/start accepted" || { fail "mission/start refused: $(grep -o "message='[^']*'" "$OUT/mission_start.txt")"; }
     echo "  waiting up to $MISSION_TIMEOUT s for the run to end ..."
     wait_for "RUN ENDS|Navigation outcome|Deadline reached" "$log" "$MISSION_TIMEOUT"
-    sleep 3
+    # The simulator's referee can call the run as soon as the car is still inside a zone,
+    # before Nav2 reports the goal and mission control logs its outcome: give it time.
+    wait_for "Navigation outcome|Deadline reached" "$log" 60
+    sleep 2
     stop_sim
     say "Test 1 verdict (log: $log)"
     grep -q "Sending search viewpoint goal" "$log" && pass "mission control sent viewpoint goals" \
