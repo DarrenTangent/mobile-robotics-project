@@ -12,7 +12,9 @@ The reference `object_detection_car` demo publishes `cmd_vel` directly. Its comm
 | `mission/start` | `std_srvs/srv/Trigger` | Start the autonomous run from READY when localization, Navigation, and the run configuration are ready. Duplicate requests during RUNNING leave the current run in progress. Start the scoring clock at first movement. |
 | `mission/stop` | `std_srvs/srv/Trigger` | Stop dispatching goals, abandon outstanding cost requests, and request cancellation of the active navigation goal. Preserve the current reports. A successful response acknowledges the request. Mission state reports when stopping is complete. |
 | `mission/reset` | `std_srvs/srv/Trigger` | Accept only after the previous run is terminal and the car is stopped. Clear the clock, reports, exit clue, and inspection history. Require a fresh pose in the assigned start zone before the next start. Reset leaves the car READY. |
-| `mission/state` | Proposed typed status topic | Publish READY, RUNNING, STOPPING, STOPPED, or FINISHED with the current run identifier. Use reliable, transient-local delivery with depth 1 so a newly connected operator can see the current state. |
+| `mission/status` | `first_responder_interfaces/msg/MissionStatus` | Publish READY, RUNNING, STOPPING, STOPPED, or FINISHED with the current run identifier. Use reliable, transient-local delivery with depth 1 so a newly connected operator can see the current state. |
+
+The controller implements the three services and the status topic. The [mission dashboard](dashboard-design.md) is the first operator client. The joystick adapter is not built yet.
 
 The operator service names are relative to the robot namespace. Keep calls asynchronous. The status topic reports current state, while the services acknowledge operator requests. Keep explicit Start and Stop commands so a repeated or misread button event cannot toggle the mission back into motion.
 
