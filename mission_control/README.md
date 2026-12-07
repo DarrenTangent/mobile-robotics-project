@@ -15,6 +15,7 @@ The Mission Controller runs the search-and-rescue mission. It picks which viewpo
 | Service client | `navigation/estimate_travel_time` | `first_responder_interfaces/srv/EstimateTravelTime` |
 | Action client | `navigate_to_pose` | `nav2_msgs/action/NavigateToPose` |
 | Publisher | `mission/status` | `first_responder_interfaces/msg/MissionStatus` |
+| Publisher | `mission/manual_control` | `std_msgs/msg/Bool`: `true` only in PREMAPPING. See [car_control](../car_control/README.md). |
 | Service | `mission/start`, `mission/stop`, `mission/reset`, `mission/premap_start`, `mission/premap_stop` | `std_srvs/srv/Trigger` |
 | Service client | `mapping/premap_start`, `mapping/premap_stop` | `std_srvs/srv/Trigger` |
 

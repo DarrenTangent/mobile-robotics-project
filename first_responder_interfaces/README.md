@@ -16,6 +16,7 @@ Build this package with ROS 2 Foxy on the car's Jetson, or with Humble. Each tea
 | Ryan · Mission Control | `mission/status` | [MissionStatus](msg/MissionStatus.msg) | Reliable, transient local, keep last 1 |
 | Ryan · Mission Control | `mission/start`, `mission/stop`, `mission/reset`, `mission/premap_start`, `mission/premap_stop` | `std_srvs/srv/Trigger` | Default ROS service QoS |
 | Kiran · Mapping (proposed) | `mapping/premap_start`, `mapping/premap_stop` | `std_srvs/srv/Trigger` | Default ROS service QoS |
+| Ryan · Mission Control | `mission/manual_control` | `std_msgs/msg/Bool` | Reliable, volatile, keep last 1, at 2 Hz. `car_control` lets the gamepad drive only while it receives `true`, which the controller sends only in PREMAPPING. |
 
 Names without a leading slash are relative to the robot namespace. Use the same namespace when launching each package. The occupancy grid uses the absolute topic `/map`. All spatial fields are in the right-handed `map` frame, aligned with the course frame for scoring. Coordinates are in metres. Encode heading as the yaw in a unit quaternion. Use ROS timestamps for messages and a monotonic clock for the scored run duration.
 

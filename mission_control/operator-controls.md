@@ -14,7 +14,7 @@ The reference `object_detection_car` demo publishes `cmd_vel` directly. Its comm
 | `mission/reset` | `std_srvs/srv/Trigger` | Accept only after the previous run is terminal and the car is stopped. Clear the clock, reports, exit clue, and inspection history. Require a fresh pose in the assigned start zone before the next start. Reset leaves the car READY. |
 | `mission/status` | `first_responder_interfaces/msg/MissionStatus` | Publish READY, RUNNING, STOPPING, STOPPED, or FINISHED with the current run identifier. Use reliable, transient-local delivery with depth 1 so a newly connected operator can see the current state. |
 
-The controller implements the three services and the status topic. The [mission dashboard](dashboard-design.md) is the first operator client. The joystick adapter is not built yet.
+The controller implements the three services and the status topic. It also publishes `mission/manual_control` (`std_msgs/Bool`) at 2 Hz: `true` only in PREMAPPING. The [car driver](../car_control/README.md) lets the gamepad drive only while that stays fresh and true, so manual driving is limited to premapping. The driver's button 1 no longer switches modes. The [mission dashboard](dashboard-design.md) is the first operator client. The joystick adapter is not built yet.
 
 The operator service names are relative to the robot namespace. Keep calls asynchronous. The status topic reports current state, while the services acknowledge operator requests. Keep explicit Start and Stop commands so a repeated or misread button event cannot toggle the mission back into motion.
 
@@ -24,7 +24,7 @@ The operator service names are relative to the robot namespace. Keep calls async
 - Transition to STOPPED once the outstanding goal has terminated and the drive layer confirms the car is stopped. Repeated Stop requests are harmless.
 - The emergency stop must inhibit motion at the driver or hardware layer even if the Mission Controller is blocked or ROS communication fails. After releasing the emergency stop, require an explicit start of a new run. Verify the driver's stale-command behavior on the bench.
 - Ignore delayed detections and service or action results from earlier runs. Keep the run identifier with pending operations and use image capture timestamps at the start boundary.
-- Keep the existing autonomy-mode control separate until the driver owner verifies what the button does.
+- The Mission Controller now sets the driver mode through `mission/manual_control`. The driver owner should still verify the gamepad "emergency brake" (throttle 150) on the bench, because the flashed firmware source is not on the Jetson.
 
 Use the gamepad bindings in mock or practice runs. For scored runs, the course prohibits human commands during the run except emergency stop and the permitted manual intervention. Use the judge-approved launch and restart procedure. Confirm whether a gamepad Start or Reset is allowed between scored attempts. [Scoring sheet, sections 4.1–4.3](../docs/scoring-transcription.txt)
 

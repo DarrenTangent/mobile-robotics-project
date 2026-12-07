@@ -492,6 +492,8 @@ def last_status(rig):
 def status_rig(rig):
     rig.status = RecordingPublisher()
     rig.node.status = rig.status
+    rig.manual = RecordingPublisher()
+    rig.node.manual_control = rig.manual
     return rig
 
 
@@ -840,3 +842,26 @@ def test_status_reports_premapping(status_rig):
     rig.mapping_stop.ready = False
     rig.node.publish_status()
     assert not last_status(rig).mapping_ready
+
+
+def test_manual_control_is_allowed_only_while_premapping(status_rig):
+    rig = status_rig
+
+    def allowed():
+        return rig.manual.messages[-1].data
+
+    rig.node.publish_status()
+    assert not allowed()
+    rig.node.premap_start()
+    assert allowed(), "the gamepad drives from the start request on"
+    rig.mapping_start.answer()
+    rig.node.premap_stop()
+    assert allowed(), "still mapping while mapping saves"
+    rig.mapping_stop.answer()
+    assert not allowed()
+
+    navigate_to_first_viewpoint(rig)
+    assert not any(message.data for message in rig.manual.messages[-3:])
+    rig.node.stop()
+    assert not allowed()
+    assert len(rig.manual.messages) == len(rig.status.messages), "sent with every status"

@@ -15,6 +15,7 @@ from rclpy.action import ActionClient
 from rclpy.node import Node
 from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy
 from rclpy.task import Future
+from std_msgs.msg import Bool
 from std_srvs.srv import Trigger
 
 from .scoring import ExitPolicy, SearchLeg, best_search_leg
@@ -114,6 +115,8 @@ class MissionController(Node):
         self.exit_color: Optional[int] = None
 
         self.status = self.create_publisher(MissionStatus, "mission/status", STATUS_QOS)
+        # car_control lets the gamepad drive only while this stays fresh and true.
+        self.manual_control = self.create_publisher(Bool, "mission/manual_control", 1)
         viewpoints_qos = QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL)
         self.create_subscription(
             PoseWithCovarianceStamped, "localization/pose", self.on_pose, 10
@@ -418,6 +421,7 @@ class MissionController(Node):
         message.header.stamp = self.get_clock().now().to_msg()
         message.header.frame_id = "map"
         self.status.publish(message)
+        self.manual_control.publish(Bool(data=self.state == PREMAPPING))
 
     # Run
 
