@@ -106,6 +106,7 @@ class SimWorld(Node):
         self.create_timer(1.0 / p["pose_rate"], self._publish_pose)
         self.create_timer(1.0 / p["perception_rate"], self._perceive)
         self.create_timer(2.0, self._publish_truth)  # resend for late, non-latched viewers (rosbridge)
+        self.create_timer(3.0, self._republish_static)
 
         a = self.arena
         self.get_logger().info(
@@ -124,6 +125,12 @@ class SimWorld(Node):
         return m
 
     # ------------------------------------------------------------------ publishers
+    def _republish_static(self):
+        """Same /map and viewpoints again (unchanged content: Nav2 and the Cost Service keep their
+        caches), for viewers that subscribe late without latching (rosbridge / Foxglove)."""
+        self.map_pub.publish(self.map_msg)
+        self.vp_pub.publish(self.vp_msg)
+
     def _publish_truth(self):
         """The simulated arena's answer key, for Foxglove/RViz: obstacles, standees, the star."""
         a, out = self.arena, MarkerArray()
@@ -160,17 +167,16 @@ class SimWorld(Node):
         m.info.origin.orientation.w = 1.0
         m.data = grid.ravel().tolist()
         self.map_pub.publish(m)
+        self.map_msg = m
 
         vps = viewpoints(self.arena, self.car)
-        self.vp_pub.publish(PoseArray(header=self._header(self.p["map_frame"]),
-                                      poses=[self._pose_msg(v) for v in vps]))
+        self.vp_msg = PoseArray(header=self._header(self.p["map_frame"]), poses=[self._pose_msg(v) for v in vps])
+        self.vp_pub.publish(self.vp_msg)
         self.get_logger().info(f"published /map and {len(vps)} viewpoints")
         self._publish_truth()
 
-        t = TransformStamped(header=self._header(self.p["map_frame"]))
-        t.child_frame_id = self.p["odom_frame"]
-        t.transform.rotation.w = 1.0
-        self.static_tf.sendTransform(t)        # odom == map: perfect localisation
+        # map -> odom (identity: perfect localisation) goes out with every pose on /tf, not once on
+        # /tf_static, so viewers that join late through rosbridge (Foxglove) still get it.
         self.bump_pub.publish(UInt32(data=0))
 
     def _publish_pose(self):
@@ -222,12 +228,15 @@ class SimWorld(Node):
         self._referee()
 
         now = self._header(self.p["odom_frame"])
+        m2o = TransformStamped(header=self._header(self.p["map_frame"]))
+        m2o.child_frame_id = self.p["odom_frame"]
+        m2o.transform.rotation.w = 1.0
         t = TransformStamped(header=now)
         t.child_frame_id = self.p["base_frame"]
         t.transform.translation.x, t.transform.translation.y = self.state.x, self.state.y
         (t.transform.rotation.x, t.transform.rotation.y,
          t.transform.rotation.z, t.transform.rotation.w) = quat(self.state.yaw)
-        self.tf.sendTransform(t)
+        self.tf.sendTransform([m2o, t])
         o = Odometry(header=now, child_frame_id=self.p["base_frame"])
         o.pose.pose = self._pose_msg(self.state.pose)
         o.twist.twist.linear.x = self.state.v
