@@ -15,7 +15,10 @@
         <RateController hz="1.0">
           <RecoveryNode number_of_retries="1" name="ComputePathToPose">
             <ComputePathToPose goal="{goal}" path="{path}" planner_id="GridBased"/>
-            <ClearEntireCostmap name="ClearGlobalCostmap-Context" service_name="global_costmap/clear_entirely_global_costmap"/>
+            <!-- Not ClearEntireCostmap: right after a clear the map reads as unknown, so the
+                 retry fails with "Starting point in lethal space". The global costmap is
+                 static map + keep-out, so clearing it gains nothing here. -->
+            <Wait wait_duration="1"/>
           </RecoveryNode>
         </RateController>
         <RecoveryNode number_of_retries="1" name="FollowPath">
