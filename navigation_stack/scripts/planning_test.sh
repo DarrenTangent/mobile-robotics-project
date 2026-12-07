@@ -169,6 +169,12 @@ test_mission() {
     grep -q "WRONG zone" "$log" && fail "entered a WRONG zone: keep-out did not hold"
 }
 
+# Ctrl+C on this script does not reach the simulator (own process group), so stop it here,
+# or it keeps running and confuses the next run and Foxglove.
+on_interrupt() { echo; echo "  interrupted: stopping the simulator ..."; stop_sim; exit 130; }
+trap on_interrupt INT TERM
+trap 'stop_sim' EXIT
+
 case "${1:-all}" in
     build)   build ;;
     clean)   clean_nodes; pkill -KILL -f "nav2_|smac_planner|controller_server|planner_server|recoveries_server|bt_navigator|lifecycle_manager" 2>/dev/null
