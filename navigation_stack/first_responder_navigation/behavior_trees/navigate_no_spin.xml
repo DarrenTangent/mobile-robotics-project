@@ -13,13 +13,11 @@
     <RecoveryNode number_of_retries="1" name="NavigateRecovery">
       <PipelineSequence name="NavigateWithReplanning">
         <RateController hz="1.0">
-          <RecoveryNode number_of_retries="1" name="ComputePathToPose">
-            <ComputePathToPose goal="{goal}" path="{path}" planner_id="GridBased"/>
-            <!-- Not ClearEntireCostmap: right after a clear the map reads as unknown, so the
-                 retry fails with "Starting point in lethal space". The global costmap is
-                 static map + keep-out, so clearing it gains nothing here. -->
-            <Wait wait_duration="1"/>
-          </RecoveryNode>
+          <!-- No nested retry here. A Wait in this branch crashed Foxy's bt_navigator
+               (segfault, -11) when the 1 Hz replanning interrupted it, and a ClearEntireCostmap
+               made the retry fail ("Starting point in lethal space"). A failed plan goes to
+               the main recovery below instead. -->
+          <ComputePathToPose goal="{goal}" path="{path}" planner_id="GridBased"/>
         </RateController>
         <RecoveryNode number_of_retries="1" name="FollowPath">
           <FollowPath path="{path}" controller_id="FollowPath"/>

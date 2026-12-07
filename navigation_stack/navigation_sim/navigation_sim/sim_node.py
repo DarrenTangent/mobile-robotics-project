@@ -105,6 +105,7 @@ class SimWorld(Node):
         self.create_timer(1.0 / p["cloud_rate"], self._publish_cloud)
         self.create_timer(1.0 / p["pose_rate"], self._publish_pose)
         self.create_timer(1.0 / p["perception_rate"], self._perceive)
+        self.create_timer(2.0, self._publish_truth)  # resend for late, non-latched viewers (rosbridge)
 
         a = self.arena
         self.get_logger().info(

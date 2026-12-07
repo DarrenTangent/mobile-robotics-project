@@ -78,6 +78,9 @@ class KeepoutMask(Node):
         # Visual aid (Foxglove / RViz): zones, keep-out state, exit poses, current goal.
         self.marker_pub = self.create_publisher(MarkerArray, p["markers_topic"], latched)
         self.create_subscription(Path, p["plan_topic"], self._on_plan, 1)
+        # Resend every second: rosbridge (Foxglove) may subscribe without latching and would
+        # otherwise only see the markers after the next change.
+        self.create_timer(1.0, self._publish_markers)
         self.create_subscription(ExitClue, p["exit_clue_topic"], self._on_clue, volatile)
         self.pose_sub = self.create_subscription(PoseWithCovarianceStamped, p["pose_topic"], self._on_pose, volatile)
         if self.match_map:
