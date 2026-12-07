@@ -3,9 +3,10 @@
 
   - Replans at 1 Hz.
   - No Spin anywhere.
-  - On failure: clear costmaps, wait, back up slowly and a short distance
-    (BackUp itself refuses if the local costmap shows a collision), retry ONCE,
-    then fail the goal back to the Mission Controller.
+  - On failure: clear costmaps, wait, back up 0.4 m slowly (0.15 m/s) and straight
+    (BackUp stops early if the local costmap, which includes /map, shows a
+    collision behind), replan, retry ONCE, then fail the goal back to the
+    Mission Controller. Planned routes stay forward-only.
 -->
 <root main_tree_to_execute="MainTree">
   <BehaviorTree ID="MainTree">
@@ -28,7 +29,7 @@
           <ClearEntireCostmap name="ClearLocalCostmap-Subtree" service_name="local_costmap/clear_entirely_local_costmap"/>
           <ClearEntireCostmap name="ClearGlobalCostmap-Subtree" service_name="global_costmap/clear_entirely_global_costmap"/>
           <Wait wait_duration="2"/>
-          <BackUp backup_dist="0.15" backup_speed="0.05"/>
+          <BackUp backup_dist="0.4" backup_speed="0.15"/>
         </Sequence>
       </ReactiveFallback>
     </RecoveryNode>

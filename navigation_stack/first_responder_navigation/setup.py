@@ -28,6 +28,9 @@ setup(
             "keepout_mask = first_responder_navigation.keepout_mask_node:main",
             "localisation_watchdog = first_responder_navigation.localisation_watchdog_node:main",
             "make_arena_zones = first_responder_navigation.make_arena_zones:main",
+            "mock_mission = first_responder_navigation.mock_mission:main",
+            "check_robot = first_responder_navigation.check_robot:main",
+            "bench_planning = first_responder_navigation.bench_planning:main",
         ],
     },
 )

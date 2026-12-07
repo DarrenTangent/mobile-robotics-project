@@ -20,7 +20,10 @@ speeds:                         # from ../math_model fits, TBD until measured
   max_accel: 0.5                # m/s^2, TBD: a0 from fit_acceleration.py
   max_decel: 0.8                # m/s^2, TBD: d0 from fit_acceleration.py (braking)
   command_latency: 0.2          # s, TBD: command -> wheels reaction time
-  backup_speed: 0.05            # m/s, slow reverse for recovery only (camera is blind behind)
+  backup_speed: 0.15            # m/s, slow reverse for recovery only (camera is blind behind).
+                                # car_control ignores |v| < 0.1 (keeps the last throttle), and Foxy's
+                                # BackUp never times out: keep this >= 0.1 so the car really reverses.
+  max_backup_distance: 0.5      # m, longest recovery back-up allowed in the behaviour trees (checked)
 
 frames:
   map: map                      # agreed: contracts README

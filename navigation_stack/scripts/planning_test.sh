@@ -1,0 +1,148 @@
+#!/usr/bin/env bash
+# Planning test on the car's Jetson, all in one terminal. The car does not move:
+# navigation_sim stands in for the camera, map, localisation and car.
+#
+#   bash planning_test.sh build      # first time: clone + build into ~/planning_test_ws
+#   bash planning_test.sh            # run test 1 (mission control) and test 2 (benchmark)
+#   bash planning_test.sh bench      # only test 2
+#   bash planning_test.sh mission    # only test 1
+#   SEED=3 bash planning_test.sh     # another simulated arena
+#
+# Everything runs on ROS_DOMAIN_ID 42 with ROS_LOCALHOST_ONLY=1, so nothing here can
+# reach the real car's driver. Logs and results go to ~/planning_test_results/.
+
+WS="$HOME/planning_test_ws"
+OUT="$HOME/planning_test_results"
+REPO="https://github.com/DarrenTangent/mobile-robotics-project.git"
+SEED="${SEED:-1}"
+MISSION_TIMEOUT="${MISSION_TIMEOUT:-420}"   # s to wait for the simulated run to end
+export ROS_LOCALHOST_ONLY=1
+export ROS_DOMAIN_ID="${ROS_DOMAIN_ID:-42}"
+
+DISTRO="$(ls /opt/ros | head -n1)"
+# shellcheck disable=SC1090
+source "/opt/ros/$DISTRO/setup.bash"
+mkdir -p "$OUT"
+
+say()  { printf '\n\033[1m== %s\033[0m\n' "$*"; }
+pass() { printf '  \033[32mPASS\033[0m %s\n' "$*"; }
+fail() { printf '  \033[31mFAIL\033[0m %s\n' "$*"; FAILS=$((FAILS + 1)); }
+FAILS=0
+
+build() {
+    say "Building into $WS (ROS $DISTRO)"
+    mkdir -p "$WS/src"
+    cd "$WS/src" || exit 1
+    for pair in "mission feat/mission-control" "nav feat/navigation_package"; do
+        set -- $pair
+        if [ -d "$1" ]; then git -C "$1" pull --ff-only; else git clone -b "$2" "$REPO" "$1"; fi || exit 1
+    done
+    cd "$WS" || exit 1
+    colcon build --base-paths src/mission/first_responder_interfaces src/mission/mission_control \
+        src/nav/navigation_stack/first_responder_navigation src/nav/navigation_stack/navigation_sim || exit 1
+    say "Build done"
+}
+
+wait_for() {  # wait_for <regex> <logfile> <seconds>
+    local end=$((SECONDS + $3))
+    while [ $SECONDS -lt $end ]; do
+        grep -qE "$1" "$2" 2>/dev/null && return 0
+        grep -qE "Aborting bringup|process has died|ParamError|break CLAUDE.md rules" "$2" 2>/dev/null && return 2
+        sleep 2
+    done
+    return 1
+}
+
+start_sim() {  # start_sim <with_mission true|false> <logfile>
+    ros2 launch navigation_sim sim.launch.py seed:="$SEED" with_mission:="$1" > "$2" 2>&1 &
+    SIM=$!
+    echo "  simulator + navigation starting (log: $2) ..."
+    wait_for "Managed nodes are active" "$2" 120
+    case $? in
+        0) pass "navigation is up" ;;
+        2) fail "navigation failed to start:"; grep -E "Aborting|died|ParamError|rules|ERROR" "$2" | head -8; return 1 ;;
+        *) fail "navigation not up after 120 s"; tail -15 "$2"; return 1 ;;
+    esac
+    wait_for "localisation and camera healthy" "$2" 30 && pass "watchdog passes commands" \
+        || fail "watchdog still blocking: $(grep 'stopping the car' "$2" | tail -1)"
+    wait_for "keep-out zones" "$2" 30 && pass "keep-out mask published: $(grep -o 'keep-out zones: .*' "$2" | tail -1)" \
+        || fail "no keep-out mask"
+}
+
+stop_sim() {
+    kill -INT "$SIM" 2>/dev/null
+    wait "$SIM" 2>/dev/null
+    pkill -INT -f "$WS/install" 2>/dev/null   # only what this test started, never the car's own nodes
+    sleep 2
+}
+
+test_bench() {
+    say "Test 2: how much planning the Jetson can do (seed $SEED)"
+    local log="$OUT/bench_sim.log"
+    start_sim false "$log" || { stop_sim; return; }
+    ros2 run first_responder_navigation check_robot | tee "$OUT/check_robot.txt" | grep -E "FAIL|WARN" | head -10
+    ros2 run first_responder_navigation bench_planning --sizes 1 5 10 20 50 --csv "$OUT/bench.csv" \
+        | tee "$OUT/bench.txt"
+    stop_sim
+    say "Test 2 verdict"
+    awk -F, '$1=="estimates" && $3=="new start" && $6=="NO" {print $2}' "$OUT/bench.csv" | while read -r n; do
+        echo "  note: $n estimates from a new start took over 1 s"; done
+    local t10
+    t10=$(awk -F, '$1=="tour_table" && $2==10 {print $4}' "$OUT/bench.csv")
+    if [ -n "$t10" ]; then
+        awk "BEGIN{exit !($t10 <= 1.0)}" && pass "best-order table for 10 goals: ${t10} s (fits mission control's 1 s)" \
+            || fail "best-order table for 10 goals: ${t10} s (> 1 s: exit-phase rounds would time out)"
+    fi
+    local med
+    med=$(awk -F, '$1=="plan" && $3=="ok" {print $4}' "$OUT/bench.csv" | sort -n \
+          | awk '{a[NR]=$1} END{if (NR) print a[int((NR+1)/2)]}')
+    if [ -n "$med" ]; then
+        awk "BEGIN{exit !($med <= 1.0)}" && pass "median route plan ${med} s (< 1 s replanning)" \
+            || fail "median route plan ${med} s (> 1 s: the planner falls behind)"
+    else
+        fail "no route planned successfully"
+    fi
+}
+
+test_mission() {
+    say "Test 1: mission control instructions (seed $SEED)"
+    local log="$OUT/mission_sim.log"
+    start_sim true "$log" || { stop_sim; return; }
+    if ! grep -q "mission_controller" "$log" && grep -q "mission_control is not built" "$log"; then
+        fail "mission_control is not built: run 'bash planning_test.sh build'"; stop_sim; return
+    fi
+    sleep 5
+    ros2 service call /mission/start std_srvs/srv/Trigger | tee "$OUT/mission_start.txt" | grep -q "success=True" \
+        && pass "mission/start accepted" || { fail "mission/start refused: $(grep -o "message='[^']*'" "$OUT/mission_start.txt")"; }
+    echo "  waiting up to $MISSION_TIMEOUT s for the run to end ..."
+    wait_for "RUN ENDS|Navigation outcome|Deadline reached" "$log" "$MISSION_TIMEOUT"
+    sleep 3
+    stop_sim
+    say "Test 1 verdict (log: $log)"
+    grep -q "Sending search viewpoint goal" "$log" && pass "mission control sent viewpoint goals" \
+        || fail "no viewpoint goal sent"
+    grep -q "Exit clue:" "$log" && pass "exit clue found: $(grep -o 'Exit clue: [a-z]*' "$log" | head -1)" \
+        || fail "exit clue never found"
+    grep -q "CORRECT exit" "$log" && pass "$(grep -o 'RUN ENDS.*' "$log" | head -1)" \
+        || fail "run did not end in the correct exit: $(grep -o 'RUN ENDS.*' "$log" | head -1)"
+    grep -q "exit_goal_reached" "$log" && pass "Navigation outcome: exit_goal_reached" \
+        || fail "outcome: $(grep -o 'Navigation outcome: [a-z_]*' "$log" | head -1)"
+    local n
+    n=$(grep -c "Estimates timed out" "$log"); [ "$n" -eq 0 ] && pass "no estimate round timed out" \
+        || fail "$n estimate rounds timed out (Cost Service too slow)"
+    n=$(grep -c "BUMP #" "$log"); [ "$n" -eq 0 ] && pass "no bumps" || fail "$n bumps"
+    n=$(grep -c "Search viewpoint failed" "$log"); [ "$n" -eq 0 ] && pass "no failed viewpoints" \
+        || echo "  note: $n viewpoint goals failed (some are expected near walls)"
+    grep -q "WRONG zone" "$log" && fail "entered a WRONG zone: keep-out did not hold"
+}
+
+case "${1:-all}" in
+    build)   build ;;
+    bench)   [ -f "$WS/install/setup.bash" ] || build; source "$WS/install/setup.bash"; test_bench ;;
+    mission) [ -f "$WS/install/setup.bash" ] || build; source "$WS/install/setup.bash"; test_mission ;;
+    all)     [ -f "$WS/install/setup.bash" ] || build; source "$WS/install/setup.bash"; test_bench; test_mission ;;
+    *)       sed -n '2,13p' "$0"; exit 2 ;;
+esac
+[ "${1:-all}" = build ] && exit 0
+say "Done: $FAILS FAIL. Results and logs in $OUT"
+exit $((FAILS > 0))

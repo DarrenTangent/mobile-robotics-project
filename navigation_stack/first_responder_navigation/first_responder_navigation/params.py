@@ -175,7 +175,9 @@ def validate(params: dict, robot: dict, start_zone: str, zones: dict) -> list[st
     gcm = _get(params, "global_costmap.global_costmap.ros__parameters")
     lcm = _get(params, "local_costmap.local_costmap.ros__parameters")
     goal = _get(params, "controller_server.ros__parameters.general_goal_checker")
-    behaviors = _get(params, "behavior_server.ros__parameters")
+    # Humble: behavior_server / behavior_plugins. Foxy: recoveries_server / recovery_plugins.
+    behaviors = (params.get("behavior_server") or params["recoveries_server"])["ros__parameters"]
+    behavior_plugins = behaviors.get("behavior_plugins", behaviors.get("recovery_plugins", []))
 
     half_w = v["width"] / 2 + v["footprint_padding"]
     if half_w >= MAX_PADDED_HALF_WIDTH:
@@ -187,11 +189,11 @@ def validate(params: dict, robot: dict, start_zone: str, zones: dict) -> list[st
         errors.append("planner must use DUBIN (forward only): the camera cannot see behind the car")
     if smac["allow_unknown"] or not gcm["track_unknown_space"]:
         errors.append("unknown space must not be free: allow_unknown false, track_unknown_space true")
-    if rpp["allow_reversing"]:
+    if rpp.get("allow_reversing", False):  # Foxy's RPP has no such option and never reverses
         errors.append("RPP allow_reversing must be false")
     if rpp["use_rotate_to_heading"]:
         errors.append("RPP use_rotate_to_heading must be false: the car cannot turn on the spot")
-    for name in behaviors["behavior_plugins"]:
+    for name in behavior_plugins:
         if "spin" in name.lower() or "spin" in str(behaviors.get(name, {}).get("plugin", "")).lower():
             errors.append(f"behavior '{name}' is a spin: the car cannot turn on the spot")
     csf = {rpp["inflation_cost_scaling_factor"], gcm["inflation_layer"]["cost_scaling_factor"],
@@ -228,8 +230,12 @@ def validate(params: dict, robot: dict, start_zone: str, zones: dict) -> list[st
     return warnings
 
 
-def check_bt_xml(path, robot: dict) -> None:
-    """The behaviour tree must not spin, and may only back up slowly."""
+def check_bt_xml(path, robot: dict, distro: str = "humble") -> None:
+    """The behaviour tree must not spin, and may only back up slowly and backwards.
+
+    BackUp's sign differs: Humble backs up for a positive backup_dist, Foxy for a
+    negative one (a positive one drives forwards, blind into whatever is ahead).
+    """
     root = ET.parse(path).getroot()
     if any(True for _ in root.iter("Spin")):
         raise ParamError(f"{Path(path).name} contains a Spin node: the car cannot turn on the spot")
@@ -237,16 +243,52 @@ def check_bt_xml(path, robot: dict) -> None:
         speed = float(node.get("backup_speed", "0.025"))
         if speed > robot["speeds"]["backup_speed"]:
             raise ParamError(f"BackUp speed {speed} in {Path(path).name} exceeds speeds.backup_speed")
+        dist = float(node.get("backup_dist", "0.15" if distro == "humble" else "-0.15"))
+        if abs(dist) > robot["speeds"]["max_backup_distance"]:
+            raise ParamError(f"BackUp distance {abs(dist)} m in {Path(path).name} exceeds speeds.max_backup_distance")
+        if (dist <= 0) if distro == "humble" else (dist >= 0):
+            raise ParamError(f"BackUp backup_dist {dist} in {Path(path).name} would not reverse on {distro}: "
+                             f"use a {'positive' if distro == 'humble' else 'negative'} distance")
 
 
 # --------------------------------------------------------------------------- entry point
+DISTROS = ("humble", "foxy")
+OWN_FILTER_NODES = ("velocity_smoother", "collision_monitor")
+HUMBLE_ONLY = ("behavior_server", "velocity_smoother", "collision_monitor", "costmap_filter_info_server")
+
+
+def merge_foxy(nav2: dict, foxy: dict) -> dict:
+    """The Foxy parameter set: nav2_params.yaml without its Humble-only sections, with
+    every section of nav2_params_foxy.yaml replacing the one of the same name."""
+    out = {k: copy.deepcopy(v) for k, v in nav2.items() if k not in HUMBLE_ONLY}
+    out.update(copy.deepcopy(foxy))
+    return out
+
+
 def build_params(nav2: dict, robot: dict, zones_file: dict, *, start_zone: str = "", namespace: str = "",
-                 bt_xml: str = "") -> tuple[dict, list[str]]:
+                 bt_xml: str = "", own_filters: bool = False, distro: str = "humble",
+                 nav2_foxy: dict = None) -> tuple[dict, list[str]]:
     """Return (final parameter dict, warnings). Raises ParamError on a broken rule.
+
+    distro "foxy": nav2_foxy (config/nav2_params_foxy.yaml) replaces the Nav2 server
+    sections, the watchdog stands in for the missing smoother and collision monitor
+    (own_filters is forced on), and keepout_mask draws on the /map grid for the
+    keep-out static layer.
+
+    own_filters: the localisation watchdog smooths and runs the stop box instead of
+    Nav2's velocity_smoother and collision_monitor (Foxy has neither). Those two are
+    then dropped from the lifecycle manager, and the watchdog reads cmd_vel_nav.
 
     zones_file is the parsed shared zone file (config/arena_zones.yaml); the launch
     file also passes it to keepout_mask directly.
     """
+    if distro not in DISTROS:
+        raise ParamError(f"distro must be one of {DISTROS}, got {distro!r}")
+    if distro == "foxy":
+        if nav2_foxy is None:
+            raise ParamError("distro foxy needs nav2_foxy (config/nav2_params_foxy.yaml)")
+        nav2 = merge_foxy(nav2, nav2_foxy)
+        own_filters = True
     robot = copy.deepcopy(robot)
     zones = zone_params(zones_file)
     ctx = {**robot, "derived": derive(robot, namespace),
@@ -263,6 +305,14 @@ def build_params(nav2: dict, robot: dict, zones_file: dict, *, start_zone: str =
         "cost_scaling_gain": float(rpp["cost_scaling_gain"]),
         "inflation_cost_scaling_factor": float(rpp["inflation_cost_scaling_factor"]),
     })
+    if own_filters:
+        watchdog = _get(params, "localisation_watchdog.ros__parameters")
+        watchdog.update({"smooth": True, "stop_box_enabled": True, "cmd_in_topic": "cmd_vel_nav"})
+        lifecycle = _get(params, "lifecycle_manager_navigation.ros__parameters")
+        lifecycle["node_names"] = [n for n in lifecycle["node_names"] if n not in OWN_FILTER_NODES]
+    if distro == "foxy":
+        _get(params, "keepout_mask.ros__parameters").update(
+            {"match_map_topic": robot["topics"]["map"], "free_value": -1})
     warnings = validate(params, robot, start_zone, zones)
     return params, warnings
 

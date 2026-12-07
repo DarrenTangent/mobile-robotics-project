@@ -48,7 +48,7 @@ controller_server:
       lookahead_time: 1.5
       use_velocity_scaled_lookahead_dist: false   # no reliable odom speed yet
       transform_tolerance: 0.1
-      min_approach_linear_velocity: 0.05
+      min_approach_linear_velocity: 0.10            # car_control ignores 0 < |v| < 0.1
       approach_velocity_scaling_dist: 0.6
       use_collision_detection: true
       max_allowed_time_to_collision_up_to_carrot: 1.0
@@ -160,7 +160,11 @@ local_costmap:
       footprint: "${derived.footprint}"
       footprint_padding: "${vehicle.footprint_padding}"
       always_send_full_costmap: true
-      plugins: ["voxel_layer", "inflation_layer"]
+      plugins: ["static_layer", "voxel_layer", "inflation_layer"]
+      static_layer:                                 # /map: lets BackUp see known obstacles behind the car
+        plugin: "nav2_costmap_2d::StaticLayer"
+        map_topic: "${topics.map}"
+        map_subscribe_transient_local: true
       voxel_layer:
         plugin: "nav2_costmap_2d::VoxelLayer"
         enabled: true
@@ -297,4 +301,17 @@ localisation_watchdog:
     pose_timeout: 1.0             # s without a pose -> stop
     cloud_timeout: 1.0            # s without a camera point cloud -> stop (0 disables)
     cmd_timeout: 0.5              # s without commands after moving -> send zero (driver holds the last command)
-    stop_rate: 10.0               # Hz, zero commands while unhealthy
+    stop_rate: 20.0               # Hz: zero commands while unhealthy, and smoothing steps
+    base_frame: "${frames.base_link}"
+    # Stand-ins for velocity_smoother and collision_monitor, which Foxy lacks. The launch
+    # file's own_filters (default on for Foxy) switches these on and feeds cmd_vel_nav here.
+    smooth: false
+    max_velocity: "${speeds.max_linear_vel}"
+    max_accel: "${speeds.max_accel}"
+    max_decel: "${speeds.max_decel}"
+    stop_box_enabled: false
+    stop_box: "${derived.stop_polygon}"    # same polygon as collision_monitor's PolygonStop
+    stop_max_points: 3            # stop when more points than this are inside (same rule as Humble)
+    stop_min_height: 0.05         # m above base_link: ignore the floor
+    stop_max_height: 1.5
+    cloud_stride: 4               # use every 4th cloud point (CPU on the Jetson)

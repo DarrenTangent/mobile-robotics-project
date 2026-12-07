@@ -81,7 +81,7 @@ def keepout_colours(start_zone: str, exit_zone: str | None) -> list[str]:
 
 
 def keepout_mask(bounds: dict, keepout: list[str], resolution: float, margin: float = 0.5):
-    """Rasterise the zones. Returns (grid int8 [rows, cols], origin_x, origin_y).
+    """Rasterise the zones on their own grid. Returns (grid int8 [rows, cols], origin_x, origin_y).
 
     Cells whose centre lies in a keep-out zone are KEEPOUT, all others FREE.
     The grid spans every zone plus `margin`, so it covers the whole arena.
@@ -91,13 +91,25 @@ def keepout_mask(bounds: dict, keepout: list[str], resolution: float, margin: fl
     x1, y1 = b[:, 2].max() + margin, b[:, 3].max() + margin
     cols = int(math.ceil((x1 - x0) / resolution))
     rows = int(math.ceil((y1 - y0) / resolution))
-    xs = x0 + (np.arange(cols) + 0.5) * resolution
-    ys = y0 + (np.arange(rows) + 0.5) * resolution
-    grid = np.full((rows, cols), FREE, dtype=np.int8)
+    grid = keepout_mask_on_grid(bounds, keepout, cols, rows, resolution, x0, y0)
+    return grid, float(x0), float(y0)
+
+
+def keepout_mask_on_grid(bounds: dict, keepout: list[str], width: int, height: int, resolution: float,
+                         origin_x: float, origin_y: float, free: int = FREE) -> np.ndarray:
+    """Rasterise the zones onto a given grid (e.g. the /map grid). int8 [height, width].
+
+    `free` fills the other cells. On Foxy the mask is a second costmap static layer
+    combined with use_maximum, so it uses -1 (unknown): unknown cells of the layer
+    are skipped, so the mask never turns unknown map cells into free ones.
+    """
+    xs = origin_x + (np.arange(width) + 0.5) * resolution
+    ys = origin_y + (np.arange(height) + 0.5) * resolution
+    grid = np.full((height, width), free, dtype=np.int8)
     for colour in keepout:
         zx0, zy0, zx1, zy1 = bounds[colour]
         grid[np.ix_((ys >= zy0) & (ys <= zy1), (xs >= zx0) & (xs <= zx1))] = KEEPOUT
-    return grid, float(x0), float(y0)
+    return grid
 
 
 # --------------------------------------------------------------------------- generating zones

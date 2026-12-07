@@ -109,4 +109,5 @@ def main(args=None):
         pass
     finally:
         node.destroy_node()
-        rclpy.try_shutdown()
+        if rclpy.ok():  # Foxy has no rclpy.try_shutdown
+            rclpy.shutdown()

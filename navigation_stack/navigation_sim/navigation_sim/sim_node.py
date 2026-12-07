@@ -13,13 +13,13 @@ inside a zone. Use it only for testing; never launch it with the real car.
 
 import math
 
+import numpy as np
 import rclpy
 from geometry_msgs.msg import Pose, PoseArray, PoseWithCovarianceStamped, TransformStamped, Twist
 from nav_msgs.msg import OccupancyGrid, Odometry
 from rclpy.node import Node
 from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy, qos_profile_sensor_data
-from sensor_msgs.msg import PointCloud2
-from sensor_msgs_py import point_cloud2
+from sensor_msgs.msg import PointCloud2, PointField
 from std_msgs.msg import Header, UInt32
 from tf2_ros import StaticTransformBroadcaster, TransformBroadcaster
 
@@ -36,6 +36,17 @@ NAN4 = [float("nan")] * 4
 
 def quat(yaw):
     return 0.0, 0.0, math.sin(yaw / 2), math.cos(yaw / 2)
+
+
+def xyz_cloud(header, pts) -> PointCloud2:
+    """Unorganised float32 x, y, z cloud. (sensor_msgs_py does not exist on Foxy.)"""
+    data = np.asarray(pts, dtype="<f4").reshape(-1, 3)
+    msg = PointCloud2(header=header, height=1, width=len(data), is_bigendian=False, is_dense=True,
+                      point_step=12, row_step=12 * len(data))
+    msg.fields = [PointField(name=n, offset=4 * k, datatype=PointField.FLOAT32, count=1)
+                  for k, n in enumerate("xyz")]
+    msg.data = data.tobytes()
+    return msg
 
 
 class SimWorld(Node):
@@ -143,7 +154,7 @@ class SimWorld(Node):
 
     def _publish_cloud(self):
         pts = self.cloud.points(self.state.pose)
-        self.cloud_pub.publish(point_cloud2.create_cloud_xyz32(self._header(self.p["base_frame"]), pts.tolist()))
+        self.cloud_pub.publish(xyz_cloud(self._header(self.p["base_frame"]), pts))
 
     def _perceive(self):
         pose = self.state.pose
@@ -211,4 +222,5 @@ def main(args=None):
         pass
     finally:
         node.destroy_node()
-        rclpy.try_shutdown()
+        if rclpy.ok():  # Foxy has no rclpy.try_shutdown
+            rclpy.shutdown()

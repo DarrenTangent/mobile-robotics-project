@@ -18,10 +18,11 @@ from __future__ import annotations
 
 import math
 from dataclasses import dataclass, field
+from typing import Tuple
 
 import numpy as np
 
-Rect = tuple[float, float, float, float]  # x0, y0, x1, y1
+Rect = Tuple[float, float, float, float]  # x0, y0, x1, y1
 COLOURS = ("red", "blue", "green", "yellow")
 CLASSES = ("SAFE", "INJURED", "HOSTAGE", "THREAT")
 
