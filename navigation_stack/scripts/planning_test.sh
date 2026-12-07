@@ -7,6 +7,7 @@
 #   bash planning_test.sh bench      # only test 2
 #   bash planning_test.sh mission    # only test 1
 #   SEED=3 bash planning_test.sh     # another simulated arena
+#   bash planning_test.sh clean      # stop simulators / Nav2 left over from an interrupted run
 #
 # Everything runs on ROS_DOMAIN_ID 42 with ROS_LOCALHOST_ONLY=1, so nothing here can
 # reach the real car's driver. Logs and results go to ~/planning_test_results/.
@@ -54,7 +55,9 @@ wait_for() {  # wait_for <regex> <logfile> <seconds>
 }
 
 start_sim() {  # start_sim <with_mission true|false> <logfile>
-    ros2 launch navigation_sim sim.launch.py seed:="$SEED" with_mission:="$1" > "$2" 2>&1 &
+    leftovers && { fail "a simulator from an earlier run is still running: bash $0 clean"; return 1; }
+    # Own process group (setsid), so stop_sim can stop the launch and every node it started.
+    setsid ros2 launch navigation_sim sim.launch.py seed:="$SEED" with_mission:="$1" > "$2" 2>&1 &
     SIM=$!
     echo "  simulator + navigation starting (log: $2) ..."
     wait_for "Managed nodes are active" "$2" 120
@@ -70,10 +73,25 @@ start_sim() {  # start_sim <with_mission true|false> <logfile>
 }
 
 stop_sim() {
-    kill -INT "$SIM" 2>/dev/null
+    # Background jobs in a script ignore SIGINT, so a plain "kill -INT" + "wait" could hang
+    # forever. Stop the whole group, wait up to 20 s, then force it.
+    [ -n "${SIM:-}" ] || return 0
+    kill -INT -- -"$SIM" 2>/dev/null
+    for _ in $(seq 20); do kill -0 "$SIM" 2>/dev/null || break; sleep 1; done
+    kill -TERM -- -"$SIM" 2>/dev/null; sleep 2
+    kill -KILL -- -"$SIM" 2>/dev/null
     wait "$SIM" 2>/dev/null
-    pkill -INT -f "$WS/install" 2>/dev/null   # only what this test started, never the car's own nodes
-    sleep 2
+    SIM=""
+    clean_nodes
+}
+
+# Only processes this test started (planning_test_ws or the simulator launch), never the car's own nodes.
+leftovers() { pgrep -f "$WS/install|launch navigation_sim" >/dev/null; }
+clean_nodes() {
+    pkill -INT -f "$WS/install|launch navigation_sim" 2>/dev/null; sleep 3
+    pkill -KILL -f "$WS/install|launch navigation_sim" 2>/dev/null
+    # Nav2 servers run from /opt/ros; stop the ones on this test's domain only via their launch group above.
+    sleep 1
 }
 
 test_bench() {
@@ -140,6 +158,8 @@ test_mission() {
 
 case "${1:-all}" in
     build)   build ;;
+    clean)   clean_nodes; pkill -KILL -f "nav2_|smac_planner|controller_server|planner_server|recoveries_server|bt_navigator|lifecycle_manager" 2>/dev/null
+             echo "stopped leftover test processes"; exit 0 ;;
     bench)   [ -f "$WS/install/setup.bash" ] || build; source "$WS/install/setup.bash"; test_bench ;;
     mission) [ -f "$WS/install/setup.bash" ] || build; source "$WS/install/setup.bash"; test_mission ;;
     all)     [ -f "$WS/install/setup.bash" ] || build; source "$WS/install/setup.bash"; test_bench; test_mission ;;
