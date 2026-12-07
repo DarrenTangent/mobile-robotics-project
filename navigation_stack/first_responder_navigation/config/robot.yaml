@@ -7,9 +7,11 @@
 # a CLAUDE.md rule is broken (see README.md).
 
 vehicle:
-  length: 0.45                  # m, TBD: bumper to bumper
-  width: 0.30                   # m, TBD: widest point incl. wheels
-  base_link_to_center: 0.15     # m, TBD: base_link (rear axle) -> footprint centre, + is forward
+  # Measured 2026-12-07: frame 0.18 x 0.36 m; whole car incl. wheels 0.30 x 0.40 m (used below).
+  length: 0.40                  # m, measured: bumper to bumper, whole car
+  width: 0.30                   # m, measured: widest point incl. wheels
+  wheelbase: 0.17               # m, measured: front to rear wheel hub (reference only)
+  base_link_to_center: 0.085    # m, ASSUMED axles centred: wheelbase/2. Confirm: rear axle -> rear bumper should be 0.115
   footprint_padding: 0.05       # m, margin on every side; width/2 + padding must stay < 0.4
   minimum_turning_radius: 0.90  # m, TBD: R(v_max) from math_model, plus a margin
 

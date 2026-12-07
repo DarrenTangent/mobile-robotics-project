@@ -39,9 +39,9 @@ def rect_center(r: Rect) -> tuple[float, float]:
 
 @dataclass(frozen=True)
 class Vehicle:
-    length: float = 0.45
+    length: float = 0.40
     width: float = 0.30
-    base_link_to_center: float = 0.15
+    base_link_to_center: float = 0.085
     minimum_turning_radius: float = 0.9
     max_linear_vel: float = 0.5
     max_accel: float = 0.5
