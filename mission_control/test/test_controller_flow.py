@@ -11,10 +11,13 @@ from geometry_msgs.msg import PoseArray, PoseWithCovarianceStamped
 from rclpy.context import Context
 from rclpy.parameter import Parameter
 from rclpy.task import Future
+from std_srvs.srv import Trigger
 
 from mission_control import controller as controller_module
 from mission_control.controller import MissionController
-from mission_control.state import Estimating
+from mission_control.state import (
+    FINISHED, PREMAPPING, READY, RUNNING, STOPPED, STOPPING, Estimating, Premapping,
+)
 from mission_control.mock_world import MOCK_ZONE_BOUNDS
 from mission_control.zones import map_pose
 
@@ -94,6 +97,25 @@ class PendingGoal:
         return Future()
 
 
+class FakeTrigger:
+    """A mapping/premap_* client whose calls the test answers."""
+
+    def __init__(self):
+        self.calls = []
+        self.ready = True
+
+    def service_is_ready(self):
+        return self.ready
+
+    def call_async(self, request):
+        future = Future()
+        self.calls.append(future)
+        return future
+
+    def answer(self, success=True, message="ok"):
+        self.calls[-1].set_result(Trigger.Response(success=success, message=message))
+
+
 class Clock:
     def __init__(self):
         self.now = 100.0
@@ -106,8 +128,9 @@ class Clock:
 def rig(monkeypatch):
     clock = Clock()
     monkeypatch.setattr(controller_module, "monotonic", clock)
+    monkeypatch.setenv("ROS_DOMAIN_ID", "178")
     context = Context()
-    rclpy.init(context=context, domain_id=178)
+    rclpy.init(context=context)
     node = MissionController(
         context=context,
         namespace=f"/flow_{uuid.uuid4().hex}",
@@ -120,9 +143,19 @@ def rig(monkeypatch):
     node.navigation.destroy()
     travel, navigation = FakeTravelTime(), FakeNavigation()
     node.cost, node.navigation = travel, navigation
-    yield SimpleNamespace(node=node, clock=clock, travel=travel, navigation=navigation)
+    node.mapping_start, node.mapping_stop = FakeTrigger(), FakeTrigger()
+    yield SimpleNamespace(
+        node=node, clock=clock, travel=travel, navigation=navigation,
+        mapping_start=node.mapping_start, mapping_stop=node.mapping_stop,
+    )
     node.destroy_node()
     rclpy.shutdown(context=context)
+
+
+def start(rig):
+    success, message = rig.node.start()
+    assert success, message
+    return message
 
 
 def publish_pose(node, x, y):
@@ -142,13 +175,24 @@ def publish_viewpoints(node, points):
 def start_in_red(rig):
     publish_viewpoints(rig.node, VIEWPOINTS)
     publish_pose(rig.node, 0.0, 0.0)
+    start(rig)
 
 
-def test_does_nothing_before_start_zone_is_known(rig):
+def test_does_nothing_before_start(rig):
+    publish_viewpoints(rig.node, VIEWPOINTS)
+    publish_pose(rig.node, 0.0, 0.0)
+    rig.node.tick()
+    assert rig.node.start_zone == ExitClue.RED
+    assert rig.travel.requests == []
+
+
+def test_start_is_refused_outside_a_start_zone(rig):
     publish_viewpoints(rig.node, VIEWPOINTS)
     publish_pose(rig.node, 3.0, 4.0)
+    assert rig.node.start() == (False, "The car is not inside exactly one start zone")
     rig.node.tick()
     assert rig.travel.requests == []
+    assert rig.node.state == READY
 
 
 def test_sends_fastest_viewpoint_and_never_estimates_it_again(rig):
@@ -230,6 +274,7 @@ def test_estimate_timeout_cancels_round_and_backs_off(rig):
 
 def test_no_viewpoints_left_keeps_polling_every_tick(rig):
     publish_pose(rig.node, 0.0, 0.0)
+    start(rig)
     rig.node.tick()
     assert rig.travel.requests == []
     publish_viewpoints(rig.node, [(3.0, 2.0)])
@@ -250,6 +295,7 @@ def test_clue_seen_before_start_zone_is_used_once_start_is_known(rig):
     publish_viewpoints(rig.node, VIEWPOINTS)
     rig.node.on_clue(ExitClue(color=ExitClue.BLUE))
     publish_pose(rig.node, 0.0, 0.0)
+    start(rig)
     rig.node.tick()
     assert rig.travel.goals() == [(6.0, 8.0)] * 3
 
@@ -361,6 +407,7 @@ def test_unanswered_detour_estimates_fall_back_to_the_exit_at_timeout(rig):
 
 def test_mission_clock_starts_at_the_first_goal(rig):
     publish_pose(rig.node, 0.0, 0.0)
+    start(rig)
     rig.clock.now += 700
     rig.node.tick()
     assert rig.node.outcome is None, "waiting for viewpoints does not run the clock"
@@ -424,3 +471,372 @@ def test_goal_accepted_after_the_deadline_is_cancelled(rig):
     goal = rig.navigation.accept_last_pending()
     assert goal.cancel_requested
     assert rig.node.outcome == "deadline_reached"
+
+
+# Operator lifecycle: mission/start, mission/stop, mission/reset and mission/status
+
+
+class RecordingPublisher:
+    def __init__(self):
+        self.messages = []
+
+    def publish(self, message):
+        self.messages.append(message)
+
+
+def last_status(rig):
+    return rig.status.messages[-1]
+
+
+@pytest.fixture
+def status_rig(rig):
+    rig.status = RecordingPublisher()
+    rig.node.status = rig.status
+    return rig
+
+
+def navigate_to_first_viewpoint(rig):
+    start_in_red(rig)
+    rig.node.tick()
+    rig.travel.answer_all(5.0, 2.0)
+    rig.node.tick()
+    assert rig.navigation.goals() == [(1.0, 1.0)]
+
+
+def test_start_needs_a_fresh_pose(rig):
+    publish_viewpoints(rig.node, VIEWPOINTS)
+    publish_pose(rig.node, 0.0, 0.0)
+    rig.clock.now += 1.01
+    assert rig.node.start() == (False, "No fresh pose in the map frame")
+    assert rig.node.state == READY
+
+
+def test_start_needs_navigation(rig):
+    publish_pose(rig.node, 0.0, 0.0)
+    rig.navigation.server_is_ready = lambda: False
+    success, message = rig.node.start()
+    assert not success and "navigate_to_pose" in message
+
+
+def test_duplicate_start_keeps_the_running_run(rig):
+    navigate_to_first_viewpoint(rig)
+    assert rig.node.start() == (True, "Run 1 is already running")
+    assert rig.node.run_id == 1
+    assert len(rig.navigation.sent) == 1
+
+
+def test_start_zone_is_kept_for_the_run(rig):
+    start_in_red(rig)
+    publish_pose(rig.node, 6.0, 0.0)
+    assert rig.node.start_zone == ExitClue.RED
+
+
+def test_stop_while_estimating_cancels_the_round(rig):
+    start_in_red(rig)
+    rig.node.tick()
+    assert rig.node.stop() == (True, "Stopping run 1")
+    assert rig.node.state == STOPPED
+    assert all(future.cancelled() for _, future in rig.travel.requests)
+    rig.clock.now += 10
+    rig.node.tick()
+    assert len(rig.travel.requests) == 2
+    assert rig.navigation.sent == []
+
+
+def test_stop_cancels_an_accepted_goal_and_waits_for_it(rig):
+    navigate_to_first_viewpoint(rig)
+    goal = rig.navigation.accept_last_pending()
+    rig.node.stop()
+    assert goal.cancel_requested
+    assert rig.node.state == STOPPING
+    goal.result.set_result(SimpleNamespace(status=GoalStatus.STATUS_CANCELED))
+    assert rig.node.state == STOPPED
+    rig.node.tick()
+    assert len(rig.travel.requests) == 2, "no estimates after stopping"
+
+
+@pytest.mark.filterwarnings("error:Unhandled exception in done callback")
+def test_stop_during_goal_acceptance_cancels_the_late_goal(rig):
+    navigate_to_first_viewpoint(rig)
+    rig.node.stop()
+    assert rig.node.state == STOPPING
+    goal = rig.navigation.accept_last_pending()
+    assert goal.cancel_requested
+    assert rig.node.state == STOPPING
+    goal.result.set_result(SimpleNamespace(status=GoalStatus.STATUS_SUCCEEDED))
+    assert rig.node.state == STOPPED, "a goal that finished anyway still ends the stop"
+
+
+def test_stop_during_goal_acceptance_ends_when_the_goal_is_rejected(rig):
+    navigate_to_first_viewpoint(rig)
+    rig.node.stop()
+    rig.navigation.reject_last()
+    assert rig.node.state == STOPPED
+
+
+def test_repeated_stop_is_harmless(rig):
+    navigate_to_first_viewpoint(rig)
+    rig.node.stop()
+    assert rig.node.stop() == (True, "Run 1 is STOPPING; nothing to stop")
+    assert rig.node.state == STOPPING
+
+
+def test_stop_preserves_the_run_and_freezes_the_clock(rig):
+    navigate_to_first_viewpoint(rig)
+    rig.node.on_clue(ExitClue(color=ExitClue.BLUE))
+    rig.clock.now += 30
+    rig.navigation.reject_last()
+    rig.node.stop()
+    rig.clock.now += 100
+    assert rig.node.elapsed(rig.clock.now) == pytest.approx(30)
+    assert rig.node.exit_color == ExitClue.BLUE
+    assert len(rig.node.attempted_viewpoints) == 1
+
+
+def test_reset_is_refused_until_the_run_is_stopped(rig):
+    navigate_to_first_viewpoint(rig)
+    assert rig.node.reset() == (False, "Run 1 is RUNNING; stop it first")
+    goal = rig.navigation.accept_last_pending()
+    rig.node.stop()
+    assert rig.node.reset() == (False, "Run 1 is STOPPING; stop it first")
+    goal.result.set_result(SimpleNamespace(status=GoalStatus.STATUS_CANCELED))
+    assert rig.node.reset() == (True, "Run 2 is ready")
+
+
+def test_reset_clears_the_run_without_sending_a_goal(rig):
+    navigate_to_first_viewpoint(rig)
+    rig.node.on_clue(ExitClue(color=ExitClue.BLUE))
+    rig.navigation.reject_last()
+    rig.node.stop()
+    rig.node.reset()
+    assert rig.node.state == READY
+    assert rig.node.run_id == 2
+    assert rig.node.elapsed(rig.clock.now) == 0.0
+    assert rig.node.exit_color is None
+    assert rig.node.observed_clues == []
+    assert rig.node.attempted_viewpoints == []
+    assert rig.node.start_zone == ExitClue.RED, "taken from the last pose"
+    rig.clock.now += 10
+    rig.node.tick()
+    assert len(rig.navigation.sent) == 1
+
+
+def test_reset_after_the_deadline_waits_for_the_cancelled_goal(rig):
+    navigate_to_first_viewpoint(rig)
+    goal = rig.navigation.accept_last_pending()
+    rig.clock.now += 600
+    rig.node.tick()
+    assert rig.node.state == FINISHED
+    assert rig.node.reset() == (False, "Waiting for the last navigation goal to terminate")
+    goal.result.set_result(SimpleNamespace(status=GoalStatus.STATUS_CANCELED))
+    assert rig.node.reset() == (True, "Run 2 is ready")
+
+
+def test_finished_run_can_be_reset_and_run_again(rig):
+    know_blue_exit_in_red(rig, {})
+    rig.travel.answer_all(3.0, 1.0, 2.0)
+    rig.node.tick()
+    rig.navigation.accept_last(GoalStatus.STATUS_SUCCEEDED)
+    assert rig.node.state == FINISHED
+    assert rig.node.reset()[0]
+    publish_pose(rig.node, 0.0, 0.0)
+    start(rig)
+    assert rig.node.state == RUNNING
+    rig.node.tick()
+    assert rig.travel.goals()[3:] == VIEWPOINTS, "the old clue no longer picks the exit"
+
+
+def test_clue_from_before_the_reset_is_ignored(rig):
+    navigate_to_first_viewpoint(rig)
+    rig.navigation.reject_last()
+    rig.node.stop()
+    rig.node.reset()
+    stale = ExitClue(color=ExitClue.BLUE)
+    stale.stamp.sec = 1
+    rig.node.on_clue(stale)
+    assert rig.node.observed_clues == []
+    fresh = ExitClue(color=ExitClue.BLUE)
+    fresh.stamp = rig.node.get_clock().now().to_msg()
+    rig.node.on_clue(fresh)
+    assert rig.node.observed_clues == [ExitClue.BLUE]
+
+
+def test_services_report_the_handler_result(rig):
+    publish_pose(rig.node, 3.0, 4.0)
+    response = rig.node.service(rig.node.start)(Trigger.Request(), Trigger.Response())
+    assert not response.success
+    assert response.message == "The car is not inside exactly one start zone"
+
+
+def test_status_follows_the_run(status_rig):
+    rig = status_rig
+    rig.node.publish_status()
+    status = last_status(rig)
+    assert (status.state, status.run_id, status.start_zone) == (READY, 1, ExitClue.UNKNOWN)
+    assert status.zones_configured and not status.pose_ready
+    assert status.deadline.sec == 600
+
+    navigate_to_first_viewpoint(rig)
+    status = last_status(rig)
+    assert status.state == RUNNING
+    assert status.phase == "Navigating(search viewpoint)"
+    assert status.start_zone == ExitClue.RED
+    assert (status.viewpoints_attempted, status.viewpoints_total) == (1, 2)
+    assert status.goal_outstanding and status.pose_ready
+
+    rig.clock.now += 0.5
+    rig.node.publish_status()
+    elapsed = last_status(rig).elapsed
+    assert (elapsed.sec, elapsed.nanosec) == (0, 500_000_000)
+
+    rig.node.on_clue(ExitClue(color=ExitClue.BLUE))
+    assert list(last_status(rig).observed_clues) == [ExitClue.BLUE]
+    assert last_status(rig).exit_color == ExitClue.BLUE
+
+    rig.node.stop()
+    assert last_status(rig).state == STOPPING
+    rig.navigation.reject_last()
+    assert (last_status(rig).state, last_status(rig).goal_outstanding) == (STOPPED, False)
+
+    rig.node.reset()
+    status = last_status(rig)
+    assert (status.state, status.run_id, status.exit_color) == (READY, 2, ExitClue.UNKNOWN)
+    assert (status.elapsed.sec, status.elapsed.nanosec) == (0, 0)
+
+
+def test_finished_status_names_the_outcome(status_rig):
+    rig = status_rig
+    know_blue_exit_in_red(rig, {})
+    rig.travel.answer_all(3.0, 1.0, 2.0)
+    rig.node.tick()
+    rig.navigation.accept_last(GoalStatus.STATUS_SUCCEEDED)
+    assert (last_status(rig).state, last_status(rig).outcome) == (FINISHED, "exit_goal_reached")
+
+
+# Premapping: mission/premap_start and mission/premap_stop drive mapping/premap_*
+
+
+def start_premapping(rig):
+    assert rig.node.premap_start() == (True, "Asked mapping to start premapping")
+    rig.mapping_start.answer(message="Recording premap 1")
+    assert rig.node.phase == Premapping("recording")
+
+
+def test_premapping_waits_for_mapping_to_confirm_the_start(rig):
+    rig.node.premap_start()
+    assert rig.node.state == PREMAPPING
+    assert rig.node.phase.step == "starting"
+    assert len(rig.mapping_start.calls) == 1
+    rig.mapping_start.answer()
+    assert rig.node.phase == Premapping("recording")
+
+
+def test_runs_cannot_start_while_premapping(rig):
+    publish_viewpoints(rig.node, VIEWPOINTS)
+    publish_pose(rig.node, 0.0, 0.0)
+    start_premapping(rig)
+    assert rig.node.start() == (False, "Premapping is in progress; stop it first")
+    rig.node.tick()
+    assert rig.travel.requests == []
+
+
+def test_premapping_stop_waits_for_mapping_then_returns_to_ready(rig):
+    start_premapping(rig)
+    publish_pose(rig.node, 0.0, 0.0)
+    assert rig.node.premap_stop() == (True, "Asked mapping to stop premapping")
+    assert rig.node.phase.step == "stopping"
+    assert rig.node.premap_stop() == (True, "Already waiting for mapping to stop")
+    assert len(rig.mapping_stop.calls) == 1
+    rig.mapping_stop.answer(message="Saved premap 1")
+    assert rig.node.state == READY
+    assert rig.node.start_zone == ExitClue.RED, "start zone tracked again from the last pose"
+    start(rig)
+
+
+def test_premapping_needs_ready(rig):
+    navigate_to_first_viewpoint(rig)
+    assert rig.node.premap_start() == (False, "Premapping needs READY; run 1 is RUNNING")
+    assert rig.mapping_start.calls == []
+
+
+def test_premapping_needs_the_mapping_service(rig):
+    rig.mapping_start.ready = False
+    assert rig.node.premap_start() == (
+        False, "The mapping/premap_start service is not available"
+    )
+    assert rig.node.state == READY
+
+
+def test_premapping_start_refused_by_mapping_returns_to_ready(rig):
+    rig.node.premap_start()
+    rig.mapping_start.answer(success=False, message="No point cloud")
+    assert rig.node.state == READY
+
+
+def test_premapping_stop_refused_by_mapping_keeps_recording(rig):
+    start_premapping(rig)
+    rig.node.premap_stop()
+    rig.mapping_stop.answer(success=False, message="Disk full")
+    assert rig.node.phase == Premapping("recording")
+    assert rig.node.premap_stop()[0], "the operator can try again"
+    assert len(rig.mapping_stop.calls) == 2
+
+
+def test_premapping_stop_is_refused_until_the_start_is_confirmed(rig):
+    rig.node.premap_start()
+    assert rig.node.premap_stop() == (
+        False, "Mapping has not confirmed the start yet; try again"
+    )
+    assert rig.mapping_stop.calls == []
+
+
+def test_unanswered_premapping_start_times_out_to_ready(rig):
+    rig.node.premap_start()
+    rig.clock.now += 4.99
+    rig.node.tick()
+    assert rig.node.state == PREMAPPING
+    rig.clock.now += 0.01
+    rig.node.tick()
+    assert rig.node.state == READY
+    assert rig.mapping_start.calls[0].cancelled()
+    rig.mapping_start.answer()
+    assert rig.node.state == READY, "a late answer is ignored"
+
+
+def test_unanswered_premapping_stop_times_out_to_recording(rig):
+    start_premapping(rig)
+    rig.node.premap_stop()
+    rig.clock.now += 30
+    rig.node.tick()
+    assert rig.node.phase == Premapping("recording")
+    rig.mapping_stop.answer()
+    assert rig.node.phase == Premapping("recording"), "a late answer is ignored"
+
+
+def test_premapping_stop_outside_premapping_is_harmless(rig):
+    assert rig.node.premap_stop() == (True, "Not premapping; nothing to stop")
+    assert rig.mapping_stop.calls == []
+
+
+def test_run_clock_after_premapping(rig):
+    start_premapping(rig)
+    rig.clock.now += 100
+    rig.node.premap_stop()
+    rig.mapping_stop.answer()
+    navigate_to_first_viewpoint(rig)
+    rig.clock.now += 5
+    assert rig.node.elapsed(rig.clock.now) == pytest.approx(5)
+
+
+def test_status_reports_premapping(status_rig):
+    rig = status_rig
+    rig.node.premap_start()
+    status = last_status(rig)
+    assert (status.state, status.phase, status.mapping_ready) == (
+        PREMAPPING, "Premapping(starting)", True
+    )
+    rig.mapping_start.answer()
+    assert last_status(rig).phase == "Premapping(recording)"
+    rig.mapping_stop.ready = False
+    rig.node.publish_status()
+    assert not last_status(rig).mapping_ready

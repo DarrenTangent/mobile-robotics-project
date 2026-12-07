@@ -8,6 +8,7 @@ from first_responder_interfaces.msg import ExitClue, StandeeDetection
 from rclpy.context import Context
 from rclpy.executors import SingleThreadedExecutor
 from rclpy.parameter import Parameter
+from std_srvs.srv import Trigger
 
 from mission_control.controller import MissionController
 from mission_control.mock_world import MOCK_ZONE_BOUNDS, MockWorld
@@ -38,8 +39,9 @@ def test_search_infers_start_zone_and_routes_to_detected_exit(
     monkeypatch, start, expected_start_zone
 ):
     monkeypatch.setenv("ROS_LOCALHOST_ONLY", "1")
+    monkeypatch.setenv("ROS_DOMAIN_ID", "177")
     context = Context()
-    rclpy.init(context=context, domain_id=177)
+    rclpy.init(context=context)
     executor = SingleThreadedExecutor(context=context)
     namespace = f"/mock_mission_test_{uuid.uuid4().hex}"
     mock = MockWorld(context=context, namespace=namespace)
@@ -64,6 +66,18 @@ def test_search_infers_start_zone_and_routes_to_detected_exit(
         assert not mock.estimates
 
         mock.pose = map_pose(*start, 0.0).pose
+        start_service = mock.create_client(Trigger, "mission/start")
+        deadline = time.monotonic() + 5
+        response = None
+        while (response is None or not response.success) and time.monotonic() < deadline:
+            # Retry until the controller sees the new pose and the mock's servers.
+            future = start_service.call_async(Trigger.Request())
+            while not future.done() and time.monotonic() < deadline:
+                executor.spin_once(timeout_sec=0.05)
+            response = future.result() if future.done() else None
+        assert response is not None and response.success, response
+        assert controller.run_id == 1
+
         deadline = time.monotonic() + 8
         while controller.outcome is None and time.monotonic() < deadline:
             executor.spin_once(timeout_sec=0.05)

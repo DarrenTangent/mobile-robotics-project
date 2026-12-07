@@ -1,3 +1,5 @@
+from __future__ import annotations
+
 from collections.abc import Sequence
 from math import atan2, copysign, cos, isfinite, remainder, sin, tau
 from typing import NamedTuple

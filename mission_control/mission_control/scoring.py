@@ -2,6 +2,8 @@
 
 Times are elapsed mission seconds; an arrival of inf means the robot never arrives.
 """
+from __future__ import annotations
+
 from dataclasses import dataclass
 from typing import Sequence
 
