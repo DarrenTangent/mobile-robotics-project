@@ -22,6 +22,8 @@ from first_responder_interfaces.msg import MissionStatus
 from rcl_interfaces.msg import Log
 from rclpy.node import Node
 from rclpy.qos import QoSProfile, ReliabilityPolicy
+from sensor_msgs.msg import Joy
+from std_msgs.msg import Int32
 from std_srvs.srv import Trigger
 
 from .controller import STATUS_QOS, shutdown
@@ -33,7 +35,7 @@ COMMANDS = ("start", "stop", "reset", "premap_start", "premap_stop")
 COMMAND_HEADER = "X-Mission-Dashboard"  # forces a CORS preflight, which we never answer
 COMMAND_TIMEOUT_SECONDS = 3.0
 STREAM_PING_SECONDS = 1.0
-LOG_LINES = 50
+FEED_LENGTHS = {"log": 50, "gamepad_event": 20}
 INFO_LEVEL = 20  # Log.INFO is a bytes constant on Foxy
 LEVEL_NAMES = {10: "DEBUG", 20: "INFO", 30: "WARN", 40: "ERROR", 50: "FATAL"}
 
@@ -79,6 +81,32 @@ def log_json(message: Log) -> Dict[str, Any]:
     }
 
 
+def gamepad_json(message: Joy) -> Dict[str, Any]:
+    return {
+        "axes": [round(axis, 2) for axis in message.axes],
+        "buttons": list(message.buttons),
+    }
+
+
+def button_changes(
+    previous: Optional[List[int]], buttons: List[int], stamp: float
+) -> List[Dict[str, Any]]:
+    """Press and release events between two button snapshots. None for the first
+    snapshot, so buttons held when the gamepad connects are not reported as presses."""
+    if previous is None or len(previous) != len(buttons):
+        return []
+    return [
+        {"stamp": stamp, "button": index, "pressed": bool(now)}
+        for index, (before, now) in enumerate(zip(previous, buttons))
+        if bool(before) != bool(now)
+    ]
+
+
+def drive_json(command: int) -> Dict[str, Any]:
+    """car_control packs steering * 1000 + throttle; 97100 is the stop command."""
+    return {"command": command, "steering": command // 1000, "throttle": command % 1000}
+
+
 def logger_name(namespace: str, node_name: str) -> str:
     """The rosout logger name of node_name in namespace, e.g. mock_mission.mission_controller."""
     parts = [part for part in namespace.split("/") if part] + [node_name]
@@ -103,26 +131,36 @@ def resolve_host(host: str) -> str:
 
 
 class Hub:
-    """The latest status and recent log lines, shared by the ROS and HTTP threads."""
+    """Shared by the ROS and HTTP threads. Holds the latest value of each named channel
+    (status, gamepad, drive) and the recent entries of each feed (log, gamepad_event).
+    One sequence number orders every update, so a client asks for what is newer than
+    the last number it saw. A slow client gets the newest value of each channel, not
+    every intermediate one; feed entries are kept up to each feed's length."""
 
     def __init__(self) -> None:
         self.condition = threading.Condition()
-        self.status: Optional[Dict[str, Any]] = None
-        self.status_seq = 0
-        self.logs: Deque[Tuple[int, Dict[str, Any]]] = deque(maxlen=LOG_LINES)
-        self.log_seq = 0
+        self.seq = 0
+        self.latest: Dict[str, Tuple[int, Any]] = {}
+        self.feeds: Dict[str, Deque[Tuple[int, Any]]] = {
+            name: deque(maxlen=length) for name, length in FEED_LENGTHS.items()
+        }
         self.closed = False
 
-    def set_status(self, status: Dict[str, Any]) -> None:
+    def set(self, channel: str, value: Any) -> None:
         with self.condition:
-            self.status = status
-            self.status_seq += 1
+            self.seq += 1
+            self.latest[channel] = (self.seq, value)
             self.condition.notify_all()
 
-    def add_log(self, entry: Dict[str, Any]) -> None:
+    def get(self, channel: str) -> Any:
         with self.condition:
-            self.log_seq += 1
-            self.logs.append((self.log_seq, entry))
+            entry = self.latest.get(channel)
+            return None if entry is None else entry[1]
+
+    def add(self, feed: str, entry: Any) -> None:
+        with self.condition:
+            self.seq += 1
+            self.feeds[feed].append((self.seq, entry))
             self.condition.notify_all()
 
     def close(self) -> None:
@@ -130,17 +168,20 @@ class Hub:
             self.closed = True
             self.condition.notify_all()
 
-    def wait(self, status_seq: int, log_seq: int, timeout: float):
-        """Block until something newer than the given sequence numbers arrives or timeout.
-        Returns (status or None, new log entries, status_seq, log_seq)."""
+    def wait(self, seen: int, timeout: float) -> Tuple[List[Tuple[str, Any]], int]:
+        """Block until something newer than `seen` arrives, or timeout. Returns the newer
+        (event name, value) pairs, oldest first, and the sequence number now reached."""
         with self.condition:
-            self.condition.wait_for(
-                lambda: self.closed or self.status_seq != status_seq or self.log_seq != log_seq,
-                timeout,
-            )
-            status = self.status if self.status_seq != status_seq else None
-            logs = [entry for seq, entry in self.logs if seq > log_seq]
-            return status, logs, self.status_seq, self.log_seq
+            self.condition.wait_for(lambda: self.closed or self.seq != seen, timeout)
+            updates = [
+                (seq, channel, value)
+                for channel, (seq, value) in self.latest.items()
+                if seq > seen
+            ]
+            for feed, entries in self.feeds.items():
+                updates.extend((seq, feed, entry) for seq, entry in entries if seq > seen)
+            updates.sort(key=lambda update: update[0])
+            return [(name, value) for _, name, value in updates], self.seq
 
 
 class CommandRequest:
@@ -165,12 +206,18 @@ class MissionDashboard(Node):
         self.allow_commands = self.declare_parameter("allow_commands", True).value
         controller_name = self.declare_parameter("controller_name", "mission_controller").value
         self.controller_logger = logger_name(self.get_namespace(), controller_name)
+        # For debugging the gamepad path: car_control's input and its output to the Arduino.
+        joy_topic = self.declare_parameter("joy_topic", "joy").value
+        drive_topic = self.declare_parameter("drive_topic", "micro_ros_arduino_subscriber").value
 
         self.hub = Hub()
+        self.buttons: Optional[List[int]] = None
         self.create_subscription(MissionStatus, "mission/status", self.on_status, STATUS_QOS)
         self.create_subscription(
             Log, "/rosout", self.on_log, QoSProfile(depth=100, reliability=ReliabilityPolicy.RELIABLE)
         )
+        self.create_subscription(Joy, joy_topic, self.on_joy, 10)
+        self.create_subscription(Int32, drive_topic, self.on_drive, 10)
         self.command_clients = {
             command: self.create_client(Trigger, f"mission/{command}") for command in COMMANDS
         }
@@ -181,11 +228,22 @@ class MissionDashboard(Node):
     # ROS thread
 
     def on_status(self, message: MissionStatus) -> None:
-        self.hub.set_status(status_json(message))
+        self.hub.set("status", status_json(message))
 
     def on_log(self, message: Log) -> None:
         if message.name == self.controller_logger and message.level >= INFO_LEVEL:
-            self.hub.add_log(log_json(message))
+            self.hub.add("log", log_json(message))
+
+    def on_joy(self, message: Joy) -> None:
+        gamepad = gamepad_json(message)
+        stamp = self.get_clock().now().nanoseconds / 1e9
+        for change in button_changes(self.buttons, gamepad["buttons"], stamp):
+            self.hub.add("gamepad_event", change)
+        self.buttons = gamepad["buttons"]
+        self.hub.set("gamepad", gamepad)
+
+    def on_drive(self, message: Int32) -> None:
+        self.hub.set("drive", drive_json(message.data))
 
     def send_pending_commands(self) -> None:
         while True:
@@ -248,9 +306,15 @@ class DashboardHandler(BaseHTTPRequestHandler):
             self.send_bytes(HTTPStatus.OK, PAGE.read_bytes(), "text/html; charset=utf-8")
         elif self.path == "/status":
             hub = self.dashboard.hub
-            with hub.condition:
-                status = hub.status
-            self.send_json(HTTPStatus.OK, {"status": status, "commands": self.dashboard.allow_commands})
+            self.send_json(
+                HTTPStatus.OK,
+                {
+                    "status": hub.get("status"),
+                    "gamepad": hub.get("gamepad"),
+                    "drive": hub.get("drive"),
+                    "commands": self.dashboard.allow_commands,
+                },
+            )
         elif self.path == "/events":
             self.stream()
         else:
@@ -282,17 +346,13 @@ class DashboardHandler(BaseHTTPRequestHandler):
         self.end_headers()
         hub = self.dashboard.hub
         self.send_event("config", {"commands": self.dashboard.allow_commands})
-        status_seq = log_seq = 0
+        seen = 0
         try:
             while not hub.closed:
-                status, logs, status_seq, log_seq = hub.wait(
-                    status_seq, log_seq, STREAM_PING_SECONDS
-                )
-                if status is not None:
-                    self.send_event("status", status)
-                for entry in logs:
-                    self.send_event("log", entry)
-                if status is None and not logs:
+                updates, seen = hub.wait(seen, STREAM_PING_SECONDS)
+                for event, body in updates:
+                    self.send_event(event, body)
+                if not updates:
                     self.send_event("ping", {})
         except (BrokenPipeError, ConnectionResetError):
             pass

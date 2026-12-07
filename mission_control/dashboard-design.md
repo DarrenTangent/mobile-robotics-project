@@ -24,13 +24,14 @@ A web page that shows the Mission Controller's state and sends Start, Stop, and 
 ```text
 MissionController ──mission/status──▶ mission_dashboard ──HTTP + SSE over Tailscale──▶ browser
         ▲          (MissionStatus)          │   ▲
-        │                                   │   └── /rosout (controller log lines)
+        │                                   │   ├── /rosout (controller log lines)
+        │                                   │   └── joy, micro_ros_arduino_subscriber (gamepad debugging)
         └──── mission/start|stop|reset ◀────┘
                  (std_srvs/Trigger)
 ```
 
 1. **MissionController** publishes `first_responder_interfaces/msg/MissionStatus` on `mission/status` and serves the three Trigger services described in [operator controls](operator-controls.md).
-2. **`mission_dashboard`** subscribes to `mission/status` and `/rosout`. It serves one static page and a Server-Sent Events (SSE) stream, and turns POST requests into service calls.
+2. **`mission_dashboard`** subscribes to `mission/status` and `/rosout`, and for debugging to the gamepad (`joy`) and to `car_control`'s output (`micro_ros_arduino_subscriber`). It serves one static page and a Server-Sent Events (SSE) stream, and turns POST requests into service calls.
 3. **The browser** opens `http://<jetson-tailscale-name>:8080`. It holds no mission logic and renders whatever the stream sends.
 
 The node needs only rclpy and the Python standard library. Nothing new is installed on the Jetson, and the page loads nothing from the internet. rosbridge and Foxglove were rejected because they expose the whole ROS graph without authentication. Foxglove remains useful for map and costmap debugging alongside the dashboard.
@@ -69,6 +70,7 @@ The controller no longer starts on its own when a pose arrives in a start zone. 
 - **Cards:** start zone, exit clue and the clues seen, viewpoints attempted. Zones are shown with their color and name.
 - **Ready to start:** the four start inputs.
 - **Run:** Start, Stop, and Reset, each enabled only in the states where it can act. Reset asks for confirmation. The controller's reply is shown beside the buttons.
+- **Gamepad:** for debugging manual driving. Shows whether gamepad messages are arriving, whether manual driving is allowed (PREMAPPING), and whether the driver is sending; the sticks and the R2 trigger; held buttons with PS4 names; raw axes; the last ten presses and releases; and the command the driver sends to the Arduino, unpacked into steering and throttle. Read only: the page cannot drive the car.
 - **Controller log:** the controller's `/rosout` lines at INFO and above, newest first, with a divider at each new run.
 - **Stale data:** a grey overlay when the stream drops (the server pings every second), and an amber banner when the stream is up but the controller has been silent for 2 s.
 
@@ -77,8 +79,8 @@ The controller no longer starts on its own when a pose arrives in a start zone. 
 | Method and path | Response |
 | --- | --- |
 | `GET /` | The page. One HTML file with inline CSS and JavaScript. |
-| `GET /events` | SSE stream: `config` once, then `status`, `log`, and `ping` events with JSON bodies. |
-| `GET /status` | `{"status": ..., "commands": bool}`, for scripts and checks. |
+| `GET /events` | SSE stream: `config` once, then `status`, `log`, `gamepad`, `gamepad_event`, `drive`, and `ping` events with JSON bodies. `status`, `gamepad` and `drive` carry the latest value; a slow client skips intermediate ones. `log` and `gamepad_event` are kept in order, the last 50 and 20. |
+| `GET /status` | `{"status": ..., "gamepad": ..., "drive": ..., "commands": bool}`, for scripts and checks. `null` for anything not yet received. |
 | `POST /mission/start`, `/stop`, `/reset`, `/premap_start`, `/premap_stop` | `{"success": bool, "message": str}`. Requires the header `X-Mission-Dashboard: 1`. `403` without it or when commands are disabled, `503` when the controller is not running, `504` after 3 s without an answer. |
 
 The custom header makes browsers send a CORS preflight, which the server never approves. A page from another site therefore cannot press Start through a teammate's browser.
@@ -91,6 +93,8 @@ The custom header makes browsers send a CORS preflight, which the server never a
 | `port` | `8080` | `0` picks a free port (used by the tests). |
 | `allow_commands` | `true` | `false` hides the buttons and refuses POST requests. |
 | `controller_name` | `mission_controller` | Whose `/rosout` lines to show, in the dashboard's namespace. |
+| `joy_topic` | `joy` | The gamepad topic. |
+| `drive_topic` | `micro_ros_arduino_subscriber` | `car_control`'s packed command to the Arduino (steering × 1000 + throttle). |
 
 Everyone on the tailnet can open the page and press its buttons. Use Tailscale ACLs if that is too wide.
 
@@ -105,7 +109,7 @@ The page shows an error until the dashboard node is running. The first HTTPS req
 
 ## Implementation notes
 
-- The HTTP server runs on its own threads (`ThreadingHTTPServer`). Status and log lines reach the HTTP threads through a condition variable.
+- The HTTP server runs on its own threads (`ThreadingHTTPServer`). Updates reach the HTTP threads through one hub guarded by a condition variable, ordered by a single sequence number.
 - HTTP threads never call rclpy. A POST queues a request and triggers a guard condition. The executor thread makes the service call and hands back the reply.
 - Foxy differences handled in code: no `rclpy.try_shutdown`, no `domain_id` argument to `rclpy.init`, `Log.INFO` is a `bytes` constant, and one logging call site cannot log at two severities.
 

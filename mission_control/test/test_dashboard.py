@@ -15,12 +15,15 @@ from rclpy.context import Context
 from rclpy.executors import SingleThreadedExecutor
 from rclpy.node import Node
 from rclpy.parameter import Parameter
+from sensor_msgs.msg import Joy
+from std_msgs.msg import Int32
 from std_srvs.srv import Trigger
 
 from mission_control import dashboard as dashboard_module
 from mission_control.controller import STATUS_QOS
 from mission_control.dashboard import (
-    Hub, MissionDashboard, logger_name, resolve_host, status_json,
+    Hub, MissionDashboard, button_changes, drive_json, gamepad_json, logger_name, resolve_host,
+    status_json,
 )
 
 
@@ -129,38 +132,81 @@ def test_tailscale_failure_refuses_to_serve(monkeypatch, failure):
         resolve_host("tailscale")
 
 
-def test_hub_returns_only_what_is_new():
+def test_hub_returns_only_what_is_new_in_order():
     hub = Hub()
-    status, logs, status_seq, log_seq = hub.wait(0, 0, timeout=0.01)
-    assert (status, logs, status_seq, log_seq) == (None, [], 0, 0)
-    hub.set_status({"state": "READY"})
-    hub.add_log({"text": "one"})
-    status, logs, status_seq, log_seq = hub.wait(0, 0, timeout=0.01)
-    assert status == {"state": "READY"} and logs == [{"text": "one"}]
-    hub.add_log({"text": "two"})
-    status, logs, _, _ = hub.wait(status_seq, log_seq, timeout=0.01)
-    assert status is None and logs == [{"text": "two"}]
+    assert hub.wait(0, timeout=0.01) == ([], 0)
+    hub.set("status", {"state": "READY"})
+    hub.add("log", {"text": "one"})
+    updates, seen = hub.wait(0, timeout=0.01)
+    assert updates == [("status", {"state": "READY"}), ("log", {"text": "one"})]
+    hub.add("log", {"text": "two"})
+    assert hub.wait(seen, timeout=0.01) == ([("log", {"text": "two"})], 3)
+
+
+def test_hub_sends_only_the_newest_value_of_a_channel():
+    hub = Hub()
+    for x in range(5):
+        hub.set("gamepad", {"x": x})
+    hub.add("gamepad_event", {"button": 1})
+    updates, _ = hub.wait(0, timeout=0.01)
+    assert updates == [("gamepad", {"x": 4}), ("gamepad_event", {"button": 1})]
+    assert hub.get("gamepad") == {"x": 4}
+    assert hub.get("drive") is None
+
+
+def test_hub_feeds_keep_their_length():
+    hub = Hub()
+    for index in range(30):
+        hub.add("gamepad_event", index)
+    updates, _ = hub.wait(0, timeout=0.01)
+    assert [value for _, value in updates] == list(range(10, 30))
 
 
 def test_hub_wakes_waiters():
     hub = Hub()
-    threading.Timer(0.05, hub.set_status, args=({"state": "RUNNING"},)).start()
+    threading.Timer(0.05, hub.set, args=("status", {"state": "RUNNING"})).start()
     started = time.monotonic()
-    status, _, _, _ = hub.wait(0, 0, timeout=5)
-    assert status == {"state": "RUNNING"}
+    updates, _ = hub.wait(0, timeout=5)
+    assert updates == [("status", {"state": "RUNNING"})]
     assert time.monotonic() - started < 2
+
+
+def test_gamepad_json_rounds_axes():
+    message = Joy(axes=[0.123456, -1.0], buttons=[0, 1])
+    assert gamepad_json(message) == {"axes": [0.12, -1.0], "buttons": [0, 1]}
+
+
+def test_button_changes_reports_presses_and_releases():
+    assert button_changes([0, 0, 1], [0, 1, 0], 5.0) == [
+        {"stamp": 5.0, "button": 1, "pressed": True},
+        {"stamp": 5.0, "button": 2, "pressed": False},
+    ]
+    assert button_changes([0, 1], [0, 1], 5.0) == []
+
+
+def test_buttons_held_when_the_gamepad_connects_are_not_presses():
+    assert button_changes(None, [1, 1], 5.0) == []
+    assert button_changes([0], [1, 1], 5.0) == [], "a different layout is a reconnect"
+
+
+def test_drive_json_unpacks_the_arduino_command():
+    assert drive_json(97115) == {"command": 97115, "steering": 97, "throttle": 115}
+    assert drive_json(127100) == {"command": 127100, "steering": 127, "throttle": 100}
 
 
 # HTTP against stand-in ROS nodes
 
 
 class StandIn(Node):
-    """Publishes mission/status and rosout lines, and answers the Trigger services."""
+    """Publishes mission/status, rosout lines, the gamepad and the driver's command, and
+    answers the Trigger services."""
 
     def __init__(self, **kwargs):
         super().__init__("stand_in", **kwargs)
         self.status = self.create_publisher(MissionStatus, "mission/status", STATUS_QOS)
         self.rosout = self.create_publisher(Log, "/rosout", 10)
+        self.joy = self.create_publisher(Joy, "joy", 10)
+        self.drive = self.create_publisher(Int32, "micro_ros_arduino_subscriber", 10)
         self.requests = []
         self.create_service(Trigger, "mission/start", self.on_start)
 
@@ -264,21 +310,44 @@ def test_page_is_served_without_external_resources(served):
 
 def test_status_snapshot_and_stream(served):
     served.stand_in.status.publish(mission_status())
-    wait_for(lambda: served.dashboard.hub.status is not None, "the status")
+    wait_for(lambda: served.dashboard.hub.get("status") is not None, "the status")
     _, _, body = get(served.url + "/status")
     snapshot = json.loads(body)
     assert snapshot["commands"] is True
     assert snapshot["status"]["state"] == "RUNNING"
+    assert snapshot["gamepad"] is None and snapshot["drive"] is None
 
     controller_log(served, "Sending exit goal")
     controller_log(served, "debug detail", level=10)
     controller_log(served, "someone else", name="other_node")
-    wait_for(lambda: served.dashboard.hub.log_seq == 1, "the log line")
+    wait_for(lambda: served.dashboard.hub.seq == 2, "the log line")
 
     events = read_events(served.url, 3)
     assert events[0] == ("config", {"commands": True})
     assert events[1][0] == "status" and events[1][1]["exit_color"] == "blue"
     assert events[2] == ("log", {"stamp": 1_700_000_000.0, "level": "INFO", "text": "Sending exit goal"})
+
+
+def test_gamepad_and_driver_output_are_streamed(served):
+    stand_in, hub = served.stand_in, served.dashboard.hub
+    released = Joy(axes=[0.0, 0.0, 0.0, 0.0, 0.0, 1.0], buttons=[0, 0, 0])
+    pressed = Joy(axes=[0.0, 1.0, 0.0, 0.0, 0.0, 1.0], buttons=[0, 1, 0])
+    stand_in.joy.publish(released)
+    wait_for(lambda: hub.get("gamepad") is not None, "the first gamepad message")
+    stand_in.joy.publish(pressed)
+    wait_for(lambda: hub.get("gamepad")["buttons"] == [0, 1, 0], "the button press")
+    stand_in.drive.publish(Int32(data=97115))
+    wait_for(lambda: hub.get("drive") is not None, "the driver command")
+
+    _, _, body = get(served.url + "/status")
+    snapshot = json.loads(body)
+    assert snapshot["gamepad"] == {"axes": [0.0, 1.0, 0.0, 0.0, 0.0, 1.0], "buttons": [0, 1, 0]}
+    assert snapshot["drive"] == {"command": 97115, "steering": 97, "throttle": 115}
+
+    events = dict(read_events(served.url, 4))
+    assert events["gamepad_event"]["button"] == 1 and events["gamepad_event"]["pressed"]
+    assert events["gamepad"]["buttons"] == [0, 1, 0]
+    assert events["drive"]["throttle"] == 115
 
 
 def test_command_calls_the_service(served):

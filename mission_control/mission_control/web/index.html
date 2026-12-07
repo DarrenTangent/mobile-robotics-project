@@ -70,6 +70,19 @@
     position: fixed; inset: 0; background: rgba(20, 22, 26, .55); display: grid; place-items: center;
     color: #fff; font-size: 18px; font-weight: 600; text-align: center; padding: 20px;
   }
+  .pad-row { display: flex; flex-wrap: wrap; gap: 6px 18px; margin-bottom: 10px; }
+  .sticks { display: flex; flex-wrap: wrap; gap: 18px; align-items: flex-end; margin-bottom: 10px; }
+  figure { margin: 0; text-align: center; color: var(--muted); font-size: 12px; }
+  .stick { width: 84px; height: 84px; display: block; margin-bottom: 4px; }
+  .stick .ring { fill: none; stroke: var(--line); stroke-width: .05; }
+  .stick .cross { stroke: var(--line); stroke-width: .02; }
+  .stick .dot { fill: var(--ready); }
+  .trigger { width: 22px; height: 84px; border: 1px solid var(--line); border-radius: 6px; margin: 0 auto 4px; position: relative; overflow: hidden; }
+  .trigger div { position: absolute; left: 0; right: 0; bottom: 0; height: 0; background: var(--stopped); }
+  .mono { font: 12px/1.5 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; color: var(--muted); }
+  .drive { margin-top: 8px; }
+  .drive strong { font-variant-numeric: tabular-nums; }
+  #pad-events { max-height: 140px; margin-top: 8px; }
   [hidden] { display: none !important; }
 </style>
 </head>
@@ -138,6 +151,40 @@
   </section>
 
   <section>
+    <h2>Gamepad</h2>
+    <div class="pad-row">
+      <span class="check" id="pad-link">Gamepad messages</span>
+      <span class="check" id="pad-manual">Manual driving allowed</span>
+      <span class="check" id="drive-link">Driver output</span>
+    </div>
+    <div class="sticks">
+      <figure>
+        <svg class="stick" viewBox="-1.2 -1.2 2.4 2.4" aria-hidden="true">
+          <line class="cross" x1="-1" y1="0" x2="1" y2="0"/><line class="cross" x1="0" y1="-1" x2="0" y2="1"/>
+          <circle class="ring" r="1"/><circle class="dot" id="stick-left" r="0.2"/>
+        </svg>
+        <figcaption>Left stick: throttle</figcaption>
+      </figure>
+      <figure>
+        <svg class="stick" viewBox="-1.2 -1.2 2.4 2.4" aria-hidden="true">
+          <line class="cross" x1="-1" y1="0" x2="1" y2="0"/><line class="cross" x1="0" y1="-1" x2="0" y2="1"/>
+          <circle class="ring" r="1"/><circle class="dot" id="stick-right" r="0.2"/>
+        </svg>
+        <figcaption>Right stick: steering</figcaption>
+      </figure>
+      <figure>
+        <div class="trigger"><div id="trigger"></div></div>
+        <figcaption>R2: "brake"</figcaption>
+      </figure>
+    </div>
+    <div>Held: <span id="pad-held">none</span></div>
+    <div class="mono" id="pad-axes">axes —</div>
+    <div class="drive">Arduino command <strong id="drive-command">—</strong> <span class="sub" id="drive-detail"></span></div>
+    <ol id="pad-events"></ol>
+    <p class="note">Button names assume a PS4 controller. The driver uses axis 1 for throttle, axis 3 for steering and axis 5 for the trigger.</p>
+  </section>
+
+  <section>
     <h2>Controller log</h2>
     <ol id="log"></ol>
   </section>
@@ -166,8 +213,51 @@ const OUTCOMES = {
   exit_goal_reached: "Reached the exit", exit_goal_failed: "Exit goal failed", deadline_reached: "Deadline reached",
 };
 
+const PAD_STALE_MS = 1000;      // joy_node repeats at 20 Hz while connected
+const DRIVE_STALE_MS = 1000;    // car_control sends at 10 Hz
+const STOP_COMMAND = 97100;
+const BUTTON_NAMES = ["✕", "○", "△", "□", "L1", "R1", "L2", "R2", "Share", "Options", "PS", "L3", "R3"];
+
 const $ = (id) => document.getElementById(id);
 let status = null, statusAt = 0, eventAt = 0, lastRun = null, busy = false;
+let gamepadAt = 0, driveAt = 0;
+
+function buttonName(index) {
+  return BUTTON_NAMES[index] ? `${BUTTON_NAMES[index]} (${index})` : `button ${index}`;
+}
+
+function renderGamepad(pad) {
+  const axis = (index) => pad.axes[index] || 0;
+  // ROS joy: left and up are positive. Screen: right and down are positive.
+  $("stick-left").setAttribute("cx", -axis(0));
+  $("stick-left").setAttribute("cy", -axis(1));
+  $("stick-right").setAttribute("cx", -axis(3));
+  $("stick-right").setAttribute("cy", -axis(4));
+  const pulled = pad.axes.length > 5 ? (1 - axis(5)) / 2 : 0;  // 1 released, -1 fully pulled
+  $("trigger").style.height = `${Math.round(100 * pulled)}%`;
+  const held = pad.buttons.map((value, index) => (value ? buttonName(index) : null)).filter(Boolean);
+  $("pad-held").textContent = held.length ? held.join(", ") : "none";
+  $("pad-axes").textContent = `axes ${pad.axes.map((value, index) => `${index}:${value.toFixed(2)}`).join("  ")}`;
+}
+
+function renderDrive(drive) {
+  $("drive-command").textContent = drive.command;
+  $("drive-detail").textContent = drive.command === STOP_COMMAND
+    ? "stop"
+    : `steering ${drive.steering}, throttle ${drive.throttle}`;
+}
+
+function addPadEvent(entry) {
+  const item = document.createElement("li");
+  const time = document.createElement("time");
+  time.textContent = new Date(entry.stamp * 1000).toLocaleTimeString([], { hour12: false });
+  const text = document.createElement("span");
+  text.textContent = `${buttonName(entry.button)} ${entry.pressed ? "pressed" : "released"}`;
+  item.append(time, text);
+  const list = $("pad-events");
+  list.prepend(item);
+  while (list.children.length > 10) list.lastChild.remove();
+}
 
 function clock(seconds) {
   const s = Math.max(0, Math.floor(seconds));
@@ -216,6 +306,9 @@ function tick() {
     $("elapsed").textContent = clock(elapsed);
     $("progress").style.width = `${Math.min(100, (100 * elapsed) / status.deadline)}%`;
   }
+  $("pad-link").classList.toggle("ok", now - gamepadAt < PAD_STALE_MS);
+  $("drive-link").classList.toggle("ok", now - driveAt < DRIVE_STALE_MS);
+  $("pad-manual").classList.toggle("ok", Boolean(status) && status.state === "PREMAPPING");
   const streamUp = eventAt && now - eventAt < STREAM_STALE_MS;
   const statusUp = statusAt && now - statusAt < STATUS_STALE_MS;
   $("overlay").hidden = streamUp;
@@ -272,6 +365,9 @@ events.addEventListener("config", (e) => {
 });
 events.addEventListener("ping", seen);
 events.addEventListener("log", (e) => { seen(); addLog(JSON.parse(e.data)); });
+events.addEventListener("gamepad", (e) => { seen(); gamepadAt = Date.now(); renderGamepad(JSON.parse(e.data)); });
+events.addEventListener("gamepad_event", (e) => { seen(); addPadEvent(JSON.parse(e.data)); });
+events.addEventListener("drive", (e) => { seen(); driveAt = Date.now(); renderDrive(JSON.parse(e.data)); });
 events.addEventListener("status", (e) => {
   seen();
   status = JSON.parse(e.data);
