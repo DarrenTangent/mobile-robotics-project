@@ -115,11 +115,13 @@ class MockMission(Node):
         sent = time.monotonic()
         futures = [self.cost.call_async(EstimateTravelTime.Request(start=s, goal=g)) for s, g in pairs]
         answered_at = [None] * len(futures)
-        for i, f in enumerate(futures):
-            f.add_done_callback(lambda _f, i=i: answered_at.__setitem__(i, time.monotonic()))
         end = sent + timeout
-        while rclpy.ok() and not all(f.done() for f in futures) and time.monotonic() < end:
-            rclpy.spin_once(self, timeout_sec=0.02)
+        while rclpy.ok() and None in answered_at and time.monotonic() < end:
+            rclpy.spin_once(self, timeout_sec=0.005)
+            now = time.monotonic()
+            for i, f in enumerate(futures):
+                if answered_at[i] is None and f.done():
+                    answered_at[i] = now
         out = []
         for f, at in zip(futures, answered_at):
             if not f.done() or f.result() is None:
@@ -290,6 +292,7 @@ def main(argv=None) -> int:
         print(f"!! {e}")
         return 1
     finally:
+        node.nav.destroy()  # before the node, or rclpy complains at exit
         node.destroy_node()
         if rclpy.ok():
             rclpy.shutdown()

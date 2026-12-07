@@ -74,7 +74,10 @@ class CostService(Node):
                              durability=DurabilityPolicy.TRANSIENT_LOCAL)
         self.create_subscription(Costmap, p["costmap_topic"], self._on_costmap, latched)
         self.create_service(EstimateTravelTime, "navigation/estimate_travel_time", self._on_request)
-        self.get_logger().info(f"Cost Service ready, waiting for {p['costmap_topic']}")
+        self.get_logger().info(f"Cost Service ready ({self.estimator.backend} search), "
+                               f"waiting for {p['costmap_topic']}")
+        if self.estimator.backend == "python":
+            self.get_logger().warn("SciPy not found: searches are much slower (apt install python3-scipy)")
 
     def _on_costmap(self, msg: Costmap):
         md = msg.metadata

@@ -7,9 +7,14 @@
 3. The grid ignores heading, so also take Dubins length / max speed from the
    start pose to the goal pose, and return the larger estimate.
 
-Dijkstra fields are cached per costmap update. Edge times are symmetric, so a
-field from either end answers a request: many goals from the car's pose share
-one field, and many viewpoints to one exit share the exit's field.
+Dijkstra fields are cached until the costmap content changes (Nav2 republishes
+an unchanged costmap twice a second; that keeps the cache). Edge times are
+symmetric, so a field from either end answers a request: many goals from the
+car's pose share one field, and many viewpoints to one exit share the exit's field.
+
+With SciPy installed (apt install python3-scipy) the search runs in C through
+scipy.sparse.csgraph, several times faster; without it, the pure-Python search
+below gives the same times.
 
 ROS-free so it can be unit-tested anywhere.
 """
@@ -24,6 +29,12 @@ from dataclasses import dataclass
 import numpy as np
 
 from . import dubins
+
+try:  # optional C search; same results as the Python one
+    from scipy.sparse import csr_matrix
+    from scipy.sparse.csgraph import dijkstra as _csgraph_dijkstra
+except ImportError:  # pragma: no cover - depends on the machine
+    csr_matrix = _csgraph_dijkstra = None
 
 LETHAL, INSCRIBED, UNKNOWN = 254, 253, 255
 MAX_NON_OBSTACLE = 252
@@ -61,14 +72,43 @@ def speed_field(costs: np.ndarray, m: SpeedModel) -> np.ndarray:
     return v
 
 
+def speed_graph(speed: np.ndarray, resolution: float):
+    """Sparse graph of the passable cells (8-connected, edge = travel time), for the
+    SciPy search. None if SciPy is missing."""
+    if csr_matrix is None:
+        return None
+    rows, cols = speed.shape
+    passable = speed > 0
+    inv = np.where(passable, 1.0 / np.maximum(speed, 1e-9), 0.0)
+    idx = np.arange(rows * cols).reshape(rows, cols)
+    src, dst, w = [], [], []
+    for dr, dc in ((0, 1), (1, 0), (1, 1), (1, -1)):  # each undirected neighbour pair once
+        r0, r1 = slice(0, rows - dr), slice(dr, rows)
+        c0, c1 = (slice(0, cols - dc), slice(dc, cols)) if dc >= 0 else (slice(-dc, cols), slice(0, cols + dc))
+        ok = passable[r0, c0] & passable[r1, c1]
+        dist = resolution * math.hypot(dr, dc)
+        src.append(idx[r0, c0][ok])
+        dst.append(idx[r1, c1][ok])
+        w.append(dist * 0.5 * (inv[r0, c0][ok] + inv[r1, c1][ok]))
+    src, dst, w = np.concatenate(src), np.concatenate(dst), np.concatenate(w)
+    n = rows * cols
+    return csr_matrix((np.concatenate([w, w]), (np.concatenate([src, dst]), np.concatenate([dst, src]))),
+                      shape=(n, n))
+
+
 def dijkstra_times(speed: np.ndarray, resolution: float, start: tuple[int, int],
-                   start_ok: np.ndarray | None = None) -> np.ndarray:
+                   start_ok: np.ndarray | None = None, graph=None) -> np.ndarray:
     """Seconds to reach every cell from `start` (row, col), 8-connected.
 
     `start_ok` marks extra cells the search may use (near the real car, which
     can sit closer to an obstacle than a planned path would pass).
+    `graph` (from speed_graph) uses SciPy's C search when the start cell is passable
+    and no escape cells are needed; otherwise the Python search below runs.
     """
     rows, cols = speed.shape
+    if graph is not None and start_ok is None and speed[start] > 0:
+        t = _csgraph_dijkstra(graph, directed=True, indices=start[0] * cols + start[1])
+        return np.asarray(t, dtype=float).reshape(rows, cols)
     passable = speed > 0
     if start_ok is not None:
         passable = passable | start_ok
@@ -147,16 +187,29 @@ class TravelTimeEstimator:
         self.origin = None
         self._cache: OrderedDict = OrderedDict()
         self._seen: Counter = Counter()
+        self._graph = None
         self.fields_computed = 0
 
-    def set_costmap(self, costs: np.ndarray, resolution: float, origin_xy: tuple[float, float]) -> None:
-        """costs: uint8 [rows, cols], row 0 at origin_y (Nav2 costmap_raw layout)."""
-        self.costs = np.asarray(costs, dtype=np.uint8)
+    def set_costmap(self, costs: np.ndarray, resolution: float, origin_xy: tuple[float, float]) -> bool:
+        """costs: uint8 [rows, cols], row 0 at origin_y (Nav2 costmap_raw layout).
+        An identical costmap (Nav2 republishes it twice a second) keeps the cached fields."""
+        costs = np.asarray(costs, dtype=np.uint8)
+        origin = (float(origin_xy[0]), float(origin_xy[1]))
+        if (self.costs is not None and costs.shape == self.costs.shape and float(resolution) == self.resolution
+                and origin == self.origin and np.array_equal(costs, self.costs)):
+            return False
+        self.costs = costs
         self.resolution = float(resolution)
         self.origin = (float(origin_xy[0]), float(origin_xy[1]))
         self.speed = speed_field(self.costs, self.model)
+        self._graph = speed_graph(self.speed, self.resolution)
         self._cache.clear()
         self._seen.clear()
+        return True
+
+    @property
+    def backend(self) -> str:
+        return "scipy" if csr_matrix is not None else "python"
 
     @property
     def ready(self) -> bool:
@@ -178,7 +231,7 @@ class TravelTimeEstimator:
         start_ok = None
         if self.speed[source] <= 0:  # the real car can sit closer to an obstacle than a path may pass
             start_ok = self._near(source) & (self.costs < INSCRIBED)
-        field = dijkstra_times(self.speed, self.resolution, source, start_ok)
+        field = dijkstra_times(self.speed, self.resolution, source, start_ok, self._graph)
         self.fields_computed += 1
         self._cache[source] = field
         if len(self._cache) > self.cache_size:

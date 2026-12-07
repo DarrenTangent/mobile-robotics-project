@@ -113,12 +113,19 @@ class Bench(Node):
     # ------------------------------------------------------------------ estimates
     def batch(self, start: PoseStamped, goals: List[PoseStamped], timeout: float = 10.0):
         """Send all at once; returns (seconds until all replied or None, replies, ok count, max latency)."""
+        return self.batch_pairs([(start, g) for g in goals], timeout)
+
+    def batch_pairs(self, pairs, timeout: float = 10.0):
         sent = time.monotonic()
-        futures = [self.cost.call_async(EstimateTravelTime.Request(start=start, goal=g)) for g in goals]
+        futures = [self.cost.call_async(EstimateTravelTime.Request(start=s, goal=g)) for s, g in pairs]
         done_at = [None] * len(futures)
-        for i, f in enumerate(futures):
-            f.add_done_callback(lambda _f, i=i: done_at.__setitem__(i, time.monotonic()))
-        self.spin_for(timeout, until=lambda: all(f.done() for f in futures))
+        end = sent + timeout
+        while rclpy.ok() and time.monotonic() < end and None in done_at:
+            rclpy.spin_once(self, timeout_sec=0.005)
+            now = time.monotonic()
+            for i, f in enumerate(futures):
+                if done_at[i] is None and f.done():
+                    done_at[i] = now
         replies = [f.result() for f in futures if f.done() and f.result() is not None]
         ok = sum(r.status == EstimateTravelTime.Response.OK for r in replies)
         lat = [t - sent for t in done_at if t is not None]
@@ -176,6 +183,22 @@ def bench_estimates(b: Bench, sizes: List[int], rng: random.Random, rows: list) 
             t = f"{total * 1000:9.0f} ms" if total is not None else f"{replies}/{len(goals)} replied"
             print(f"{len(goals):6d} {label:>10} {t:>12} {ok:5d} {fits:>9}")
             rows.append(["estimates", len(goals), label, "" if total is None else round(total, 4), ok, fits])
+    print()
+    print("   mission control's exit round (car -> 3 exit headings, car -> each viewpoint,")
+    print("   each viewpoint -> 3 exit headings, all sent at once; must fit in 1 s):")
+    for n in (5, 10, 20):
+        car, ex = b.free_poses(2, rng)
+        x, y = ex.pose.position.x, ex.pose.position.y
+        exits = [make_pose(x, y, a) for a in (-math.pi / 4, 0.0, math.pi / 4)]
+        vps = b.goals(n, rng)
+        pairs = [(car, e) for e in exits]
+        for vp in vps:
+            pairs += [(car, vp)] + [(vp, e) for e in exits]
+        total, replies, ok, _ = b.batch_pairs(pairs)
+        fits = "yes" if total is not None and total <= LIMIT else "NO"
+        t = f"{total * 1000:.0f} ms" if total is not None else f"{replies}/{len(pairs)} replied"
+        print(f"   {len(vps):3d} viewpoints ({len(pairs):3d} estimates): {t:>10}  fits 1 s: {fits}")
+        rows.append(["exit_round", len(vps), "", "" if total is None else round(total, 4), ok, fits])
     for m in (5, 10):
         pts = [b.free_poses(1, rng)[0]] + b.goals(m, rng)
         t0 = time.monotonic()
@@ -261,6 +284,7 @@ def main(argv=None) -> int:
                 w.writerow(["test", "n", "case", "seconds", "ok_or_length", "fits_1s"])
                 w.writerows(rows)
             print(f"results written to {a.csv}")
+        b.planner.destroy()  # before the node, or rclpy complains at exit
         b.destroy_node()
         if rclpy.ok():
             rclpy.shutdown()

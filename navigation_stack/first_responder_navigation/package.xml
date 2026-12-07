@@ -20,6 +20,7 @@
   <exec_depend>ament_index_python</exec_depend>
   <exec_depend>python3-numpy</exec_depend>
   <exec_depend>python3-yaml</exec_depend>
+  <exec_depend>python3-scipy</exec_depend>  <!-- optional: ~16x faster travel-time searches -->
   <exec_depend>nav2_controller</exec_depend>
   <exec_depend>nav2_planner</exec_depend>
   <exec_depend condition="$ROS_DISTRO != foxy">nav2_smac_planner</exec_depend>

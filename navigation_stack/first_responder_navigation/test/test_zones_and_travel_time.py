@@ -169,6 +169,10 @@ class TestTravelTime(unittest.TestCase):
         self.assertEqual(a, b)
         self.assertEqual(len(est._cache), 1)
         est.set_costmap(np.zeros((40, 100), dtype=np.uint8), RES, (0.0, 0.0))
+        self.assertEqual(len(est._cache), 1)                  # same map republished: fields kept
+        changed = np.zeros((40, 100), dtype=np.uint8)
+        changed[20, 50] = 254
+        est.set_costmap(changed, RES, (0.0, 0.0))
         self.assertEqual(len(est._cache), 0)                  # new map, stale fields dropped
 
     def test_reverse_direction_reuses_one_field(self):
