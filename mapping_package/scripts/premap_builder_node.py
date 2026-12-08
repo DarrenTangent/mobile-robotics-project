@@ -23,6 +23,11 @@ Uses TF
     ``ros.odom_frame`` <- the cloud's frame, at the cloud's time stamp.  A
     cloud often arrives before its TF, so clouds wait in a short queue and
     are retried every 50 ms; one older than ``ros.tf_max_age_s`` is dropped.
+Publishes
+    ``mapping/premap_grid`` (nav_msgs/OccupancyGrid, reliable, transient
+    local, depth 1): a live preview of the grid in ``ros.odom_frame`` for
+    RViz, at most ``preview_rate_hz`` times a second and only when new
+    frames came in.  Cells: 100 occupied, 0 free, -1 unknown.
 Provides
     ``mapping/save_premap`` (std_srvs/Trigger): writes
     ``<output_dir>/raw_grid.npz``.  The node also saves on Ctrl+C when at
@@ -30,6 +35,7 @@ Provides
 ROS parameters
     ``mapping_config``: path to mapping.yaml (default: the installed one).
     ``output_dir``:     folder for raw_grid.npz (default ``~/premap``).
+    ``preview_rate_hz``: preview publish rate (default 1.0; 0 turns it off).
 
 All mapping work is done by ``mapping_package.premap.PremapRecorder``; this
 file only moves data between ROS and it.  Only APIs present in both Foxy
@@ -38,6 +44,7 @@ and Humble are used.
 
 from __future__ import annotations
 
+import array
 from collections import deque
 import os
 from pathlib import Path
@@ -48,10 +55,12 @@ from mapping_package.cloud_msg import xyz_from_cloud_fields
 from mapping_package.config import load_mapping_config
 from mapping_package.errors import MappingError
 from mapping_package.premap import PremapRecorder
+from nav_msgs.msg import OccupancyGrid
 import rclpy
 from rclpy.duration import Duration
 from rclpy.node import Node
-from rclpy.qos import qos_profile_sensor_data
+from rclpy.qos import qos_profile_sensor_data, QoSDurabilityPolicy, QoSProfile
+from rclpy.qos import QoSReliabilityPolicy
 from rclpy.time import Time
 from sensor_msgs.msg import PointCloud2
 from std_srvs.srv import Trigger
@@ -69,7 +78,8 @@ class PremapBuilder(Node):
         """
         Load mapping.yaml, make the recorder, and set up ROS.
 
-        Inputs:  ROS parameters ``mapping_config`` and ``output_dir``.
+        Inputs:  ROS parameters ``mapping_config``, ``output_dir`` and
+                 ``preview_rate_hz``.
         Outputs: none.
         Errors:  ConfigError (a MappingError) for a bad mapping.yaml; main()
                  logs it and exits.
@@ -79,6 +89,7 @@ class PremapBuilder(Node):
             get_package_share_directory('mapping_package'), 'config', 'mapping.yaml')
         config_path = self.declare_parameter('mapping_config', default_config).value
         output_dir = self.declare_parameter('output_dir', '~/premap').value
+        preview_rate_hz = float(self.declare_parameter('preview_rate_hz', 1.0).value)
 
         self._config = load_mapping_config(config_path)
         self._ros = self._config.ros
@@ -87,6 +98,7 @@ class PremapBuilder(Node):
         self._waiting: deque = deque()
         self._skipped_tf = 0
         self._skipped_bad = 0
+        self._previewed_frames = -1
 
         self._tf_buffer = tf2_ros.Buffer()
         self._tf_listener = tf2_ros.TransformListener(self._tf_buffer, self)
@@ -95,10 +107,19 @@ class PremapBuilder(Node):
         self.create_service(Trigger, 'mapping/save_premap', self._on_save)
         self.create_timer(RETRY_PERIOD_S, self._process_waiting)
         self.create_timer(self._ros.status_period_s, self._log_status)
+        self._preview_pub = None
+        if preview_rate_hz > 0.0:
+            latched = QoSProfile(
+                depth=1, reliability=QoSReliabilityPolicy.RELIABLE,
+                durability=QoSDurabilityPolicy.TRANSIENT_LOCAL)
+            self._preview_pub = self.create_publisher(
+                OccupancyGrid, 'mapping/premap_grid', latched)
+            self.create_timer(1.0 / preview_rate_hz, self._publish_preview)
 
         self.get_logger().info(
             f'premap_builder: config {config_path}, cloud {self._ros.cloud_topic}, '
-            f'grid frame {self._ros.odom_frame}, output {self._output}')
+            f'grid frame {self._ros.odom_frame}, output {self._output}, '
+            f'preview {preview_rate_hz} Hz')
 
     def _on_cloud(self, msg: PointCloud2) -> None:
         """Queue a new cloud and try to integrate the queue now."""
@@ -153,6 +174,31 @@ class PremapBuilder(Node):
         except ValueError as exc:
             self._skipped_bad += 1
             self.get_logger().error(f'bad cloud skipped: {exc}', throttle_duration_sec=5.0)
+
+    def _publish_preview(self) -> None:
+        """
+        Publish the grid as an OccupancyGrid if new frames came in.
+
+        Inputs:  none.
+        Outputs: none.  The message is in ``ros.odom_frame`` with its origin
+                 at the grid's lower left corner, so RViz draws it in place.
+        """
+        frames = self._recorder.totals().frames
+        if frames == self._previewed_frames:
+            return
+        self._previewed_frames = frames
+        grid = self._recorder.grid
+        msg = OccupancyGrid()
+        msg.header.frame_id = self._ros.odom_frame
+        msg.header.stamp = self.get_clock().now().to_msg()
+        msg.info.resolution = float(grid.resolution_m)
+        msg.info.width = grid.size
+        msg.info.height = grid.size
+        msg.info.origin.position.x = float(grid.origin_xy[0])
+        msg.info.origin.position.y = float(grid.origin_xy[1])
+        msg.info.origin.orientation.w = 1.0
+        msg.data = array.array('b', self._recorder.occupancy().tobytes())
+        self._preview_pub.publish(msg)
 
     def _on_save(self, request: Trigger.Request, response: Trigger.Response) -> Trigger.Response:
         """Service handler: save raw_grid.npz and report the outcome."""

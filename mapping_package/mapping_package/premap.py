@@ -61,9 +61,18 @@ import numpy as np
 
 __all__ = [
     'FrameStats',
+    'OCCUPANCY_FREE',
+    'OCCUPANCY_OCCUPIED',
+    'OCCUPANCY_UNKNOWN',
     'PremapRecorder',
     'RecorderTotals',
+    'occupancy_values',
 ]
+
+# Cell values of nav_msgs/OccupancyGrid.
+OCCUPANCY_UNKNOWN = -1
+OCCUPANCY_FREE = 0
+OCCUPANCY_OCCUPIED = 100
 
 
 @dataclasses.dataclass(frozen=True)
@@ -100,6 +109,27 @@ class RecorderTotals:
     n_input: int
     n_obstacle: int
     n_occupied: int
+
+
+def occupancy_values(grid: LogOddsGrid, p_free: float, p_occupied: float) -> np.ndarray:
+    """
+    Return the grid as ``nav_msgs/OccupancyGrid`` cell values.
+
+    Inputs:  the grid, and the ``grid.p_free`` and ``grid.p_occupied``
+             thresholds from mapping.yaml.
+    Outputs: int8 array of length size * size: 100 where the probability is
+             at or above p_occupied, 0 where it is at or below p_free, -1
+             elsewhere (including unobserved cells).  Row-major with row 0
+             at the grid's lower edge (lowest y) and column 0 at its left
+             edge, which is the order OccupancyGrid expects with
+             ``info.origin`` at ``grid.origin_xy``.
+    Errors:  ValueError from the grid if p_free is not in (0, 0.5) or
+             p_occupied is not in (0.5, 1).
+    """
+    values = np.full(grid.log_odds.shape, OCCUPANCY_UNKNOWN, dtype=np.int8)
+    values[grid.free_mask(p_free)] = OCCUPANCY_FREE
+    values[grid.occupied_mask(p_occupied)] = OCCUPANCY_OCCUPIED
+    return values.reshape(-1)
 
 
 class PremapRecorder:
@@ -205,6 +235,11 @@ class PremapRecorder:
             n_obstacle=self._n_obstacle,
             n_occupied=int(occupied.sum()),
         )
+
+    def occupancy(self) -> np.ndarray:
+        """Return ``occupancy_values`` of the grid with the mapping.yaml thresholds."""
+        return occupancy_values(
+            self._grid, self._config.grid.p_free, self._config.grid.p_occupied)
 
     def save(self, path: str | Path, *, frame_id: str) -> None:
         """

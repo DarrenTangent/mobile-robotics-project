@@ -31,10 +31,11 @@ Builds the prior map of the arena and tells the mission controller where to look
 | `test/test_cloud.py` | Tests for `cloud.py` | Done |
 | `mapping_package/cloud_msg.py` | Reads x, y, z out of `PointCloud2` bytes, without `sensor_msgs_py` (not on Foxy) | Done |
 | `test/test_cloud_msg.py` | Tests for `cloud_msg.py` | Done |
-| `mapping_package/premap.py` | `PremapRecorder`: levels each frame with TF, keeps obstacle points, fills the grid, saves `raw_grid.npz` | Done |
+| `mapping_package/premap.py` | `PremapRecorder`: levels each frame with TF, keeps obstacle points, fills the grid, saves `raw_grid.npz`; `occupancy_values` turns the grid into `OccupancyGrid` cells | Done |
 | `test/test_premap.py` | Tests for `premap.py` | Done |
-| `scripts/premap_builder_node.py` | Phase 1 node: feeds the ZED cloud and TF to `PremapRecorder`, saves on request or Ctrl+C | Done, not yet run on ROS |
-| `launch/premap.launch.py` | Starts `premap_builder` | Done, not yet run on ROS |
+| `scripts/premap_builder_node.py` | Phase 1 node: feeds the ZED cloud and TF to `PremapRecorder`, publishes a live grid preview, saves on request or Ctrl+C | Done, not yet run on ROS |
+| `launch/premap.launch.py` | Starts `premap_builder`, and RViz with `rviz:=true` | Done, not yet run on ROS |
+| `config/premap.rviz` | RViz layout for the premap drive: grid preview, TF, ZED cloud (off by default), top-down view of `odom` | Done, not yet opened in RViz |
 
 Planned, in writing order: `walls.py`, `landmarks.py`, `faces.py`, `visibility.py`, `cover.py`, `premap_process.py`, `viewpoint_manager_node.py`.
 
@@ -225,8 +226,8 @@ Only the two `*_node.py` files talk to ROS. Everything else is plain Python and 
 | `io_utils.py` | Safe file writing, hashes, YAML data files, and `raw_grid.npz` save and load | Paths, data, a grid | Files on disk, or a `RawGrid` that rebuilds a `LogOddsGrid` |
 | `cloud.py` | Turns one camera frame into obstacle points: everything at or above `obstacle_z_min_m`, with no upper limit | Points `(N, 3)`, the `cloud` settings, camera height | Obstacle x, y points and counts |
 | `cloud_msg.py` | Reads x, y, z from the raw bytes of a `PointCloud2` (float32 fields, any point step, row padding, either byte order) | The message's data and field list | Points `(N, 3)`, NaN kept |
-| `premap.py` | `PremapRecorder`: per frame, levels the points with the TF rotation, keeps obstacle points with `cloud.py`, and integrates them into the grid with one ray per hit cell | Points `(N, 3)` in the camera frame, `T_odom_camera` | The grid, per-frame counts, `raw_grid.npz` |
-| `premap_builder_node.py` | Phase 1. Runs while you drive: passes each ZED cloud and its TF to `PremapRecorder`, saves on request or Ctrl+C. No sheet detection yet | ZED 2i `PointCloud2`, TF | `raw_grid.npz` |
+| `premap.py` | `PremapRecorder`: per frame, levels the points with the TF rotation, keeps obstacle points with `cloud.py`, and integrates them into the grid with one ray per hit cell | Points `(N, 3)` in the camera frame, `T_odom_camera` | The grid, per-frame counts, `OccupancyGrid` cell values, `raw_grid.npz` |
+| `premap_builder_node.py` | Phase 1. Runs while you drive: passes each ZED cloud and its TF to `PremapRecorder`, publishes a live preview, saves on request or Ctrl+C. No sheet detection yet | ZED 2i `PointCloud2`, TF | `mapping/premap_grid` preview, `raw_grid.npz` |
 | `walls.py`, `landmarks.py`, `faces.py`, `visibility.py`, `cover.py` (planned) | Fit the court walls, find sheets and obstacles, cut obstacles into faces, test what can be seen from where, pick the fewest viewpoints that cover every face | The grid and the settings | Walls, landmarks, faces, viewpoints |
 | `premap_process.py` (planned) | Command-line tool run after driving. Chains the five modules above and aligns the map to the judges' frame | `raw_grid.npz`, both YAML files | `prior_map.yaml` and `.pgm`, `landmarks.yaml`, `viewpoints.yaml`, a report |
 | `viewpoint_manager_node.py` (planned) | Phase 2. Every 0.2 s checks which faces have been seen and publishes the viewpoints that remain | The Phase 1 files, robot pose | `exploration/viewpoints`, the `mapping/reset_coverage` service |
@@ -250,8 +251,18 @@ Start the ZED wrapper, then the builder, then drive slowly around the whole cour
 
 ```bash
 ros2 launch zed_wrapper zed_camera_launch.py camera_model:=zed2i
-ros2 launch mapping_package premap.launch.py output_dir:=~/premap
+ros2 launch mapping_package premap.launch.py output_dir:=~/premap rviz:=true
 ```
+
+### Watching the grid in RViz
+
+The node publishes the grid on `mapping/premap_grid` (`nav_msgs/OccupancyGrid`) once a second while frames come in: black is occupied, white free, grey unknown. The topic is reliable and transient local, so RViz shows the latest grid even when opened after the drive started. It is kept off `/map` so it never clashes with Phase 2 or Nav2.
+
+- `rviz:=true` opens RViz with `config/premap.rviz`: fixed frame `odom`, top-down view, the grid, TF, and the ZED cloud (unticked, as it is heavy over Wi-Fi). rviz2 is not a package dependency, so the Jetson does not have to install it.
+- To view from a laptop instead, run RViz there with the same `ROS_DOMAIN_ID`: `rviz2 -d $(ros2 pkg prefix mapping_package)/share/mapping_package/config/premap.rviz` (needs the package built on the laptop), or add a Map display by hand: topic `/mapping/premap_grid`, Durability Policy Transient Local, Fixed Frame `odom`.
+- Each preview is about 310 KB with the shipped grid (560 x 560 cells). On a weak link, lower the rate with `preview_rate_hz:=0.5`, or turn it off with `preview_rate_hz:=0.0`. Give the rate as a decimal: Humble rejects an integer for a decimal parameter.
+
+What to look for while driving: walls that stay thin and straight (thick or doubled walls mean odom drift or a wrong `robot.camera_height_m`), occupied cells where nothing stands (ceiling or overhead points), and grey gaps behind obstacles still to be driven past.
 
 Save at any time; the node also saves on Ctrl+C if it recorded at least one frame (it never overwrites a file with an empty grid):
 
@@ -305,6 +316,7 @@ Each sheet is averaged over several detections taken from different places durin
 | Endpoint | Type | Direction |
 |---|---|---|
 | `mapping/save_premap` | `std_srvs/Trigger` | Anyone to `premap_builder` (Phase 1): writes `raw_grid.npz` |
+| `mapping/premap_grid` | `nav_msgs/OccupancyGrid`, reliable, transient local, depth 1 | `premap_builder` to RViz (Phase 1): live preview in `odom`, 100 occupied, 0 free, -1 unknown |
 | `/zed/zed_node/point_cloud/cloud_registered` | `sensor_msgs/PointCloud2`, sensor-data QoS | ZED wrapper to `premap_builder` (Phase 1); topic set by `ros.cloud_topic` |
 | `/map` | `nav_msgs/OccupancyGrid`, transient local | `nav2_map_server` to Nav2 and Localisation |
 | `exploration/viewpoints` | `geometry_msgs/PoseArray`, reliable, transient local, depth 1 | `viewpoint_manager` to Mission Controller. Unordered, only shrinks during a run, empty means search finished |
@@ -353,3 +365,6 @@ Rows are added as problems are found. Add the exact message you saw.
 | `bad cloud skipped: the cloud has no 'z' field` or `must be one float32` | The cloud topic is not an x, y, z float32 cloud | Point `ros.cloud_topic` at the ZED registered cloud |
 | `no frames recorded, nothing saved` on Ctrl+C | Nothing was integrated, so the old `raw_grid.npz` was kept | Fix TF or the topic as above, then record again |
 | `rosdep` cannot resolve `tf2_ros_py` on Foxy | Package name differs on Foxy (unverified) | Check `apt-cache policy ros-foxy-tf2-ros-py`; if missing, `tf2_ros` provides the Python module there |
+| RViz Map display stays empty, `No map received` | QoS mismatch, wrong fixed frame, or no frames integrated yet | Set the display's Durability Policy to Transient Local and Fixed Frame to `odom`; check the status line shows `frames` rising |
+| RViz shows the grid but it jumps or smears while turning | Odom drift, or the cloud's TF stamp does not match its data | Drive slower, especially when turning; check `ros2 run tf2_ros tf2_echo odom zed_left_camera_frame` is smooth |
+| `premap_builder` fails to start: `InvalidParameterTypeException` on `preview_rate_hz` | The rate was given as an integer (`preview_rate_hz:=1`) | Give a decimal: `preview_rate_hz:=1.0` |

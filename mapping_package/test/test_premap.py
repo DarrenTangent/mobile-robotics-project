@@ -21,8 +21,11 @@ import time
 
 from mapping_package.config import load_mapping_config
 from mapping_package.geometry import matrix_from_transform, quaternion_from_yaw
+from mapping_package.grid import LogOddsGrid
 from mapping_package.io_utils import load_raw_grid
-from mapping_package.premap import FrameStats, PremapRecorder, RecorderTotals
+from mapping_package.premap import (
+    FrameStats, OCCUPANCY_FREE, OCCUPANCY_OCCUPIED, OCCUPANCY_UNKNOWN, occupancy_values,
+    PremapRecorder, RecorderTotals)
 import numpy as np
 import pytest
 
@@ -237,6 +240,75 @@ def test_obstacle_outside_grid_still_carves_inside_it():
                           IDENTITY_Q)
     assert stats.n_hit_cells == 0
     assert prob_at(rec, edge - 0.2, 0.0) < 0.5
+
+
+# --------------------------------------------------------- occupancy preview
+
+def logit(p):
+    """Log-odds of probability p."""
+    return math.log(p / (1.0 - p))
+
+
+def small_grid():
+    """A 4 x 4 grid (1 m cells) with its lower left corner at (-2, -2)."""
+    return LogOddsGrid(resolution_m=1.0, half_size_m=2.0, p_hit=0.7, p_miss=0.4,
+                       p_min=0.12, p_max=0.97)
+
+
+def test_occupancy_values_classify_cells():
+    grid = small_grid()
+    log_odds = np.zeros((4, 4), dtype=np.float32)
+    log_odds[0, 0] = logit(0.9)       # occupied
+    log_odds[0, 1] = logit(0.2)       # free
+    log_odds[0, 2] = logit(0.6)       # between: unknown
+    grid.load_log_odds(log_odds)
+    values = occupancy_values(grid, 0.35, 0.75)
+    assert values.dtype == np.int8
+    assert values.shape == (16,)
+    assert values[:4].tolist() == [OCCUPANCY_OCCUPIED, OCCUPANCY_FREE, OCCUPANCY_UNKNOWN,
+                                   OCCUPANCY_UNKNOWN]
+    assert (values[4:] == OCCUPANCY_UNKNOWN).all()
+
+
+def test_occupancy_thresholds_are_inclusive():
+    grid = small_grid()
+    log_odds = np.zeros((4, 4), dtype=np.float32)
+    log_odds[0, 0] = logit(0.75)
+    log_odds[0, 1] = logit(0.35)
+    grid.load_log_odds(log_odds)
+    values = occupancy_values(grid, 0.35, 0.75)
+    assert values[:2].tolist() == [OCCUPANCY_OCCUPIED, OCCUPANCY_FREE]
+
+
+def test_occupancy_layout_matches_occupancy_grid_message():
+    # OccupancyGrid: data[row * width + col], row 0 at the origin's y, col 0 at its x.
+    grid = small_grid()
+    ix, iy, _ = grid.world_to_cell(np.array([[1.5, -0.5]]))     # col 3, row 1
+    log_odds = np.zeros((4, 4), dtype=np.float32)
+    log_odds[iy[0], ix[0]] = logit(0.9)
+    grid.load_log_odds(log_odds)
+    values = occupancy_values(grid, 0.35, 0.75)
+    ox, oy = grid.origin_xy
+    res, width = grid.resolution_m, grid.size
+    idx = int(np.flatnonzero(values == OCCUPANCY_OCCUPIED)[0])
+    row, col = divmod(idx, width)
+    assert (ox + (col + 0.5) * res, oy + (row + 0.5) * res) == (1.5, -0.5)
+
+
+def test_occupancy_rejects_bad_thresholds():
+    with pytest.raises(ValueError):
+        occupancy_values(small_grid(), 0.6, 0.75)
+
+
+def test_recorder_occupancy_uses_config_thresholds():
+    rec = PremapRecorder(CFG)
+    for _ in range(2):
+        rec.add_frame(np.array(wall_at(2.0)), (0.0, 0.0, 0.0), IDENTITY_Q)
+    values = rec.occupancy()
+    np.testing.assert_array_equal(
+        values, occupancy_values(rec.grid, CFG.grid.p_free, CFG.grid.p_occupied))
+    assert (values == OCCUPANCY_OCCUPIED).sum() == rec.totals().n_occupied
+    assert (values == OCCUPANCY_FREE).sum() > 0
 
 
 # ------------------------------------------------------------ errors
