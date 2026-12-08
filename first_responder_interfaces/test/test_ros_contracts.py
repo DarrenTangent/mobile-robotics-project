@@ -14,14 +14,15 @@ from rclpy.node import Node
 from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy
 from std_msgs.msg import Header
 
-from first_responder_interfaces.msg import ExitClue, StandeeDetection
+from first_responder_interfaces.msg import ExitClue, MissionStatus, StandeeDetection
 from first_responder_interfaces.srv import EstimateTravelTime
 
 
 @pytest.fixture
-def ros_nodes():
+def ros_nodes(monkeypatch):
+    monkeypatch.setenv("ROS_DOMAIN_ID", "177")  # rclpy.init has no domain_id on Foxy
     context = Context()
-    rclpy.init(context=context, domain_id=177)
+    rclpy.init(context=context)
     executor = SingleThreadedExecutor(context=context)
     namespace = f"/contract_test_{uuid.uuid4().hex}"
     provider = Node("provider", namespace=namespace, context=context)
@@ -119,6 +120,39 @@ def test_viewpoint_snapshot_reaches_late_controller(ros_nodes):
     controller.create_subscription(PoseArray, topic, received.append, qos)
     spin_until(executor, lambda: bool(received), "retained viewpoint snapshot")
     assert received[0] == snapshot
+
+
+def test_mission_status_reaches_late_operator(ros_nodes):
+    controller, operator, executor = ros_nodes
+    topic = "mission/status"
+    qos = QoSProfile(
+        depth=1,
+        reliability=ReliabilityPolicy.RELIABLE,
+        durability=DurabilityPolicy.TRANSIENT_LOCAL,
+    )
+    publisher = controller.create_publisher(MissionStatus, topic, qos)
+    status = MissionStatus(
+        run_id=2,
+        state=MissionStatus.STOPPED,
+        phase="Stopped",
+        elapsed=Duration(sec=95, nanosec=250_000_000),
+        deadline=Duration(sec=600),
+        start_zone=ExitClue.RED,
+        exit_color=ExitClue.BLUE,
+        observed_clues=[ExitClue.RED, ExitClue.BLUE],
+        viewpoints_total=4,
+        viewpoints_attempted=3,
+        zones_configured=True,
+        pose_ready=True,
+    )
+    status.header.stamp = Time(sec=10, nanosec=100)
+    publisher.publish(MissionStatus(run_id=1, state=MissionStatus.RUNNING))
+    publisher.publish(status)
+
+    received = []
+    operator.create_subscription(MissionStatus, topic, received.append, qos)
+    spin_until(executor, lambda: bool(received), "retained mission status")
+    assert received == [status], "a late operator sees only the current state"
 
 
 def test_travel_time_service_supports_explicit_start_and_unreachable_goal(ros_nodes):

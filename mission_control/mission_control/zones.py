@@ -1,0 +1,91 @@
+from __future__ import annotations
+
+from collections.abc import Sequence
+from math import atan2, copysign, cos, isfinite, remainder, sin, tau
+from typing import NamedTuple
+
+from first_responder_interfaces.msg import ExitClue
+from geometry_msgs.msg import Point, PoseStamped
+from rclpy.node import Node
+
+ZONE_NAMES: dict[int, str] = {
+    ExitClue.RED: "red",
+    ExitClue.BLUE: "blue",
+    ExitClue.GREEN: "green",
+    ExitClue.YELLOW: "yellow",
+}
+
+
+class ZoneBounds(NamedTuple):
+    min_x: float
+    min_y: float
+    max_x: float
+    max_y: float
+
+    def contains(self, point: Point) -> bool:
+        return self.min_x <= point.x <= self.max_x and self.min_y <= point.y <= self.max_y
+
+
+def map_pose(x: float, y: float, yaw: float) -> PoseStamped:
+    pose = PoseStamped()
+    pose.header.frame_id = "map"
+    pose.pose.position.x = x
+    pose.pose.position.y = y
+    pose.pose.orientation.z = sin(yaw / 2)
+    pose.pose.orientation.w = cos(yaw / 2)
+    return pose
+
+
+def exit_approach_headings(
+    offset_x: float, offset_y: float, reference_heading: float
+) -> tuple[float, float, float]:
+    """Both edges of the quadrant facing the exit corner, and the reference heading
+    between them if strictly inside the quadrant, else the diagonal."""
+    diagonal = atan2(copysign(1.0, offset_y), copysign(1.0, offset_x))
+    half_quadrant = tau / 8
+    offset = remainder(reference_heading - diagonal, tau)
+    interior = diagonal + offset if abs(offset) < half_quadrant else diagonal
+    return diagonal - half_quadrant, interior, diagonal + half_quadrant
+
+
+def load_zones(node: Node) -> tuple[dict[int, ZoneBounds], dict[int, list[PoseStamped]]]:
+    """Declare the zone parameters on node and return all four zone bounds and the
+    exit goals, or two empty dicts if any zone is invalid."""
+    zone_bounds: dict[int, ZoneBounds] = {}
+    exit_poses: dict[int, Sequence[float]] = {}
+    for color, name in ZONE_NAMES.items():
+        exit_pose = read_finite_array(node, f"{name}_exit_pose", 3)
+        if exit_pose is not None:
+            exit_poses[color] = exit_pose
+        bounds = read_finite_array(node, f"{name}_zone_bounds", 4)
+        if bounds is not None:
+            zone = ZoneBounds(*bounds)
+            if zone.min_x < zone.max_x and zone.min_y < zone.max_y:
+                zone_bounds[color] = zone
+
+    if zone_bounds.keys() != ZONE_NAMES.keys():
+        node.get_logger().warning("Waiting for valid bounds for all four map zones.")
+        return {}, {}
+
+    zones = zone_bounds.values()
+    center_x = (min(zone.min_x for zone in zones) + max(zone.max_x for zone in zones)) / 2
+    center_y = (min(zone.min_y for zone in zones) + max(zone.max_y for zone in zones)) / 2
+    exit_goals: dict[int, list[PoseStamped]] = {}
+    for color, (x, y, reference_heading) in exit_poses.items():
+        headings = exit_approach_headings(x - center_x, y - center_y, reference_heading)
+        exit_goals[color] = [map_pose(x, y, heading) for heading in headings]
+    return zone_bounds, exit_goals
+
+
+def read_finite_array(node: Node, name: str, size: int) -> Sequence[float] | None:
+    # NaN default: ROS can't infer a parameter type from an empty list.
+    values = node.declare_parameter(name, [float("nan")] * size).value
+    if len(values) == size and all(isfinite(value) for value in values):
+        return values
+    return None
+
+
+def zone_containing(zone_bounds: dict[int, ZoneBounds], point: Point) -> int | None:
+    """The one zone containing point, or None if it is in none or several."""
+    matches = [color for color, bounds in zone_bounds.items() if bounds.contains(point)]
+    return matches[0] if len(matches) == 1 else None

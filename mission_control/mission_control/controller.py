@@ -1,0 +1,598 @@
+from __future__ import annotations
+
+from math import isfinite
+from time import monotonic
+from typing import Any, List, Optional, Tuple
+
+import rclpy
+from action_msgs.msg import GoalStatus
+from builtin_interfaces.msg import Duration
+from first_responder_interfaces.msg import ExitClue, MissionStatus, StandeeDetection
+from first_responder_interfaces.srv import EstimateTravelTime
+from geometry_msgs.msg import Pose, PoseArray, PoseStamped, PoseWithCovarianceStamped
+from nav2_msgs.action import NavigateToPose
+from rclpy.action import ActionClient
+from rclpy.node import Node
+from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy
+from rclpy.task import Future
+from std_msgs.msg import Bool
+from std_srvs.srv import Trigger
+
+from .scoring import ExitPolicy, SearchLeg, best_search_leg
+from .state import (
+    FINISHED, PREMAPPING, READY, RUNNING, STATE_NAMES, STOPPED, STOPPING, Detour, Done,
+    Dwelling, Estimating, Kind, Navigating, Outcome, Phase, Premapping, Requests, Stopped,
+    Stopping, WaitingForStart, describe, lifecycle_state,
+)
+from .zones import ZONE_NAMES, load_zones, zone_containing
+
+TICK_SECONDS = 0.05
+STATUS_SECONDS = 0.5  # heartbeat, so a silent controller is distinguishable from a quiet one
+ESTIMATE_TIMEOUT_SECONDS = 1.0
+RETRY_SECONDS = 0.25  # back-off after a round of estimates finds no usable goal
+PREMAP_START_TIMEOUT_SECONDS = 5.0
+PREMAP_STOP_TIMEOUT_SECONDS = 30.0  # mapping saves the recorded grid before answering
+GOAL_STATUS_NAMES = {
+    GoalStatus.STATUS_SUCCEEDED: "succeeded",
+    GoalStatus.STATUS_CANCELED: "canceled",
+    GoalStatus.STATUS_ABORTED: "aborted",
+}
+STATUS_QOS = QoSProfile(
+    depth=1,
+    reliability=ReliabilityPolicy.RELIABLE,
+    durability=DurabilityPolicy.TRANSIENT_LOCAL,
+)
+
+
+def travel_seconds(future: Future) -> Optional[float]:
+    """The estimated travel time, or None if the estimate is missing or unusable."""
+    if not future.done() or future.cancelled() or future.exception() is not None:
+        return None
+    estimate = future.result()
+    seconds = estimate.travel_time.sec + estimate.travel_time.nanosec / 1e9
+    return seconds if estimate.status == EstimateTravelTime.Response.OK and seconds >= 0 else None
+
+
+def fastest(requests: Requests) -> Optional[Tuple[float, PoseStamped]]:
+    """(seconds, goal) of the quickest usable estimate; the first wins a tie."""
+    reachable = [
+        (seconds, goal)
+        for goal, future in requests
+        if (seconds := travel_seconds(future)) is not None
+    ]
+    return min(reachable, key=lambda candidate: candidate[0]) if reachable else None
+
+
+def xy(pose: PoseStamped) -> str:
+    return f"({pose.pose.position.x:.2f}, {pose.pose.position.y:.2f})"
+
+
+def to_duration(seconds: float) -> Duration:
+    nanoseconds = round(max(seconds, 0.0) * 1e9)
+    return Duration(sec=nanoseconds // 10**9, nanosec=nanoseconds % 10**9)
+
+
+def load_exit_policy(node: Node) -> ExitPolicy:
+    default = ExitPolicy()
+    deadline = node.declare_parameter("deadline_seconds", default.deadline).value
+    probability = node.declare_parameter(
+        "min_arrival_probability", default.min_arrival_probability
+    ).value
+    ratios = node.declare_parameter("drive_time_ratios", list(default.drive_time_ratios)).value
+    if (
+        isfinite(deadline)
+        and deadline > 0
+        and 0 <= probability <= 1
+        and ratios
+        and all(ratio > 0 for ratio in ratios)
+    ):
+        return ExitPolicy(deadline, probability, tuple(ratios))
+    node.get_logger().warning("Invalid exit policy parameters; using the defaults.")
+    return default
+
+
+class MissionController(Node):
+    def __init__(self, **kwargs: Any) -> None:
+        super().__init__("mission_controller", **kwargs)
+        self.zone_bounds, self.exit_goals = load_zones(self)
+        self.scan_seconds = self.declare_parameter("scan_seconds", 0.5).value
+        self.pose_timeout = self.declare_parameter("pose_timeout_seconds", 1.0).value
+        self.exit_policy = load_exit_policy(self)
+
+        self.run_id = 1
+        self._phase: Phase = WaitingForStart()
+        self.started_at: Optional[float] = None
+        self.ended_at: Optional[float] = None  # freezes the clock once a run stops or ends
+        self.goal_outstanding = False
+        self.clue_epoch_ns = 0  # perception results captured before this belong to an old run
+        self.start_zone: Optional[int] = None
+        self.pose: Optional[PoseStamped] = None
+        self.pose_received_at: Optional[float] = None
+        self.viewpoints: List[PoseStamped] = []
+        self.attempted_viewpoints: List[Pose] = []
+        self.latest_detection: Optional[StandeeDetection] = None
+        self.observed_clues: List[int] = []
+        self.exit_color: Optional[int] = None
+
+        self.status = self.create_publisher(MissionStatus, "mission/status", STATUS_QOS)
+        # car_control lets the gamepad drive only while this stays fresh and true.
+        self.manual_control = self.create_publisher(Bool, "mission/manual_control", 1)
+        viewpoints_qos = QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL)
+        self.create_subscription(
+            PoseWithCovarianceStamped, "localization/pose", self.on_pose, 10
+        )
+        self.create_subscription(
+            PoseArray, "exploration/viewpoints", self.on_viewpoints, viewpoints_qos
+        )
+        self.create_subscription(
+            StandeeDetection, "perception/standee_detections", self.on_detection, 10
+        )
+        self.create_subscription(ExitClue, "perception/exit_clue", self.on_clue, 10)
+        self.cost = self.create_client(EstimateTravelTime, "navigation/estimate_travel_time")
+        self.navigation = ActionClient(self, NavigateToPose, "navigate_to_pose")
+        self.create_service(Trigger, "mission/start", self.service(self.start))
+        self.create_service(Trigger, "mission/stop", self.service(self.stop))
+        self.create_service(Trigger, "mission/reset", self.service(self.reset))
+        self.mapping_start = self.create_client(Trigger, "mapping/premap_start")
+        self.mapping_stop = self.create_client(Trigger, "mapping/premap_stop")
+        self.create_service(Trigger, "mission/premap_start", self.service(self.premap_start))
+        self.create_service(Trigger, "mission/premap_stop", self.service(self.premap_stop))
+        self.create_timer(TICK_SECONDS, self.tick)
+        self.create_timer(STATUS_SECONDS, self.publish_status)
+        self.publish_status()
+
+    @property
+    def phase(self) -> Phase:
+        return self._phase
+
+    @phase.setter
+    def phase(self, phase: Phase) -> None:
+        now = monotonic()
+        before, after = describe(self._phase, now), describe(phase, now)
+        self._phase = phase
+        if self.state in (STOPPING, STOPPED, FINISHED) and self.ended_at is None:
+            self.ended_at = now
+        if before != after:
+            self.get_logger().debug(f"Phase {before} -> {after}")
+            self.publish_status()
+
+    @property
+    def state(self) -> int:
+        return lifecycle_state(self.phase)
+
+    @property
+    def outcome(self) -> Optional[Outcome]:
+        return self.phase.outcome if isinstance(self.phase, Done) else None
+
+    # Operator requests
+
+    def service(self, handler):
+        def callback(request: Trigger.Request, response: Trigger.Response):
+            response.success, response.message = handler()
+            name = handler.__name__.replace("_", " ").capitalize()
+            line = f"{name} request: {response.message}"
+            # Separate call sites: Foxy's logger rejects one site logging at two levels.
+            if response.success:
+                self.get_logger().info(line)
+            else:
+                self.get_logger().warning(line)
+            return response
+
+        return callback
+
+    def start(self) -> Tuple[bool, str]:
+        if self.state == RUNNING:
+            return True, f"Run {self.run_id} is already running"
+        if self.state == PREMAPPING:
+            return False, "Premapping is in progress; stop it first"
+        if self.state != READY:
+            return False, f"Run {self.run_id} is {STATE_NAMES[self.state]}; reset it first"
+        problem = self.start_problem()
+        if problem is not None:
+            return False, problem
+        self.phase = Dwelling()
+        self.select_exit_clue()
+        return True, f"Run {self.run_id} started in the {ZONE_NAMES[self.start_zone]} zone"
+
+    def start_problem(self) -> Optional[str]:
+        """Why a run cannot start now, or None if it can."""
+        if not self.zone_bounds:
+            return "Zone bounds are not configured"
+        if not self.pose_ready(monotonic()):
+            return "No fresh pose in the map frame"
+        if self.start_zone is None:
+            return "The car is not inside exactly one start zone"
+        if not self.navigation.server_is_ready():
+            return "The navigate_to_pose server is not available"
+        if not self.cost.service_is_ready():
+            return "The travel-time service is not available"
+        return None
+
+    def stop(self) -> Tuple[bool, str]:
+        if self.state != RUNNING:
+            return True, f"Run {self.run_id} is {STATE_NAMES[self.state]}; nothing to stop"
+        if isinstance(self.phase, Estimating):
+            self.phase.cancel()
+        if isinstance(self.phase, Navigating) and self.phase.handle is not None:
+            self.phase.handle.cancel_goal_async()
+        # A goal still awaiting acceptance is cancelled in on_goal_response.
+        self.phase = Stopping() if self.goal_outstanding else Stopped()
+        return True, f"Stopping run {self.run_id}"
+
+    def reset(self) -> Tuple[bool, str]:
+        if self.state not in (STOPPED, FINISHED):
+            return False, f"Run {self.run_id} is {STATE_NAMES[self.state]}; stop it first"
+        if self.goal_outstanding:
+            return False, "Waiting for the last navigation goal to terminate"
+        self.run_id += 1
+        self.clue_epoch_ns = self.get_clock().now().nanoseconds
+        self.started_at = self.ended_at = None
+        self.start_zone = None
+        self.attempted_viewpoints = []
+        self.latest_detection = None
+        self.observed_clues = []
+        self.exit_color = None
+        self.phase = WaitingForStart()
+        if self.pose is not None:
+            self.update_start_zone()
+        return True, f"Run {self.run_id} is ready"
+
+    # Premapping: the car is driven by hand while mapping records the prior map.
+
+    def premap_start(self) -> Tuple[bool, str]:
+        if self.state == PREMAPPING:
+            return True, f"Premapping is already {self.phase.step}"
+        if self.state != READY:
+            return False, f"Premapping needs READY; run {self.run_id} is {STATE_NAMES[self.state]}"
+        if not self.mapping_start.service_is_ready():
+            return False, "The mapping/premap_start service is not available"
+        request = self.mapping_start.call_async(Trigger.Request())
+        self.phase = Premapping("starting", monotonic() + PREMAP_START_TIMEOUT_SECONDS, request)
+        request.add_done_callback(self.on_premap_started)
+        return True, "Asked mapping to start premapping"
+
+    def premap_stop(self) -> Tuple[bool, str]:
+        if self.state != PREMAPPING:
+            return True, "Not premapping; nothing to stop"
+        if self.phase.step == "starting":
+            return False, "Mapping has not confirmed the start yet; try again"
+        if self.phase.step == "stopping":
+            return True, "Already waiting for mapping to stop"
+        if not self.mapping_stop.service_is_ready():
+            return False, "The mapping/premap_stop service is not available"
+        request = self.mapping_stop.call_async(Trigger.Request())
+        self.phase = Premapping("stopping", monotonic() + PREMAP_STOP_TIMEOUT_SECONDS, request)
+        request.add_done_callback(self.on_premap_stopped)
+        return True, "Asked mapping to stop premapping"
+
+    def on_premap_started(self, future: Future) -> None:
+        if not self.awaiting(future, "starting"):
+            return
+        success, message = self.mapping_reply(future)
+        if success:
+            self.phase = Premapping("recording")
+            self.get_logger().info(f"Premapping started: {message}")
+        else:
+            self.phase = WaitingForStart()
+            self.get_logger().warning(f"Mapping refused to start premapping: {message}")
+
+    def on_premap_stopped(self, future: Future) -> None:
+        if not self.awaiting(future, "stopping"):
+            return
+        success, message = self.mapping_reply(future)
+        if success:
+            self.phase = WaitingForStart()
+            self.get_logger().info(f"Premapping stopped: {message}")
+            if self.pose is not None:
+                self.update_start_zone()
+        else:
+            self.phase = Premapping("recording")
+            self.get_logger().warning(f"Mapping could not stop premapping: {message}")
+
+    def awaiting(self, future: Future, step: str) -> bool:
+        """Whether future is the mapping request the current phase is waiting on."""
+        phase = self.phase
+        return isinstance(phase, Premapping) and phase.step == step and phase.request is future
+
+    @staticmethod
+    def mapping_reply(future: Future) -> Tuple[bool, str]:
+        if future.cancelled() or future.exception() is not None or future.result() is None:
+            return False, "the service call failed"
+        return future.result().success, future.result().message
+
+    def premap_timed_out(self, phase: Premapping) -> None:
+        phase.request.cancel()
+        if phase.step == "starting":
+            self.phase = WaitingForStart()
+            self.get_logger().error(
+                "Mapping did not confirm the premapping start. Check whether it is recording."
+            )
+        else:
+            self.phase = Premapping("recording")
+            self.get_logger().error("Mapping did not confirm the premapping stop; try again.")
+
+    # Inputs
+
+    def on_pose(self, message: PoseWithCovarianceStamped) -> None:
+        if message.header.frame_id != "map":
+            return
+        self.pose = PoseStamped(header=message.header, pose=message.pose.pose)
+        self.pose_received_at = monotonic()
+        if self.state == READY:
+            self.update_start_zone()
+
+    def update_start_zone(self) -> None:
+        """Track the zone under the car until a run starts; the run keeps that zone."""
+        zone = zone_containing(self.zone_bounds, self.pose.pose.position)
+        if zone == self.start_zone:
+            return
+        self.start_zone = zone
+        if zone is None:
+            self.get_logger().info(f"Pose {xy(self.pose)} is not inside exactly one zone")
+        else:
+            self.get_logger().info(f"Start zone inferred: {ZONE_NAMES[zone]}")
+        self.publish_status()
+
+    def pose_ready(self, now: float) -> bool:
+        return self.pose_received_at is not None and now - self.pose_received_at <= self.pose_timeout
+
+    def on_viewpoints(self, message: PoseArray) -> None:
+        if message.header.frame_id == "map":
+            self.viewpoints = [
+                PoseStamped(header=message.header, pose=pose) for pose in message.poses
+            ]
+            self.get_logger().debug(f"Received {len(self.viewpoints)} viewpoints")
+
+    def on_detection(self, message: StandeeDetection) -> None:
+        if message.header.frame_id == "map" and self.current(message.header.stamp):
+            self.latest_detection = message
+
+    def on_clue(self, message: ExitClue) -> None:
+        if not self.current(message.stamp):
+            self.get_logger().debug("Ignoring a clue captured before this run")
+        elif message.color not in self.exit_goals:
+            self.get_logger().debug(
+                f"Ignoring clue {ZONE_NAMES.get(message.color, message.color)}: "
+                "no exit goal configured",
+                throttle_duration_sec=2.0,
+            )
+        elif message.color not in self.observed_clues:
+            self.observed_clues.append(message.color)
+            self.publish_status()
+            if self.state == RUNNING:
+                self.select_exit_clue()
+
+    def current(self, stamp) -> bool:
+        """Whether a perception result was captured after the last reset."""
+        return stamp.sec * 10**9 + stamp.nanosec >= self.clue_epoch_ns
+
+    def select_exit_clue(self) -> None:
+        if self.start_zone is None or self.exit_color is not None:
+            return
+        for color in self.observed_clues:
+            if color != self.start_zone:
+                self.exit_color = color
+                self.get_logger().info(f"Exit clue: {ZONE_NAMES[color]}")
+                self.publish_status()
+                if isinstance(self.phase, Estimating):  # those estimates were for viewpoints
+                    self.phase.cancel()
+                    self.phase = Dwelling()
+                return
+        if self.start_zone in self.observed_clues:
+            self.get_logger().debug("Only the start zone's clue is known; still searching")
+
+    def elapsed(self, now: float) -> float:
+        """Mission seconds since the first goal was sent; the clock stands still before
+        and after the run."""
+        if self.started_at is None:
+            return 0.0
+        return (now if self.ended_at is None else self.ended_at) - self.started_at
+
+    def target_gain(self, viewpoint: PoseStamped) -> float:
+        """E[V(reports after searching viewpoint) - V(reports)], the hook for perception's
+        report set. While it is 0, no search leg can beat exiting now."""
+        return 0.0
+
+    # Status
+
+    def publish_status(self) -> None:
+        now = monotonic()
+        message = MissionStatus(
+            run_id=self.run_id,
+            state=self.state,
+            phase=describe(self.phase, now),
+            outcome=self.outcome or "",
+            elapsed=to_duration(self.elapsed(now)),
+            deadline=to_duration(self.exit_policy.deadline),
+            start_zone=self.start_zone or ExitClue.UNKNOWN,
+            exit_color=self.exit_color or ExitClue.UNKNOWN,
+            observed_clues=list(self.observed_clues),
+            viewpoints_total=len(self.viewpoints),
+            viewpoints_attempted=len(self.attempted_viewpoints),
+            zones_configured=bool(self.zone_bounds),
+            pose_ready=self.pose_ready(now),
+            navigation_ready=self.navigation.server_is_ready(),
+            travel_time_ready=self.cost.service_is_ready(),
+            goal_outstanding=self.goal_outstanding,
+            mapping_ready=(
+                self.mapping_start.service_is_ready() and self.mapping_stop.service_is_ready()
+            ),
+        )
+        message.header.stamp = self.get_clock().now().to_msg()
+        message.header.frame_id = "map"
+        self.status.publish(message)
+        self.manual_control.publish(Bool(data=self.state == PREMAPPING))
+
+    # Run
+
+    def tick(self) -> None:
+        now = monotonic()
+        if self.state == RUNNING and self.elapsed(now) >= self.exit_policy.deadline:
+            self.stop_at_deadline(now)
+            return
+        phase = self.phase
+        if isinstance(phase, Premapping):
+            if phase.request is not None and now >= phase.deadline:
+                self.premap_timed_out(phase)
+        elif isinstance(phase, Dwelling):
+            if now >= phase.until:
+                self.request_estimates(now)
+        elif isinstance(phase, Estimating):
+            if phase.answered():
+                self.decide(phase, now)
+            elif now >= phase.deadline:
+                if all(future.done() for _, future in phase.requests):
+                    self.decide(phase, now)
+                else:
+                    answered = sum(future.done() for future in phase.futures())
+                    self.get_logger().debug(
+                        f"Estimates timed out: {answered} of {len(phase.futures())} answered"
+                    )
+                    phase.cancel()
+                    self.phase = Dwelling(now + RETRY_SECONDS)
+
+    def request_estimates(self, now: float) -> None:
+        if not self.cost.service_is_ready() or not self.navigation.server_is_ready():
+            self.get_logger().debug(
+                "Waiting for the travel-time service and navigation server",
+                throttle_duration_sec=2.0,
+            )
+            return
+        unattempted = [vp for vp in self.viewpoints if vp.pose not in self.attempted_viewpoints]
+        detours: Tuple[Detour, ...] = ()
+        if self.exit_color is None:
+            requests = self.estimates(self.pose, unattempted)
+        else:
+            exits = self.exit_goals[self.exit_color]
+            requests = self.estimates(self.pose, exits)
+            detours = tuple(
+                Detour(vp, gain, self.estimate(self.pose, vp), self.estimates(vp, exits))
+                for vp in unattempted
+                if (gain := self.target_gain(vp)) > 0
+            )
+        if requests:
+            self.phase = Estimating(requests, now + ESTIMATE_TIMEOUT_SECONDS, detours)
+        else:
+            self.get_logger().debug(
+                "No unattempted viewpoints to estimate", throttle_duration_sec=2.0
+            )
+
+    def estimate(self, start: PoseStamped, goal: PoseStamped) -> Future:
+        return self.cost.call_async(EstimateTravelTime.Request(start=start, goal=goal))
+
+    def estimates(self, start: PoseStamped, goals: List[PoseStamped]) -> Requests:
+        return [(goal, self.estimate(start, goal)) for goal in goals]
+
+    def decide(self, round_: Estimating, now: float) -> None:
+        round_.cancel()
+        best_exit_now = fastest(round_.requests)
+        if best_exit_now is None:
+            self.get_logger().debug(f"None of {len(round_.requests)} goals is reachable")
+            self.phase = Dwelling(now + RETRY_SECONDS)
+            return
+        seconds, goal = best_exit_now
+        self.get_logger().debug(f"Fastest goal {xy(goal)}: {seconds:.2f} s")
+        if self.exit_color is None:
+            self.navigate_to(goal, "search viewpoint", now)
+            return
+        viewpoints, legs = [], []
+        for detour in round_.detours:
+            to_viewpoint, to_exit = travel_seconds(detour.to_viewpoint), fastest(detour.to_exit)
+            if to_viewpoint is None or to_exit is None or not detour.answered():
+                self.get_logger().debug(
+                    f"No usable estimate for detour via {xy(detour.viewpoint)}"
+                )
+                continue
+            self.get_logger().debug(
+                f"Detour via {xy(detour.viewpoint)}: gain {detour.target_gain:.2f}, "
+                f"{to_viewpoint:.2f} s there, {to_exit[0]:.2f} s to the exit"
+            )
+            viewpoints.append(detour.viewpoint)
+            legs.append(SearchLeg(detour.target_gain, to_viewpoint, self.scan_seconds, to_exit[0]))
+        choice = best_search_leg(self.elapsed(now), seconds, legs, self.exit_policy)
+        if choice is None:
+            self.navigate_to(goal, "exit", now)
+        else:
+            self.navigate_to(viewpoints[choice], "search viewpoint", now)
+
+    def navigate_to(self, goal: PoseStamped, kind: Kind, now: float) -> None:
+        if self.started_at is None:
+            self.started_at = now
+            self.get_logger().debug("Mission clock started")
+        if kind == "search viewpoint":
+            self.attempted_viewpoints.append(goal.pose)
+        self.goal_outstanding = True
+        self.phase = Navigating(kind)
+        self.get_logger().info(f"Sending {kind} goal")
+        self.get_logger().debug(f"Goal {xy(goal)} at {self.elapsed(now):.1f} s elapsed")
+        self.navigation.send_goal_async(NavigateToPose.Goal(pose=goal)).add_done_callback(
+            self.on_goal_response
+        )
+
+    def on_goal_response(self, future: Future) -> None:
+        goal_handle = future.result() if future.exception() is None else None
+        if goal_handle is None or not goal_handle.accepted:
+            self.get_logger().debug("Goal rejected")
+            self.goal_terminated(succeeded=False)
+            return
+        goal_handle.get_result_async().add_done_callback(self.on_goal_result)
+        if isinstance(self.phase, Navigating) and self.phase.handle is None:
+            self.get_logger().debug("Goal accepted")
+            self.phase = Navigating(self.phase.kind, goal_handle)
+        elif self.goal_outstanding:
+            # Stopped or past the deadline while the goal awaited acceptance.
+            goal_handle.cancel_goal_async()
+
+    def on_goal_result(self, future: Future) -> None:
+        result = future.result() if future.exception() is None else None
+        status = "no result" if result is None else GOAL_STATUS_NAMES.get(result.status)
+        self.get_logger().debug(f"Goal finished: {status or result.status}")
+        self.goal_terminated(result is not None and result.status == GoalStatus.STATUS_SUCCEEDED)
+
+    def goal_terminated(self, succeeded: bool) -> None:
+        if not self.goal_outstanding:
+            return
+        self.goal_outstanding = False
+        if isinstance(self.phase, Stopping):
+            self.phase = Stopped()
+            self.get_logger().info(f"Run {self.run_id} stopped")
+        elif isinstance(self.phase, Navigating):
+            self.finish_goal(succeeded)
+        else:
+            self.publish_status()
+
+    def finish_goal(self, succeeded: bool) -> None:
+        if self.phase.kind == "exit":
+            self.phase = Done("exit_goal_reached" if succeeded else "exit_goal_failed")
+            self.get_logger().info(f"Navigation outcome: {self.phase.outcome}")
+        elif succeeded:
+            self.phase = Dwelling(monotonic() + self.scan_seconds)
+        else:
+            self.get_logger().warning("Search viewpoint failed")
+            self.phase = Dwelling()
+
+    def stop_at_deadline(self, now: float) -> None:
+        if isinstance(self.phase, Estimating):
+            self.phase.cancel()
+        elif isinstance(self.phase, Navigating) and self.phase.handle is not None:
+            self.phase.handle.cancel_goal_async()
+        self.phase = Done("deadline_reached")
+        self.get_logger().warning(f"Deadline reached after {self.elapsed(now):.1f} s; stopping.")
+
+
+def shutdown(context=None) -> None:
+    """rclpy.try_shutdown for Foxy, which lacks it."""
+    if rclpy.ok(context=context):
+        rclpy.shutdown(context=context)
+
+
+def main(args: Optional[List[str]] = None) -> None:
+    rclpy.init(args=args)
+    node = MissionController()
+    try:
+        rclpy.spin(node)
+    except KeyboardInterrupt:
+        pass
+    finally:
+        node.destroy_node()
+        shutdown()
