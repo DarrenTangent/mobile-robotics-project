@@ -250,4 +250,5 @@ def main(args=None):
         node.active = False
         node.stop_car()
         node.destroy_node()
-        rclpy.try_shutdown()
+        if rclpy.ok():  # Foxy has no rclpy.try_shutdown
+            rclpy.shutdown()
