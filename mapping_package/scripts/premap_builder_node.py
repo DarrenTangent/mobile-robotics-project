@@ -1,0 +1,226 @@
+#!/usr/bin/env python3
+# Copyright 2026 Kiran
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+"""
+Phase 1 node: record the premap grid while the robot is driven by hand.
+
+Subscribes
+    ``ros.cloud_topic`` (sensor_msgs/PointCloud2, sensor-data QoS): the ZED
+    2i point cloud.
+Uses TF
+    ``ros.odom_frame`` <- the cloud's frame, at the cloud's time stamp.  A
+    cloud often arrives before its TF, so clouds wait in a short queue and
+    are retried every 50 ms; one older than ``ros.tf_max_age_s`` is dropped.
+Provides
+    ``mapping/save_premap`` (std_srvs/Trigger): writes
+    ``<output_dir>/raw_grid.npz``.  The node also saves on Ctrl+C when at
+    least one frame was recorded.
+ROS parameters
+    ``mapping_config``: path to mapping.yaml (default: the installed one).
+    ``output_dir``:     folder for raw_grid.npz (default ``~/premap``).
+
+All mapping work is done by ``mapping_package.premap.PremapRecorder``; this
+file only moves data between ROS and it.  Only APIs present in both Foxy
+and Humble are used.
+"""
+
+from __future__ import annotations
+
+from collections import deque
+import os
+from pathlib import Path
+import sys
+
+from ament_index_python.packages import get_package_share_directory
+from mapping_package.cloud_msg import xyz_from_cloud_fields
+from mapping_package.config import load_mapping_config
+from mapping_package.errors import MappingError
+from mapping_package.premap import PremapRecorder
+import rclpy
+from rclpy.duration import Duration
+from rclpy.node import Node
+from rclpy.qos import qos_profile_sensor_data
+from rclpy.time import Time
+from sensor_msgs.msg import PointCloud2
+from std_srvs.srv import Trigger
+import tf2_ros
+
+RAW_GRID_NAME = 'raw_grid.npz'
+RETRY_PERIOD_S = 0.05      # how often waiting clouds are retried
+MAX_WAITING = 3            # clouds kept while their TF is missing; older ones are dropped
+
+
+class PremapBuilder(Node):
+    """Feeds each point cloud and its TF pose to a PremapRecorder."""
+
+    def __init__(self) -> None:
+        """
+        Load mapping.yaml, make the recorder, and set up ROS.
+
+        Inputs:  ROS parameters ``mapping_config`` and ``output_dir``.
+        Outputs: none.
+        Errors:  ConfigError (a MappingError) for a bad mapping.yaml; main()
+                 logs it and exits.
+        """
+        super().__init__('premap_builder')
+        default_config = os.path.join(
+            get_package_share_directory('mapping_package'), 'config', 'mapping.yaml')
+        config_path = self.declare_parameter('mapping_config', default_config).value
+        output_dir = self.declare_parameter('output_dir', '~/premap').value
+
+        self._config = load_mapping_config(config_path)
+        self._ros = self._config.ros
+        self._recorder = PremapRecorder(self._config)
+        self._output = Path(os.path.expanduser(str(output_dir))) / RAW_GRID_NAME
+        self._waiting: deque = deque()
+        self._skipped_tf = 0
+        self._skipped_bad = 0
+
+        self._tf_buffer = tf2_ros.Buffer()
+        self._tf_listener = tf2_ros.TransformListener(self._tf_buffer, self)
+        self.create_subscription(
+            PointCloud2, self._ros.cloud_topic, self._on_cloud, qos_profile_sensor_data)
+        self.create_service(Trigger, 'mapping/save_premap', self._on_save)
+        self.create_timer(RETRY_PERIOD_S, self._process_waiting)
+        self.create_timer(self._ros.status_period_s, self._log_status)
+
+        self.get_logger().info(
+            f'premap_builder: config {config_path}, cloud {self._ros.cloud_topic}, '
+            f'grid frame {self._ros.odom_frame}, output {self._output}')
+
+    def _on_cloud(self, msg: PointCloud2) -> None:
+        """Queue a new cloud and try to integrate the queue now."""
+        self._waiting.append(msg)
+        while len(self._waiting) > MAX_WAITING:
+            self._waiting.popleft()
+            self._skipped_tf += 1
+        self._process_waiting()
+
+    def _process_waiting(self) -> None:
+        """
+        Integrate waiting clouds, oldest first, while their TF is available.
+
+        Inputs:  none (uses the queue).
+        Outputs: none.  A cloud whose TF is missing stays queued until it is
+                 older than ``ros.tf_max_age_s``, then it is dropped and
+                 counted.  Never raises.
+        """
+        max_age = Duration(seconds=self._ros.tf_max_age_s)
+        while self._waiting:
+            msg = self._waiting[0]
+            stamp = Time.from_msg(msg.header.stamp)
+            try:
+                tf = self._tf_buffer.lookup_transform(
+                    self._ros.odom_frame, msg.header.frame_id, stamp)
+            except tf2_ros.TransformException as exc:
+                if self.get_clock().now() - stamp <= max_age:
+                    return                      # TF may still arrive; retry later
+                self._waiting.popleft()
+                self._skipped_tf += 1
+                self.get_logger().warn(f'no TF for cloud: {exc}', throttle_duration_sec=5.0)
+                continue
+            self._waiting.popleft()
+            self._integrate(msg, tf)
+
+    def _integrate(self, msg: PointCloud2, tf) -> None:
+        """
+        Read one cloud and add it to the grid.
+
+        Inputs:  the PointCloud2 and its geometry_msgs/TransformStamped
+                 (odom <- cloud frame).
+        Outputs: none.  A malformed message is logged and counted, not raised.
+        """
+        t, q = tf.transform.translation, tf.transform.rotation
+        try:
+            xyz = xyz_from_cloud_fields(
+                msg.data, width=msg.width, height=msg.height,
+                point_step=msg.point_step, row_step=msg.row_step,
+                fields=[(f.name, f.offset, f.datatype, f.count) for f in msg.fields],
+                is_bigendian=msg.is_bigendian)
+            self._recorder.add_frame(xyz, (t.x, t.y, t.z), (q.x, q.y, q.z, q.w))
+        except ValueError as exc:
+            self._skipped_bad += 1
+            self.get_logger().error(f'bad cloud skipped: {exc}', throttle_duration_sec=5.0)
+
+    def _on_save(self, request: Trigger.Request, response: Trigger.Response) -> Trigger.Response:
+        """Service handler: save raw_grid.npz and report the outcome."""
+        response.success, response.message = self.save()
+        return response
+
+    def save(self) -> tuple[bool, str]:
+        """
+        Write raw_grid.npz.
+
+        Inputs:  none.
+        Outputs: (success, message) for the service reply and the log.
+        """
+        totals = self._recorder.totals()
+        try:
+            self._recorder.save(self._output, frame_id=self._ros.odom_frame)
+        except MappingError as exc:
+            self.get_logger().error(str(exc))
+            return False, exc.short()
+        message = f'saved {self._output} ({totals.frames} frames, {totals.n_occupied} occupied)'
+        self.get_logger().info(message)
+        return True, message
+
+    def frames_recorded(self) -> int:
+        """Return how many frames went into the grid."""
+        return self._recorder.totals().frames
+
+    def _log_status(self) -> None:
+        """Log one status line with the running counts."""
+        totals = self._recorder.totals()
+        self.get_logger().info(
+            f'frames {totals.frames}, occupied cells {totals.n_occupied}, '
+            f'skipped: no TF {self._skipped_tf}, bad {self._skipped_bad}, '
+            f'waiting {len(self._waiting)}')
+
+
+def main(args: list[str] | None = None) -> int:
+    """
+    Run the node until Ctrl+C, then save if anything was recorded.
+
+    Inputs:  command-line arguments for rclpy.
+    Outputs: exit code, 0 on success, 1 for a bad config or a failed save.
+    """
+    rclpy.init(args=args)
+    try:
+        node = PremapBuilder()
+    except MappingError as exc:
+        print(exc, file=sys.stderr)
+        rclpy.shutdown()
+        return 1
+
+    code = 0
+    try:
+        rclpy.spin(node)
+    except KeyboardInterrupt:
+        pass
+    finally:
+        # Never overwrite an earlier file with an empty grid.
+        if node.frames_recorded() > 0:
+            ok, _ = node.save()
+            code = 0 if ok else 1
+        else:
+            node.get_logger().warn('no frames recorded, nothing saved')
+        node.destroy_node()
+        if rclpy.ok():
+            rclpy.shutdown()
+    return code
+
+
+if __name__ == '__main__':
+    sys.exit(main())

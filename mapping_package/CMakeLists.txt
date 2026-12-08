@@ -9,15 +9,14 @@ find_package(ament_cmake_python REQUIRED)
 ament_python_install_package(${PROJECT_NAME})
 
 # Node scripts: add each one here in the step that creates it.
-# install(PROGRAMS
-#   scripts/premap_builder_node.py
-#   DESTINATION lib/${PROJECT_NAME}
-# )
+install(PROGRAMS
+  scripts/premap_builder_node.py
+  DESTINATION lib/${PROJECT_NAME}
+)
 
-# Config folder.  Add launch here in the step that creates the first launch
-# file: git does not keep empty folders, so listing an empty one breaks the
-# build on a fresh clone.
-install(DIRECTORY config
+# Config and launch folders.  Only list folders that hold files: git does not
+# keep empty folders, so listing an empty one breaks the build on a fresh clone.
+install(DIRECTORY config launch
   DESTINATION share/${PROJECT_NAME}
 )
 

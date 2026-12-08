@@ -29,8 +29,14 @@ Builds the prior map of the arena and tells the mission controller where to look
 | `test/test_io_utils.py` | Tests for `io_utils.py` | Done |
 | `mapping_package/cloud.py` | Filters one camera frame into obstacle points | Done |
 | `test/test_cloud.py` | Tests for `cloud.py` | Done |
+| `mapping_package/cloud_msg.py` | Reads x, y, z out of `PointCloud2` bytes, without `sensor_msgs_py` (not on Foxy) | Done |
+| `test/test_cloud_msg.py` | Tests for `cloud_msg.py` | Done |
+| `mapping_package/premap.py` | `PremapRecorder`: levels each frame with TF, keeps obstacle points, fills the grid, saves `raw_grid.npz` | Done |
+| `test/test_premap.py` | Tests for `premap.py` | Done |
+| `scripts/premap_builder_node.py` | Phase 1 node: feeds the ZED cloud and TF to `PremapRecorder`, saves on request or Ctrl+C | Done, not yet run on ROS |
+| `launch/premap.launch.py` | Starts `premap_builder` | Done, not yet run on ROS |
 
-Planned, in writing order: `premap_builder_node.py`, `walls.py`, `landmarks.py`, `faces.py`, `visibility.py`, `cover.py`, `premap_process.py`, `viewpoint_manager_node.py`.
+Planned, in writing order: `walls.py`, `landmarks.py`, `faces.py`, `visibility.py`, `cover.py`, `premap_process.py`, `viewpoint_manager_node.py`.
 
 ## Errors
 
@@ -178,6 +184,8 @@ flowchart TD
     grid["grid.py<br/>log-odds occupancy map"]
     io["io_utils.py<br/>save and load files"]
     cloud["cloud.py<br/>obstacle points from a frame"]
+    msg["cloud_msg.py<br/>reads PointCloud2 bytes"]
+    premap["premap.py<br/>PremapRecorder"]
     builder["premap_builder_node.py<br/>Phase 1: drive and record"]
     raw[("raw_grid.npz")]
     process["premap_process<br/>walls, landmarks, faces, cover"]
@@ -189,9 +197,12 @@ flowchart TD
     config --> cloud
     errors --> io
     grid --> io
-    cloud --> builder
-    grid --> builder
-    io --> builder
+    geometry --> premap
+    cloud --> premap
+    grid --> premap
+    io --> premap
+    msg --> builder
+    premap --> builder
     builder --> raw
     raw --> process
     process --> out
@@ -199,8 +210,8 @@ flowchart TD
 
     classDef built fill:#E1F5EE,stroke:#0F6E56,color:#04342C
     classDef planned fill:#F1EFE8,stroke:#5F5E5A,color:#2C2C2A,stroke-dasharray:5 4
-    class config,geometry,errors,grid,io,cloud built
-    class builder,raw,process,out,manager planned
+    class config,geometry,errors,grid,io,cloud,msg,premap,builder,raw built
+    class process,out,manager planned
 ```
 
 Only the two `*_node.py` files talk to ROS. Everything else is plain Python and numpy, so it is tested without ROS running.
@@ -213,14 +224,16 @@ Only the two `*_node.py` files talk to ROS. Everything else is plain Python and 
 | `grid.py` | The map built while driving: free space is carved along each ray, hits mark cells occupied | A scan (hit points and sensor position) | Occupancy probabilities and free, occupied and unknown masks |
 | `io_utils.py` | Safe file writing, hashes, YAML data files, and `raw_grid.npz` save and load | Paths, data, a grid | Files on disk, or a `RawGrid` that rebuilds a `LogOddsGrid` |
 | `cloud.py` | Turns one camera frame into obstacle points: everything at or above `obstacle_z_min_m`, with no upper limit | Points `(N, 3)`, the `cloud` settings, camera height | Obstacle x, y points and counts |
-| `premap_builder_node.py` (planned) | Phase 1. Runs while you drive: reads the camera cloud and odom, feeds `cloud.py` and `grid.py`, records YOLO sheet detections in map coordinates, saves both files | ZED 2i `PointCloud2`, YOLO detections, TF | `raw_grid.npz`, a sheet-detections file (format to be agreed) |
+| `cloud_msg.py` | Reads x, y, z from the raw bytes of a `PointCloud2` (float32 fields, any point step, row padding, either byte order) | The message's data and field list | Points `(N, 3)`, NaN kept |
+| `premap.py` | `PremapRecorder`: per frame, levels the points with the TF rotation, keeps obstacle points with `cloud.py`, and integrates them into the grid with one ray per hit cell | Points `(N, 3)` in the camera frame, `T_odom_camera` | The grid, per-frame counts, `raw_grid.npz` |
+| `premap_builder_node.py` | Phase 1. Runs while you drive: passes each ZED cloud and its TF to `PremapRecorder`, saves on request or Ctrl+C. No sheet detection yet | ZED 2i `PointCloud2`, TF | `raw_grid.npz` |
 | `walls.py`, `landmarks.py`, `faces.py`, `visibility.py`, `cover.py` (planned) | Fit the court walls, find sheets and obstacles, cut obstacles into faces, test what can be seen from where, pick the fewest viewpoints that cover every face | The grid and the settings | Walls, landmarks, faces, viewpoints |
 | `premap_process.py` (planned) | Command-line tool run after driving. Chains the five modules above and aligns the map to the judges' frame | `raw_grid.npz`, both YAML files | `prior_map.yaml` and `.pgm`, `landmarks.yaml`, `viewpoints.yaml`, a report |
 | `viewpoint_manager_node.py` (planned) | Phase 2. Every 0.2 s checks which faces have been seen and publishes the viewpoints that remain | The Phase 1 files, robot pose | `exploration/viewpoints`, the `mapping/reset_coverage` service |
 
 ## Point cloud filtering
 
-`cloud.py` expects points in a camera-level frame (x forward, y left, z up, no tilt, origin at the camera). The premap builder removes the camera's roll and pitch with TF before the call. Height above the floor is `z + camera_height_m`, so a wrong camera height shifts every height.
+`cloud.py` expects points in a camera-level frame: origin at the camera, z up, no tilt. `PremapRecorder` makes this frame by rotating each cloud with the full rotation of `T_odom_camera` from TF, so x and y point along odom's axes. Height above the floor is `z + camera_height_m`, so a wrong camera height shifts every height. The camera's odom z is not used, so slow vertical odom drift does not change which points are obstacles. Levelling assumes the ZED odom frame is gravity aligned (unverified).
 
 | Step | Rule | Setting |
 |---|---|---|
@@ -230,6 +243,35 @@ Only the two `*_node.py` files talk to ROS. Everything else is plain Python and 
 | 4 | Obstacle point: height at or above the limit. No upper limit, because the map is 2D and anything above the floor blocks the car | `obstacle_z_min_m` |
 
 Known risk of having no upper limit: a low ceiling, light or overhead fitting in view becomes a phantom obstacle. Check the first premap for occupied cells where nothing stands on the floor.
+
+## Recording a premap
+
+Start the ZED wrapper, then the builder, then drive slowly around the whole court:
+
+```bash
+ros2 launch zed_wrapper zed_camera_launch.py camera_model:=zed2i
+ros2 launch mapping_package premap.launch.py output_dir:=~/premap
+```
+
+Save at any time; the node also saves on Ctrl+C if it recorded at least one frame (it never overwrites a file with an empty grid):
+
+```bash
+ros2 service call /mapping/save_premap std_srvs/srv/Trigger
+```
+
+Check the file:
+
+```bash
+python3 -c "from mapping_package.io_utils import load_raw_grid; g = load_raw_grid('$HOME/premap/raw_grid.npz'); print(g.frame_id, g.log_odds.shape)"
+```
+
+| Behaviour | Detail |
+|---|---|
+| Grid frame | `ros.odom_frame`, centred on the odom origin (where the drive started). `grid.half_size_m` must cover the court from there |
+| TF | `ros.odom_frame` from the cloud's frame, at the cloud's time stamp. A cloud waits up to `ros.tf_max_age_s` for its TF (retried every 50 ms, at most 3 waiting), then is dropped and counted |
+| One ray per hit cell | Obstacle points are grouped by grid cell and free space is carved once per cell, to the cell centre. Same hit cells as one ray per point, about 20 times faster on a court-like ZED frame (synthetic test, development machine: about 26 ms per frame at stride 4; not measured on the Jetson) |
+| Floor | Floor points do not clear cells; free space comes only from rays that end on an obstacle. Open floor with nothing behind it stays unknown |
+| Status line | Every `ros.status_period_s`: frames, occupied cells, clouds skipped for missing TF or a malformed message, clouds waiting |
 
 ## Corner sheets
 
@@ -262,6 +304,8 @@ Each sheet is averaged over several detections taken from different places durin
 
 | Endpoint | Type | Direction |
 |---|---|---|
+| `mapping/save_premap` | `std_srvs/Trigger` | Anyone to `premap_builder` (Phase 1): writes `raw_grid.npz` |
+| `/zed/zed_node/point_cloud/cloud_registered` | `sensor_msgs/PointCloud2`, sensor-data QoS | ZED wrapper to `premap_builder` (Phase 1); topic set by `ros.cloud_topic` |
 | `/map` | `nav_msgs/OccupancyGrid`, transient local | `nav2_map_server` to Nav2 and Localisation |
 | `exploration/viewpoints` | `geometry_msgs/PoseArray`, reliable, transient local, depth 1 | `viewpoint_manager` to Mission Controller. Unordered, only shrinks during a run, empty means search finished |
 | `mapping/reset_coverage` | `std_srvs/Trigger` | Mission Controller to `viewpoint_manager`, called when an autonomous run starts |
@@ -295,7 +339,7 @@ Rows are added as problems are found. Add the exact message you saw.
 
 | Symptom | Cause | Fix |
 |---|---|---|
-| Editor reports "unknown symbol" on `from mapping_package import errors` | The outer and inner folders are both named `mapping_package`, so the editor sees a namespace package | Keep `pyrightconfig.json` in the outer package folder (`pythonVersion` 3.10, `include` list) |
+| Editor reports "unknown symbol" on `from mapping_package import errors` | The outer and inner folders are both named `mapping_package`, so the editor sees a namespace package | Keep `pyrightconfig.json` in the outer package folder (`pythonVersion` 3.8, `include` list) |
 | A `ConfigError` header shows `...` and no file name | Not expected: paths are clipped at the start so the file name stays. If it happens, the path limit in `errors.py` was changed | Check `_MAX_PATH_CHARS` (120) and `_MAX_VALUE_CHARS` (80) in `errors.py` |
 | `DataFileError: ... do not match their stored hash` | `raw_grid.npz` was edited, or the copy was cut short | Re-run `premap_builder`, or copy the file again |
 | `ConfigError: ... cloud.obstacle_z_max_m: unknown key` (or `sheet_z_max_m`, `sheet_max_range_m`, `sheet_hsv`) | `mapping.yaml` is older than the YOLO change | Delete those keys and add the `sheets` section from the shipped file |
@@ -304,3 +348,8 @@ Rows are added as problems are found. Add the exact message you saw.
 | `colcon test` fails in `flake8` or `pep257` but `pytest` passes | ament has stricter rules (docstring layout D213, two blank lines, import order) | Run `colcon test-result --verbose` and fix the lines it lists. For `I100`/`I101`, see the import rule under Design rules |
 | On the Jetson: `TypeError: dataclass() got an unexpected keyword argument 'slots'`, `'type' object is not subscriptable`, or `module 'functools' has no attribute 'cache'` | A 3.9+ feature reached a file Foxy's Python 3.8 runs | Replace it as listed under Design rules, then run the 3.8 test command above |
 | `colcon build` fails on a fresh clone: `install DIRECTORY given unknown argument` or a missing `launch` folder | A folder listed in `install(DIRECTORY ...)` is empty, and git does not keep empty folders | List a folder in `CMakeLists.txt` only once it holds a file |
+| `premap_builder` status line: `frames 0` and `skipped: no TF` rising | TF from `ros.odom_frame` to the cloud's frame is missing or late | Check `ros2 run tf2_ros tf2_echo odom zed_left_camera_frame`; check `ros.odom_frame` in mapping.yaml; raise `ros.tf_max_age_s` if TF lags |
+| `premap_builder` status line: `frames 0`, nothing skipped | No clouds arrive | Check `ros2 topic hz` on `ros.cloud_topic`; the subscription uses sensor-data (best effort) QoS |
+| `bad cloud skipped: the cloud has no 'z' field` or `must be one float32` | The cloud topic is not an x, y, z float32 cloud | Point `ros.cloud_topic` at the ZED registered cloud |
+| `no frames recorded, nothing saved` on Ctrl+C | Nothing was integrated, so the old `raw_grid.npz` was kept | Fix TF or the topic as above, then record again |
+| `rosdep` cannot resolve `tf2_ros_py` on Foxy | Package name differs on Foxy (unverified) | Check `apt-cache policy ros-foxy-tf2-ros-py`; if missing, `tf2_ros` provides the Python module there |
