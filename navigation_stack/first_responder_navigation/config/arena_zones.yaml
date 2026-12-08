@@ -1,4 +1,4 @@
-# EXAMPLE LAYOUT for testing. Regenerate on the day with make_arena_zones (see README).
+# EXAMPLE LAYOUT for testing (arena ~9 x 6.4 m). Regenerate on the day with make_arena_zones (see README).
 # Corner zones in the map frame (origin: start-zone centre, x towards the ahead zone).
 # Same keys as mission_control; load this file into both packages.
 # Generated: make_arena_zones --start red --ahead yellow --right green --ahead-wall long -o config/arena_zones.yaml
@@ -6,9 +6,9 @@
 /**:
   ros__parameters:
     red_zone_bounds: [-0.750, -0.750, 0.750, 0.750]
-    blue_zone_bounds: [7.750, -6.250, 9.250, -4.750]
-    green_zone_bounds: [-0.750, -6.250, 0.750, -4.750]
-    yellow_zone_bounds: [7.750, -0.750, 9.250, 0.750]
-    blue_exit_pose: [8.500, -5.500, -0.574]
-    green_exit_pose: [0.000, -5.500, -2.567]
-    yellow_exit_pose: [8.500, 0.000, 0.574]
+    blue_zone_bounds: [6.750, -5.650, 8.250, -4.150]
+    green_zone_bounds: [-0.750, -5.650, 0.750, -4.150]
+    yellow_zone_bounds: [6.750, -0.750, 8.250, 0.750]
+    blue_exit_pose: [7.500, -4.900, -0.579]
+    green_exit_pose: [0.000, -4.900, -2.563]
+    yellow_exit_pose: [7.500, 0.000, 0.579]

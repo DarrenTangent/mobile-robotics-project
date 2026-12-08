@@ -7,12 +7,13 @@
 #   bash planning_test.sh bench      # only test 2
 #   bash planning_test.sh mission    # only test 1
 #   SEED=3 bash planning_test.sh     # another simulated arena
+#   PLANNING_WS=/opt/team/planning_test_ws bash planning_test.sh ...   # use the shared workspace
 #   bash planning_test.sh clean      # stop simulators / Nav2 left over from an interrupted run
 #
 # Everything runs on ROS_DOMAIN_ID 42 with ROS_LOCALHOST_ONLY=1, so nothing here can
 # reach the real car's driver. Logs and results go to ~/planning_test_results/.
 
-WS="$HOME/planning_test_ws"
+WS="${PLANNING_WS:-$HOME/planning_test_ws}"   # shared copy: PLANNING_WS=/opt/team/planning_test_ws
 OUT="$HOME/planning_test_results"
 REPO="https://github.com/DarrenTangent/mobile-robotics-project.git"
 SEED="${SEED:-1}"
@@ -40,7 +41,7 @@ build() {
     done
     cd "$WS" || exit 1
     colcon build --base-paths src/mission/first_responder_interfaces src/mission/mission_control \
-        src/nav/navigation_stack/first_responder_navigation src/nav/navigation_stack/navigation_sim || exit 1
+        src/nav/navigation_stack/first_responder_navigation src/nav/navigation_stack/navigation_sim         src/nav/navigation_stack/vehicle_calibration || exit 1
     say "Build done"
 }
 

@@ -31,6 +31,7 @@ setup(
             "mock_mission = first_responder_navigation.mock_mission:main",
             "check_robot = first_responder_navigation.check_robot:main",
             "bench_planning = first_responder_navigation.bench_planning:main",
+            "odom_localisation = first_responder_navigation.odom_localisation_node:main",
         ],
     },
 )

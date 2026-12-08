@@ -40,8 +40,8 @@ def main(argv=None):
     side = ap.add_mutually_exclusive_group(required=True)
     side.add_argument("--left", help="zone next to the start on the other wall, to the left (+y)")
     side.add_argument("--right", help="... or to the right (-y)")
-    ap.add_argument("--width", type=float, default=7.0, help="short side of the court, m (measure it)")
-    ap.add_argument("--length", type=float, default=10.0, help="long side of the court, m (measure it)")
+    ap.add_argument("--width", type=float, default=6.4, help="short side of the court, m (measure it)")
+    ap.add_argument("--length", type=float, default=9.0, help="long side of the court, m (measure it)")
     ap.add_argument("--zone-size", type=float, default=1.5, help="corner zone edge, m (scoring sheet: 1.5)")
     ap.add_argument("--ahead-wall", choices=["long", "short"], default="long",
                     help="is the ahead zone along the long or the short wall from the start")
