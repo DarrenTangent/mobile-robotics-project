@@ -1,0 +1,306 @@
+# Copyright 2026 Kiran
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+"""Tests for mapping_package.premap."""
+
+import dataclasses
+import math
+from pathlib import Path
+import time
+
+from mapping_package.config import load_mapping_config
+from mapping_package.geometry import matrix_from_transform, quaternion_from_yaw
+from mapping_package.io_utils import load_raw_grid
+from mapping_package.premap import FrameStats, PremapRecorder, RecorderTotals
+import numpy as np
+import pytest
+
+MAPPING_YAML = Path(__file__).resolve().parent.parent / 'config' / 'mapping.yaml'
+SHIPPED = load_mapping_config(MAPPING_YAML)
+# stride 1 so the tests control exactly which points are used.
+CFG = dataclasses.replace(SHIPPED, cloud=dataclasses.replace(SHIPPED.cloud, stride=1))
+CAM_H = CFG.robot.camera_height_m
+P_OCC = CFG.grid.p_occupied
+IDENTITY_Q = (0.0, 0.0, 0.0, 1.0)
+
+
+def pitch_q(angle):
+    """Quaternion (x, y, z, w) for a rotation about y (positive tips x towards -z)."""
+    return (0.0, math.sin(angle / 2.0), 0.0, math.cos(angle / 2.0))
+
+
+def to_camera(levelled_points, translation, quaternion):
+    """Inverse of the recorder's levelling: points in odom axes at the camera -> camera frame."""
+    rot = matrix_from_transform(translation, quaternion)[:3, :3]
+    return np.asarray(levelled_points, dtype=np.float64) @ rot
+
+
+def prob_at(recorder, x, y):
+    """Occupancy probability of the cell holding odom point (x, y)."""
+    ix, iy, inside = recorder.grid.world_to_cell(np.array([[x, y]]))
+    assert inside[0]
+    return float(recorder.grid.probability()[iy[0], ix[0]])
+
+
+def wall_at(x, height=0.30):
+    """A short vertical strip of points across y at distance x, ``height`` above the floor."""
+    return [(x, y, height - CAM_H) for y in np.linspace(-0.2, 0.2, 9)]
+
+
+# ------------------------------------------------------------- placement
+
+def test_wall_ahead_is_occupied_and_space_before_it_is_free():
+    rec = PremapRecorder(CFG)
+    for _ in range(2):          # one hit gives p_hit (0.70), two pass p_occupied (0.75)
+        rec.add_frame(np.array(wall_at(2.0)), (0.0, 0.0, 0.0), IDENTITY_Q)
+    assert prob_at(rec, 2.0, 0.0) >= P_OCC
+    assert prob_at(rec, 1.0, 0.0) < 0.5
+    assert prob_at(rec, -1.0, 0.0) == pytest.approx(0.5)     # behind the camera: unseen
+
+
+def test_floor_points_are_not_obstacles():
+    rec = PremapRecorder(CFG)
+    floor = [(2.0, y, -CAM_H) for y in np.linspace(-0.2, 0.2, 9)]
+    stats = rec.add_frame(np.array(floor), (0.0, 0.0, 0.0), IDENTITY_Q)
+    assert stats.n_obstacle == 0
+    assert not rec.grid.observed_mask().any()
+
+
+def test_pose_translation_and_yaw_move_the_hits():
+    rec = PremapRecorder(CFG)
+    q = quaternion_from_yaw(math.pi / 2.0)          # camera looks along odom +y
+    for _ in range(2):
+        rec.add_frame(np.array(wall_at(2.0)), (1.0, 2.0, 0.0), q)
+    assert prob_at(rec, 1.0, 4.0) >= P_OCC
+    assert prob_at(rec, 1.0, 3.0) < 0.5
+    assert prob_at(rec, 3.0, 2.0) == pytest.approx(0.5)
+
+
+def test_camera_odom_height_is_not_used():
+    # Vertical odom drift must not change which points are obstacles.
+    rec = PremapRecorder(CFG)
+    stats = rec.add_frame(np.array(wall_at(2.0)), (0.0, 0.0, 5.0), IDENTITY_Q)
+    assert stats.n_obstacle == 9
+
+
+@pytest.mark.parametrize('pitch_deg', [-20.0, -5.0, 5.0, 20.0])
+def test_tilted_camera_is_levelled(pitch_deg):
+    q = pitch_q(math.radians(pitch_deg))
+    t = (0.0, 0.0, 0.0)
+    wall = to_camera(wall_at(2.0), t, q)
+    floor = to_camera([(1.5, 0.0, -CAM_H), (2.5, 0.3, -CAM_H)], t, q)
+    rec = PremapRecorder(CFG)
+    for _ in range(2):
+        stats = rec.add_frame(np.vstack([wall, floor]), t, q)
+    assert stats.n_obstacle == 9               # wall kept, floor dropped
+    assert prob_at(rec, 2.0, 0.0) >= P_OCC
+    assert prob_at(rec, 2.5, 0.3) == pytest.approx(0.5)
+
+
+def test_tilt_matters():
+    # The same camera-frame points read as level would misplace the floor:
+    # with the camera pitched down 20 degrees, floor ahead appears high.
+    q = pitch_q(math.radians(20.0))
+    floor = to_camera([(1.5, 0.0, -CAM_H)], (0.0, 0.0, 0.0), q)
+    assert floor[0, 2] + CAM_H > CFG.cloud.obstacle_z_min_m
+    rec = PremapRecorder(CFG)
+    assert rec.add_frame(floor, (0.0, 0.0, 0.0), q).n_obstacle == 0
+
+
+def test_points_beyond_max_range_are_dropped():
+    rec = PremapRecorder(CFG)
+    far = wall_at(CFG.cloud.max_range_m + 0.5)
+    stats = rec.add_frame(np.array(far), (0.0, 0.0, 0.0), IDENTITY_Q)
+    assert stats.n_used == 0
+    assert not rec.grid.observed_mask().any()
+
+
+# ------------------------------------------------------------ stats
+
+def test_frame_stats_and_totals():
+    rec = PremapRecorder(CFG)
+    pts = np.array(wall_at(2.0) + [(2.0, 0.0, -CAM_H), (math.nan, 0.0, 0.0)])
+    stats = rec.add_frame(pts, (0.0, 0.0, 0.0), IDENTITY_Q)
+    ix, iy, _ = rec.grid.world_to_cell(np.array(wall_at(2.0))[:, :2])
+    cells = len(set(zip(ix.tolist(), iy.tolist())))
+    assert stats == FrameStats(n_input=11, n_used=10, n_obstacle=9, n_hit_cells=cells)
+    rec.add_frame(pts, (0.0, 0.0, 0.0), IDENTITY_Q)
+    totals = rec.totals()
+    assert isinstance(totals, RecorderTotals)
+    assert (totals.frames, totals.n_input, totals.n_obstacle) == (2, 22, 18)
+    assert totals.n_occupied >= 1
+
+
+def test_empty_frame_is_counted():
+    rec = PremapRecorder(CFG)
+    stats = rec.add_frame(np.empty((0,)), (0.0, 0.0, 0.0), IDENTITY_Q)
+    assert stats == FrameStats(0, 0, 0, 0)
+    assert rec.totals().frames == 1
+
+
+def test_input_is_not_changed():
+    pts = np.array(wall_at(2.0))
+    before = pts.copy()
+    PremapRecorder(CFG).add_frame(pts, (0.5, 0.5, 0.0), pitch_q(0.2))
+    np.testing.assert_array_equal(pts, before)
+
+
+def test_stride_from_config_is_applied():
+    rec = PremapRecorder(SHIPPED)               # shipped stride is 4
+    stats = rec.add_frame(np.array(wall_at(2.0) * 4), (0.0, 0.0, 0.0), IDENTITY_Q)
+    assert stats.n_used == 9
+
+
+def test_grid_is_centred_as_asked():
+    rec = PremapRecorder(CFG, center_xy=(1.0, -2.0))
+    assert rec.grid.center_xy == pytest.approx((1.0, -2.0))
+
+
+# ------------------------------------------------------- one ray per cell
+
+def scene(n=4000, seed=1):
+    """Camera-level points: floor nearby and wall points 2-7 m away, mixed."""
+    rng = np.random.RandomState(seed)
+    ang = rng.uniform(-0.9, 0.9, n)
+    dist = rng.uniform(2.0, 7.0, n)
+    z = rng.uniform(-CAM_H, 0.8, n)
+    return np.stack([dist * np.cos(ang), dist * np.sin(ang), z], axis=1)
+
+
+def per_point_grid(pts, t, q):
+    """Reference: the same frame integrated with one ray per obstacle point."""
+    from mapping_package.cloud import process_cloud
+    from mapping_package.grid import LogOddsGrid
+    m = matrix_from_transform(t, q)
+    res = process_cloud(pts @ m[:3, :3].T, CFG.cloud, CAM_H)
+    grid = LogOddsGrid.from_config(CFG.grid)
+    grid.integrate_scan((m[0, 3], m[1, 3]), res.obstacle_xy + m[:2, 3],
+                        max_range_m=CFG.cloud.max_range_m)
+    return grid
+
+
+def test_hit_cells_match_one_ray_per_point():
+    t, q = (0.3, -0.2, 0.0), quaternion_from_yaw(0.4)
+    pts = scene()
+    rec = PremapRecorder(CFG)
+    rec.add_frame(pts, t, q)
+    ref = per_point_grid(pts, t, q)
+    np.testing.assert_array_equal(rec.grid.log_odds > 0, ref.log_odds > 0)
+
+
+def test_free_cells_nearly_match_one_ray_per_point():
+    t, q = (0.0, 0.0, 0.0), IDENTITY_Q
+    pts = scene()
+    rec = PremapRecorder(CFG)
+    rec.add_frame(pts, t, q)
+    free, ref_free = rec.grid.log_odds < 0, per_point_grid(pts, t, q).log_odds < 0
+    # Measured on this scene: 465 of about 13,200 free cells differ (3.5 %),
+    # in both directions, mostly within 2 cells of a hit.
+    assert int((free & ~ref_free).sum()) <= 0.05 * int(ref_free.sum())
+    assert int((ref_free & ~free).sum()) <= 0.05 * int(ref_free.sum())
+
+
+def test_n_hit_cells_counts_distinct_cells():
+    rec = PremapRecorder(CFG)
+    same_cell = [(2.01, 0.01, 0.2), (2.02, 0.02, 0.3), (2.03, 0.03, 0.4)]
+    assert rec.add_frame(np.array(same_cell), (0.0, 0.0, 0.0), IDENTITY_Q).n_hit_cells == 1
+
+
+def test_hit_at_max_range_is_still_marked():
+    # A point just inside max_range (at camera height, so 3D range = 2D range)
+    # at 45 degrees, whose cell centre lies just beyond max_range.
+    r = (CFG.cloud.max_range_m - 0.001) / math.sqrt(2.0)
+    rec = PremapRecorder(CFG)
+    centre = rec.grid.cell_to_world(*[a for a in rec.grid.world_to_cell(np.array([[r, r]]))[:2]])
+    assert math.hypot(*centre[0]) > CFG.cloud.max_range_m
+    stats = rec.add_frame(np.array([(r, r, 0.0)]), (0.0, 0.0, 0.0), IDENTITY_Q)
+    assert stats.n_hit_cells == 1
+    assert prob_at(rec, r, r) > 0.5
+
+
+def test_obstacle_outside_grid_still_carves_inside_it():
+    # Camera near the grid edge looking out: the hit is off the grid, the ray is not.
+    edge = CFG.grid.half_size_m
+    rec = PremapRecorder(CFG)
+    stats = rec.add_frame(np.array([(1.0, 0.0, 0.3 - CAM_H)]), (edge - 0.5, 0.0, 0.0),
+                          IDENTITY_Q)
+    assert stats.n_hit_cells == 0
+    assert prob_at(rec, edge - 0.2, 0.0) < 0.5
+
+
+# ------------------------------------------------------------ errors
+
+@pytest.mark.parametrize('pts', [np.zeros((4, 2)), np.zeros((3,)), np.zeros((2, 3, 1))])
+def test_bad_point_shape_leaves_grid_unchanged(pts):
+    rec = PremapRecorder(CFG)
+    with pytest.raises(ValueError, match='shape'):
+        rec.add_frame(pts, (0.0, 0.0, 0.0), IDENTITY_Q)
+    assert rec.totals().frames == 0
+
+
+@pytest.mark.parametrize('t, q', [
+    ((0.0, 0.0, 0.0), (0.0, 0.0, 0.0, 0.0)),
+    ((math.nan, 0.0, 0.0), IDENTITY_Q),
+    ((0.0, 0.0), IDENTITY_Q),
+])
+def test_bad_transform_leaves_grid_unchanged(t, q):
+    rec = PremapRecorder(CFG)
+    with pytest.raises(ValueError):
+        rec.add_frame(np.array(wall_at(2.0)), t, q)
+    assert rec.totals().frames == 0
+    assert not rec.grid.observed_mask().any()
+
+
+# ---------------------------------------------------------------- saving
+
+def test_save_round_trip(tmp_path):
+    rec = PremapRecorder(CFG)
+    for _ in range(3):
+        rec.add_frame(np.array(wall_at(2.0)), (0.2, -0.1, 0.0), quaternion_from_yaw(0.3))
+    path = tmp_path / 'premap' / 'raw_grid.npz'
+    rec.save(path, frame_id='odom')
+    raw = load_raw_grid(path)
+    assert raw.frame_id == 'odom'
+    np.testing.assert_array_equal(raw.to_grid().log_odds, rec.grid.log_odds)
+
+
+def test_save_rejects_empty_frame_id(tmp_path):
+    with pytest.raises(ValueError, match='frame_id'):
+        PremapRecorder(CFG).save(tmp_path / 'raw_grid.npz', frame_id=' ')
+
+
+# ------------------------------------------------------------ timing
+
+def test_full_zed_frame_time_is_reported():
+    """
+    Rough timing only; never fails on speed.  Run with ``-s`` to see it.
+
+    A ZED-sized frame (320 x 180) of a court-like view: 40 % floor within
+    3 m, the rest on a wall about 6 m away across a 110 degree view.  The
+    figure is for this machine, not the Jetson.
+    """
+    rng = np.random.RandomState(0)
+    n = 320 * 180
+    ang = rng.uniform(-0.96, 0.96, n)
+    near = rng.uniform(0.0, 1.0, n) < 0.4
+    dist = np.where(near, rng.uniform(0.3, 3.0, n), 6.0 / np.maximum(np.cos(ang), 0.6))
+    z = np.where(near, -CAM_H, rng.uniform(0.0, 1.0, n))
+    pts = np.stack([dist * np.cos(ang), dist * np.sin(ang), z], axis=1)
+    rec = PremapRecorder(SHIPPED)
+    start = time.perf_counter()
+    stats = rec.add_frame(pts, (0.0, 0.0, 0.0), IDENTITY_Q)
+    elapsed = time.perf_counter() - start
+    print(f'\nadd_frame, {n} points, stride {SHIPPED.cloud.stride}: {elapsed * 1000:.1f} ms '
+          f'({stats.n_obstacle} obstacle points, {stats.n_hit_cells} hit cells)')
+    assert stats.n_hit_cells > 0

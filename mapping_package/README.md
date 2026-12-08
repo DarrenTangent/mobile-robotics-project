@@ -7,8 +7,6 @@ Builds the prior map of the arena and tells the mission controller where to look
 - **Phase 1 (premapping):** the robot is driven by hand around the arena before the timed run. The package builds an occupancy grid from the ZED 2i point cloud, records where the YOLO model sees the coloured corner sheets, fits the court walls, finds the obstacles, and computes a small set of viewpoints that together see every obstacle face.
 - **Phase 2 (autonomous run):** the package publishes the frozen map for Navigation and Localisation, and publishes the viewpoints that still have unseen obstacle faces. Viewpoints drop out as the robot sees their faces.
 
-Standees always lean on obstacles, so searching means seeing every obstacle face from the front, within YOLO's range.
-
 > Status: under construction. Files are added one at a time; the table below lists what exists so far.
 
 ## Files

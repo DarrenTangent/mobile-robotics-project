@@ -28,15 +28,17 @@ Corner sheets are not found here.  The YOLO model detects them (colour and
 image position), and the premap builder turns those detections into map
 positions.  Colour is therefore not read from the cloud.
 
-Pure numpy, no ROS.  Reading the ``PointCloud2`` message is the node's job.
+Pure numpy, no ROS.  ``cloud_msg.py`` reads the ``PointCloud2`` bytes.
 
-Frame assumption (the node must supply points in this frame)
-    A camera-level frame: origin at the camera, x forward, y left, z up, with
-    no tilt.  Height above the floor is then ``z + camera_height_m``.  The
-    node removes the camera's roll and pitch with TF before calling.
+Frame assumption (the caller must supply points in this frame)
+    A camera-level frame: origin at the camera, z up, no tilt.  x and y may
+    point any way in the floor plane (ranges and heights do not depend on
+    it).  Height above the floor is then ``z + camera_height_m``.
 
 Ranges are straight-line distances from the camera.  Output x, y values stay
-in the input frame; the node moves them into odom with ``Rigid2D.apply``.
+in the input frame.  ``premap.PremapRecorder`` builds this frame by rotating
+the points with the full 3D rotation of ``T_odom_camera`` (odom's axes, origin
+at the camera), then adds the camera's odom x, y to the output.
 """
 
 from __future__ import annotations
