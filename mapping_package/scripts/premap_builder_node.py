@@ -111,7 +111,9 @@ class PremapBuilder(Node):
 
         # TF on its own node and thread (see module note).
         self._tf_buffer = tf2_ros.Buffer()
-        self._tf_node = rclpy.create_node('premap_builder_tf')
+        # use_global_arguments=False: launch's ``-r __node:=premap_builder``
+        # would otherwise rename this helper too, giving two nodes one name.
+        self._tf_node = rclpy.create_node('premap_builder_tf', use_global_arguments=False)
         self._tf_listener = tf2_ros.TransformListener(self._tf_buffer, self._tf_node)
         self._tf_executor = SingleThreadedExecutor()
         self._tf_executor.add_node(self._tf_node)

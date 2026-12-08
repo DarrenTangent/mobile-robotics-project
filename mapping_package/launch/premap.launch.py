@@ -15,8 +15,10 @@
 """
 Phase 1: record the premap while the robot is driven by hand.
 
-Start the ZED wrapper first, then:
-    ros2 launch mapping_package premap.launch.py [output_dir:=~/premap] [rviz:=true]
+Starts the ZED wrapper (zed_camera.launch.py, camera_model from ``camera``)
+and the builder:
+    ros2 launch mapping_package premap.launch.py [camera:=zed2i] [output_dir:=~/premap]
+Add ``zed:=false`` when the ZED wrapper is already running elsewhere.
 ``rviz:=true`` also opens RViz with ``config/premap.rviz`` (needs rviz2,
 which is not a package dependency so the Jetson does not have to install it).
 Save at any time (also saved on Ctrl+C):
@@ -27,17 +29,33 @@ import os
 
 from ament_index_python.packages import get_package_share_directory
 from launch import LaunchDescription
-from launch.actions import DeclareLaunchArgument
+from launch.actions import DeclareLaunchArgument, IncludeLaunchDescription
 from launch.conditions import IfCondition
+from launch.launch_description_sources import PythonLaunchDescriptionSource
 from launch.substitutions import LaunchConfiguration
 from launch_ros.actions import Node
+from launch_ros.substitutions import FindPackageShare
 
 
 def generate_launch_description():
-    """Return the launch description: premap_builder, optional RViz, and their arguments."""
+    """Return the launch description: ZED wrapper, premap_builder, optional RViz."""
     share = get_package_share_directory('mapping_package')
     default_config = os.path.join(share, 'config', 'mapping.yaml')
     return LaunchDescription([
+        DeclareLaunchArgument(
+            'zed', default_value='true',
+            description='Start the ZED wrapper; false if it already runs elsewhere'),
+        DeclareLaunchArgument(
+            'camera', default_value='zed2i',
+            description='ZED camera_model passed to zed_camera.launch.py'),
+        # FindPackageShare is only resolved when zed is true, so the file
+        # still launches on a machine without zed_wrapper (with zed:=false).
+        IncludeLaunchDescription(
+            PythonLaunchDescriptionSource(
+                [FindPackageShare('zed_wrapper'), '/launch/zed_camera.launch.py']),
+            launch_arguments={'camera_model': LaunchConfiguration('camera')}.items(),
+            condition=IfCondition(LaunchConfiguration('zed')),
+        ),
         DeclareLaunchArgument(
             'mapping_config', default_value=default_config,
             description='Path to mapping.yaml'),
