@@ -1,4 +1,4 @@
-"""Suggest a colour for every labelled star box and draw numbered review sheets.
+"""Suggest a colour for every labelled star (or floor_square) box and draw numbered review sheets.
 
 A person then checks the sheets and writes the answer key configs/star_colours.csv
 (columns: image, line, colour) where colour is RED, YELLOW, GREEN, BLUE or UNREADABLE
@@ -7,6 +7,7 @@ A person then checks the sheets and writes the answer key configs/star_colours.c
 A box is identified by its image stem and its line number (0-based) in the label file.
 
   python scripts/label_star_colours.py            # -> reports/star_colour/suggested.csv + sheets
+  python scripts/label_star_colours.py --cls floor_square   # -> reports/floor_colour/ (key: configs/floor_colours.csv)
 """
 import argparse
 import csv
@@ -16,7 +17,7 @@ import cv2
 import numpy as np
 import yaml
 
-from star_colour import ReaderParams, read_star_in_frame, UNKNOWN, COLOURS
+from star_colour import PRESETS, read_star_in_frame, UNKNOWN, COLOURS
 
 TILE = 96
 
@@ -61,17 +62,19 @@ def main():
     p.add_argument('--frames', type=Path, default=Path('data/frames_all'))
     p.add_argument('--classes', type=Path, default=Path('configs/data.yaml'))
     p.add_argument('--splits', type=Path, default=Path('configs/splits.csv'))
-    p.add_argument('--out', type=Path, default=Path('reports/star_colour'))
+    p.add_argument('--cls', default='star', choices=sorted(PRESETS), help='which labelled class to read')
+    p.add_argument('--out', type=Path, default=None, help='default reports/star_colour or reports/floor_colour')
     args = p.parse_args()
+    args.out = args.out or Path('reports/star_colour' if args.cls == 'star' else 'reports/floor_colour')
 
     names = yaml.safe_load(args.classes.read_text())['names']
-    star_id = next(k for k, v in names.items() if v == 'star')
+    star_id = next(k for k, v in names.items() if v == args.cls)
     split = {r['clip_id']: r['split'] for r in csv.DictReader(args.splits.open())}
     args.out.mkdir(parents=True, exist_ok=True)
 
     rows, tiles = [], {c: [] for c in (*COLOURS, UNKNOWN)}
     for n, (clip, stem, line, img, box) in enumerate(star_boxes(args.labels, args.frames, star_id)):
-        r = read_star_in_frame(img, box, ReaderParams())
+        r = read_star_in_frame(img, box, PRESETS[args.cls])
         rows.append({'id': n, 'image': stem, 'line': line, 'clip': clip, 'split': split.get(clip, '?'),
                      'suggested': r.colour, 'confidence': r.confidence, 'ink_frac': r.ink_frac,
                      'hue_median': r.hue_median, 'box_h_px': round(box[3] - box[1]), 'reason': r.reason})
@@ -84,7 +87,7 @@ def main():
     for colour, ts in tiles.items():
         if ts:
             cv2.imwrite(str(args.out / f'suggested_{colour}.jpg'), sheet(ts))
-    print(f'{len(rows)} star boxes ->', {c: len(t) for c, t in tiles.items()})
+    print(f'{len(rows)} {args.cls} boxes ->', {c: len(t) for c, t in tiles.items()})
     print(f'review sheets and suggested.csv in {args.out}')
 
 

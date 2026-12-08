@@ -19,5 +19,6 @@ docs/course/
 docs/archive/
 data/seed_150/
 reports/class_coverage.csv
-reports/star_colour/clips_readings.jsonl
+reports/star_colour/clips_readings*.jsonl
 data/target_images/
+data/synthetic*/

@@ -14,6 +14,8 @@ Only images that HAVE a label file are used: unselected near-duplicates and the
 'unsure' images in reports/label_skip.txt have none, so they are left out automatically.
 
   .\\.venv\\Scripts\\python.exe scripts/prepare_dataset.py --output data/dataset_v1
+  # synthetic images go to TRAIN only (val and test stay real footage):
+  .\\.venv\\Scripts\\python.exe scripts/prepare_dataset.py --output data/dataset_v2_synth --extra-train data/synthetic_v1
 """
 import argparse
 import csv
@@ -56,6 +58,8 @@ def main():
     p.add_argument('--splits', type=Path, default=Path('configs/splits.csv'))
     p.add_argument('--classes', type=Path, default=Path('configs/data.yaml'))
     p.add_argument('--output', type=Path, default=Path('data/dataset_v1'))
+    p.add_argument('--extra-train', type=Path, action='append', default=[],
+                   help='folder with images/ and labels/ (e.g. synthetic) added to train only; repeatable')
     args = p.parse_args()
 
     names = yaml.safe_load(args.classes.read_text(encoding='utf-8'))['names']
@@ -84,6 +88,20 @@ def main():
             boxes[split].update(read_label(label, len(names)))
             images[split] += 1
             work.append((image, label, split))
+
+    # Extra images (synthetic) only ever go to train: val and test must stay real footage.
+    extra = Counter()
+    for folder in args.extra_train:
+        for label in sorted((folder / 'labels').glob('*.txt')):
+            image = folder / 'images' / f'{label.stem}.jpg'
+            if not image.is_file():
+                raise SystemExit(f'Label without image: {label}')
+            boxes['train'].update(read_label(label, len(names)))
+            images['train'] += 1
+            extra[folder.name] += 1
+            work.append((image, label, 'train'))
+    if extra:
+        print('extra train images:', dict(extra))
 
     if not images['train'] or not images['val']:
         raise SystemExit(f'Need images in both train and val: {dict(images)}')

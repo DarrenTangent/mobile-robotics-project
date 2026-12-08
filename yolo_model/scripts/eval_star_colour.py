@@ -23,7 +23,9 @@ import cv2
 import numpy as np
 
 from label_star_colours import star_boxes
-from star_colour import (COLOURS, UNKNOWN, ReaderParams, StarVoter, read_star_colour,
+import yaml
+
+from star_colour import (COLOURS, PRESETS, UNKNOWN, ReaderParams, StarVoter, read_star_colour,
                          read_star_in_frame, trimmed_crop)
 
 FPS = 15.0
@@ -43,7 +45,9 @@ def collect(args):
     """All labelled star crops with truth and split (crops kept untrimmed + box for re-reading)."""
     key, split = load_key(args.key), load_splits(args.splits)
     out = []
-    for clip, stem, line, img, box in star_boxes(Path('data/labels'), Path('data/frames_all'), 4):
+    names = yaml.safe_load(Path('configs/data.yaml').read_text())['names']
+    cls_id = next(k for k, v in names.items() if v == args.cls)
+    for clip, stem, line, img, box in star_boxes(Path('data/labels'), Path('data/frames_all'), cls_id):
         x1, y1, x2, y2 = map(int, box)
         pad = img[max(0, y1):y2, max(0, x1):x2].copy()
         out.append({'clip': clip, 'stem': stem, 'line': line, 'split': split[clip],
@@ -104,13 +108,24 @@ def hue_plot(items, p, path):
     cv2.imwrite(str(path), img)
 
 
-def tune(items, base):
+def candidates(base, cls):
+    if cls == 'star':
+        for s_min, v_min, frac, share in itertools.product([30, 40, 50, 60, 70, 90], [40, 60, 80],
+                                                           [0.02, 0.04, 0.06, 0.1], [0.5, 0.6, 0.7]):
+            yield replace(base, s_min=s_min, v_min=v_min, min_ink_frac=frac, min_share=share)
+    else:
+        for s_min, ry, blue, frac, share in itertools.product([40, 50, 60], [90, 110, 130, 150], [50, 70, 90],
+                                                              [0.01, 0.02, 0.03, 0.05], [0.5, 0.6, 0.7]):
+            yield replace(base, s_min=s_min, s_min_colour=(ry, ry, s_min, max(blue, s_min)),
+                          min_colour_frac=frac, min_share=share)
+
+
+def tune(items, base, cls):
     """Grid search on TRAIN boxes. Rank: fewest wrong, fewest guesses on unreadable, most correct."""
     train = [i for i in items if i['split'] == 'train']
-    grid = itertools.product([30, 40, 50, 60, 70, 90], [40, 60, 80], [0.02, 0.04, 0.06, 0.1], [0.5, 0.6, 0.7])
     best = None
-    for s_min, v_min, frac, share in grid:
-        p = replace(base, s_min=s_min, v_min=v_min, min_ink_frac=frac, min_share=share)
+    for p in candidates(base, cls):
+        s_min = p.s_min
         s = score(read_all(train, p))
         rank = (s['wrong'], s['guess_on_unreadable'], -s['correct'], -s_min)   # ties -> stricter s_min
         if best is None or rank < best[0]:
@@ -119,16 +134,16 @@ def tune(items, base):
 
 
 def cmd_boxes(args):
-    out = Path('reports/star_colour')
+    out = Path('reports/star_colour' if args.cls == 'star' else 'reports/floor_colour')
     items = collect(args)
-    p = ReaderParams()
+    p = PRESETS[args.cls]
     if args.tune:
-        p, s = tune(items, p)
+        p, s = tune(items, p, args.cls)
         print('tuned on train:', s)
-        print('params:', {k: v for k, v in asdict(p).items() if getattr(ReaderParams(), k) != v} or 'defaults')
+        print('changed:', {k: v for k, v in asdict(p).items() if getattr(PRESETS[args.cls], k) != v} or 'none')
     read_all(items, p)
     hue_plot(items, p, out / 'hue_by_colour.png')
-    lines = [f'# Star colour reader on labelled boxes\n', f'Params: `{asdict(p)}`\n']
+    lines = [f'# Colour reader on labelled {args.cls} boxes\n', f'Params: `{asdict(p)}`\n']
     for sp in ('train', 'val'):
         sub = [i for i in items if i['split'] == sp]
         s = score(sub)
@@ -171,8 +186,7 @@ def cmd_clips(args):
     svos = sorted(Path('standee_raw').glob('*/*.svo'))
     if args.clips:
         svos = [s for s in svos if s.stem in args.clips.split(',')]
-    out = Path('reports/star_colour')
-    log = (out / 'clips_readings.jsonl').open('w', encoding='utf-8')
+    log = args.out.with_name(args.out.stem.replace('result', 'readings') + '.jsonl').open('w', encoding='utf-8')
     rows = []
     for svo in svos:
         t0 = time.time()
@@ -206,28 +220,35 @@ def cmd_clips(args):
         print(f"{svo.stem}: {n} frames, {time.time() - t0:.0f}s | " +
               ' | '.join(f"{r['filter']}: {r['decided'] or '-'} {r['result']}" for r in rows[-2:]))
     log.close()
-    with (out / 'clips_result.csv').open('w', newline='') as fh:
+    with args.out.open('w', newline='') as fh:
         w = csv.DictWriter(fh, fieldnames=list(rows[0]))
         w.writeheader()
         w.writerows(rows)
     for k in ('all stars', 'on a card'):
         print(k, Counter(r['result'] for r in rows if r['filter'] == k))
-    print(f'-> {out / "clips_result.csv"}')
+    print(f'-> {args.out}')
 
 
 def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument('--key', type=Path, default=Path('configs/star_colours.csv'))
+    p.add_argument('--cls', default='star', choices=sorted(PRESETS), help='boxes: which labelled class')
+    p.add_argument('--key', type=Path, default=None,
+                   help='answer key (default configs/star_colours.csv or configs/floor_colours.csv)')
     p.add_argument('--splits', type=Path, default=Path('configs/splits.csv'))
     sub = p.add_subparsers(dest='cmd', required=True)
     b = sub.add_parser('boxes')
     b.add_argument('--tune', action='store_true', help='search thresholds on train clips only')
     c = sub.add_parser('clips')
-    c.add_argument('--weights', default='models/v1_real_best.pt')
+    c.add_argument('--weights', default='models/v2_synth_best.pt')
     c.add_argument('--conf', type=float, default=0.25)
     c.add_argument('--every', type=int, default=2, help='process every Nth SVO frame (15 fps)')
     c.add_argument('--clips', default='', help='comma-separated clip ids (default: all recordings)')
+    c.add_argument('--out', type=Path, default=Path('reports/star_colour/clips_result.csv'),
+                   help='result CSV; per-frame readings go next to it as *_readings*.jsonl')
     args = p.parse_args()
+    args.key = args.key or Path('configs/star_colours.csv' if args.cls == 'star' else 'configs/floor_colours.csv')
+    if args.cmd == 'clips' and args.cls != 'star':
+        p.error('clips runs the star voter only')
     {'boxes': cmd_boxes, 'clips': cmd_clips}[args.cmd](args)
 
 

@@ -14,7 +14,7 @@ Examples (PowerShell, from the project root):
 
   # replay an SVO with depth, our trained model, saving overlays and 3D points
   .\\.venv\\Scripts\\python.exe scripts/detect_pipeline.py --source standee_raw/20261124_1250/20261124_1250_c004.svo \\
-      --weights models/v1_real_best.pt --depth --every 3
+      --weights models/v2_synth_best.pt --depth --every 3
 
 Works with .pt, .onnx and TensorRT .engine weights (Ultralytics AutoBackend).
 """
@@ -249,7 +249,7 @@ def parse_class_conf(text, names):
 def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument('--source', type=Path, required=True, help='.svo file, image file or folder of images')
-    p.add_argument('--weights', default='models/v1_real_best.pt')
+    p.add_argument('--weights', default='models/v2_synth_best.pt')
     p.add_argument('--imgsz', type=int, nargs=2, default=[384, 640], metavar=('H', 'W'),
                    help='network input; multiples of 32 (default 384 640 = the 640 training size for 1280x720)')
     p.add_argument('--conf', type=float, default=0.25, help='default confidence threshold')
