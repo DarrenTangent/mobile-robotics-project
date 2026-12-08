@@ -20,13 +20,17 @@ Subscribes
     ``ros.cloud_topic`` (sensor_msgs/PointCloud2, sensor-data QoS): the ZED
     2i point cloud.
 Uses TF
-    ``ros.odom_frame`` <- the cloud's frame, at the cloud's time stamp.  A
-    cloud often arrives before its TF, so clouds wait in a short queue and
-    are retried every 50 ms; one older than ``ros.tf_max_age_s`` is dropped.
+    ``ros.odom_frame`` <- the cloud's frame, at the cloud's time stamp.  TF
+    is received by a small helper node spun in its own thread, so the TF
+    buffer stays current while a cloud is being processed (on one thread,
+    TF messages waited behind cloud processing and the buffer fell up to
+    0.7 s behind on the Jetson).  A cloud often arrives before its TF, so
+    clouds wait in a short queue and are retried every 50 ms; one older than
+    ``ros.tf_max_age_s`` is dropped.
 Publishes
     ``mapping/premap_grid`` (nav_msgs/OccupancyGrid, reliable, transient
     local, depth 1): a live preview of the grid in ``ros.odom_frame`` for
-    RViz, at most ``preview_rate_hz`` times a second and only when new
+    RViz or Foxglove, at most ``preview_rate_hz`` times a second and only when new
     frames came in.  Cells: 100 occupied, 0 free, -1 unknown.
 Provides
     ``mapping/save_premap`` (std_srvs/Trigger): writes
@@ -49,6 +53,8 @@ from collections import deque
 import os
 from pathlib import Path
 import sys
+import threading
+import time
 
 from ament_index_python.packages import get_package_share_directory
 from mapping_package.cloud_msg import xyz_from_cloud_fields
@@ -58,6 +64,7 @@ from mapping_package.premap import PremapRecorder
 from nav_msgs.msg import OccupancyGrid
 import rclpy
 from rclpy.duration import Duration
+from rclpy.executors import SingleThreadedExecutor
 from rclpy.node import Node
 from rclpy.qos import qos_profile_sensor_data, QoSDurabilityPolicy, QoSProfile
 from rclpy.qos import QoSReliabilityPolicy
@@ -68,7 +75,7 @@ import tf2_ros
 
 RAW_GRID_NAME = 'raw_grid.npz'
 RETRY_PERIOD_S = 0.05      # how often waiting clouds are retried
-MAX_WAITING = 3            # clouds kept while their TF is missing; older ones are dropped
+MAX_WAITING = 6            # clouds kept while their TF is missing (~0.6 s at 10 Hz)
 
 
 class PremapBuilder(Node):
@@ -97,11 +104,19 @@ class PremapBuilder(Node):
         self._output = Path(os.path.expanduser(str(output_dir))) / RAW_GRID_NAME
         self._waiting: deque = deque()
         self._skipped_tf = 0
+        self._skipped_queue = 0
         self._skipped_bad = 0
         self._previewed_frames = -1
+        self._proc_times: list = []
 
+        # TF on its own node and thread (see module note).
         self._tf_buffer = tf2_ros.Buffer()
-        self._tf_listener = tf2_ros.TransformListener(self._tf_buffer, self)
+        self._tf_node = rclpy.create_node('premap_builder_tf')
+        self._tf_listener = tf2_ros.TransformListener(self._tf_buffer, self._tf_node)
+        self._tf_executor = SingleThreadedExecutor()
+        self._tf_executor.add_node(self._tf_node)
+        self._tf_thread = threading.Thread(target=self._tf_executor.spin, daemon=True)
+        self._tf_thread.start()
         self.create_subscription(
             PointCloud2, self._ros.cloud_topic, self._on_cloud, qos_profile_sensor_data)
         self.create_service(Trigger, 'mapping/save_premap', self._on_save)
@@ -126,7 +141,7 @@ class PremapBuilder(Node):
         self._waiting.append(msg)
         while len(self._waiting) > MAX_WAITING:
             self._waiting.popleft()
-            self._skipped_tf += 1
+            self._skipped_queue += 1
         self._process_waiting()
 
     def _process_waiting(self) -> None:
@@ -153,7 +168,9 @@ class PremapBuilder(Node):
                 self.get_logger().warn(f'no TF for cloud: {exc}', throttle_duration_sec=5.0)
                 continue
             self._waiting.popleft()
+            start = time.perf_counter()
             self._integrate(msg, tf)
+            self._proc_times.append(time.perf_counter() - start)
 
     def _integrate(self, msg: PointCloud2, tf) -> None:
         """
@@ -227,12 +244,29 @@ class PremapBuilder(Node):
         return self._recorder.totals().frames
 
     def _log_status(self) -> None:
-        """Log one status line with the running counts."""
+        """
+        Log one status line with the running counts.
+
+        Processing time is per integrated cloud (reading plus grid update)
+        since the previous status line: mean and maximum in ms.
+        """
         totals = self._recorder.totals()
+        times, self._proc_times = self._proc_times, []
+        if times:
+            timing = f'{1000 * sum(times) / len(times):.0f}/{1000 * max(times):.0f} ms'
+        else:
+            timing = 'n/a'
         self.get_logger().info(
             f'frames {totals.frames}, occupied cells {totals.n_occupied}, '
-            f'skipped: no TF {self._skipped_tf}, bad {self._skipped_bad}, '
+            f'process mean/max {timing}, skipped: no TF {self._skipped_tf}, '
+            f'queue full {self._skipped_queue}, bad {self._skipped_bad}, '
             f'waiting {len(self._waiting)}')
+
+    def stop_tf(self) -> None:
+        """Stop the TF thread and destroy its helper node."""
+        self._tf_executor.shutdown()
+        self._tf_thread.join(timeout=1.0)
+        self._tf_node.destroy_node()
 
 
 def main(args: list[str] | None = None) -> int:
@@ -262,6 +296,7 @@ def main(args: list[str] | None = None) -> int:
             code = 0 if ok else 1
         else:
             node.get_logger().warn('no frames recorded, nothing saved')
+        node.stop_tf()
         node.destroy_node()
         if rclpy.ok():
             rclpy.shutdown()
