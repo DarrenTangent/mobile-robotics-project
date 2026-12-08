@@ -27,11 +27,13 @@ from builtin_interfaces.msg import Duration
 from first_responder_interfaces.srv import EstimateTravelTime
 from geometry_msgs.msg import PoseArray, PoseStamped, PoseWithCovarianceStamped
 from nav2_msgs.action import NavigateToPose
+from nav_msgs.msg import Path
 from rclpy.action import ActionClient
 from rclpy.node import Node
 from rclpy.qos import DurabilityPolicy, QoSProfile
 from rclpy.utilities import remove_ros_args
 
+from .plan_follow import FollowStats
 from .tour import best_order
 
 STATUS = {0: "NOT_READY", 1: "OK", 2: "UNREACHABLE", 3: "INVALID_REQUEST"}
@@ -76,9 +78,17 @@ class MockMission(Node):
                                  QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL))
         self.cost = self.create_client(EstimateTravelTime, "navigation/estimate_travel_time")
         self.nav = ActionClient(self, NavigateToPose, "navigate_to_pose")
+        self.follow: Optional[FollowStats] = None   # set while a goal is being driven
+        self.create_subscription(Path, "plan", self._on_plan, 10)
 
     def _on_pose(self, msg: PoseWithCovarianceStamped) -> None:
         self.pose = PoseStamped(header=msg.header, pose=msg.pose.pose)
+        if self.follow is not None:
+            self.follow.on_pose(msg.pose.pose.position.x, msg.pose.pose.position.y)
+
+    def _on_plan(self, msg: Path) -> None:
+        if self.follow is not None:
+            self.follow.on_plan([(p.pose.position.x, p.pose.position.y) for p in msg.poses])
 
     def _on_viewpoints(self, msg: PoseArray) -> None:
         if msg.header.frame_id == "map":
@@ -147,6 +157,7 @@ class MockMission(Node):
                 left = getattr(fb, "distance_remaining", float("nan"))
                 print(f"   ... {left:5.2f} m left, recoveries {getattr(fb, 'number_of_recoveries', '?')}")
 
+        self.follow = FollowStats()
         t0 = time.monotonic()
         send = self.nav.send_goal_async(NavigateToPose.Goal(pose=goal), feedback_callback=feedback)
         rclpy.spin_until_future_complete(self, send)
@@ -221,12 +232,19 @@ def _go(node: MockMission, goal: PoseStamped, log: Optional[str]) -> bool:
     if start is not None:
         status, est, _ = node.estimate_many([(start, goal)], 2.0)[0]
         print(f"-> {fmt(goal)}   estimate: {status} {'' if est is None else f'{est:.1f} s'}")
-    ok, actual = node.drive(goal)
+    try:
+        ok, actual = node.drive(goal)
+    finally:
+        follow, node.follow = node.follow, None
+        if follow is not None:
+            print(f"   {follow.line()}")
     err = "" if est is None or not ok else f"   error {actual - est:+.1f} s ({(actual - est) / max(est, 1e-6):+.0%})"
     print(f"   {'SUCCEEDED' if ok else 'FAILED'} in {actual:.1f} s{err}")
     gx, gy, gyaw = pose_xyyaw(goal)
+    f = follow.summary()
     _log_row(log, [time.strftime("%H:%M:%S"), f"{gx:.3f}", f"{gy:.3f}", f"{gyaw:.3f}",
-                   "" if est is None else f"{est:.2f}", f"{actual:.2f}", int(ok)])
+                   "" if est is None else f"{est:.2f}", f"{actual:.2f}", int(ok),
+                   f"{f['max_current']:.3f}", f"{f['mean_current']:.3f}", f"{f['max_first']:.3f}", f["plans"]])
     return ok
 
 

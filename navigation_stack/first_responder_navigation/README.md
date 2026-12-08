@@ -146,7 +146,34 @@ ros2 run first_responder_navigation mock_mission run --log runs.csv # greedy loo
 
 - **`estimate`** prints each reply's latency and flags any reply slower than mission_control's 1 s timeout.
 - **`go`** and **`run`** log each goal's estimate against the actual drive time. That is the data for checking the travel-time model.
+- **`go`** and **`run`** also print how closely the car followed the plan, and log it: the largest and mean distance from the current plan, and the largest from the goal's first plan (the one Foxglove shows when the goal starts). [plan_follow.py](first_responder_navigation/plan_follow.py) does the maths.
 - **`tour`** asks for every pair of points (the start and the goals). The fields are cached per start point, so this costs one search per point. For up to 12 goals it finds the exact best order; above that it uses nearest-neighbour then 2-opt. Times differ by direction, so the order takes direction into account. Mission control can do the same with the existing `EstimateTravelTime` service; no interface change is needed.
+
+## Real-car test on a virtual course
+
+[scripts/robot_test.sh](../scripts/robot_test.sh) makes the real car drive navigation's plans through a **simulated course** on an empty floor, so you can check in Foxglove that the car follows the plan. Localisation and Mapping are stood in by `odom_localisation`:
+
+- it takes ZED odometry, counting the first message as the start pose;
+- it publishes `localization/pose` with a fixed covariance and the `map → odom` TF;
+- it publishes a `/map` with **virtual obstacles** (the `obstacles` parameter), also shown as red boxes on `virtual_obstacles`.
+
+The pose drifts, so this is for testing control, not for the competition.
+
+```bash
+# Starts the micro-ROS agent, car_control and the ZED if they are not running (car domain 0).
+# Mission control must not run: mock_mission sends the goals.
+bash robot_test.sh check                  # no motion
+bash robot_test.sh wheels                 # car on blocks: forward, left, right, stop
+bash robot_test.sh                        # COURSE=open: loop of quarter turns back to the start mark
+COURSE=detour bash robot_test.sh          # swerve round a virtual box and come back
+COURSE=arena SEED=2 bash robot_test.sh    # the simulator's 9 x 6.4 m arena: viewpoints, then the exit
+bash robot_test.sh stop                   # stop navigation, send zero velocity
+bash robot_test.sh down                   # also stop car_control, the ZED and the micro-ROS agent
+```
+
+If the ZED already publishes `map → odom` (the wrapper's default `publish_map_tf`), the stand-in uses the ZED's pose instead, and resets the ZED's tracking so the start mark is (0, 0).
+
+Ctrl+C is the stop button: it cancels the goal, stops navigation and sends zero velocity, because `car_control` holds the last command it received. Results go to `~/robot_test_results/<date-time>/`: a summary, logs, and `drives.csv` with the estimate, actual time and plan deviation for each goal.
 
 ## Tests
 

@@ -41,7 +41,8 @@ build() {
     done
     cd "$WS" || exit 1
     colcon build --base-paths src/mission/first_responder_interfaces src/mission/mission_control \
-        src/nav/navigation_stack/first_responder_navigation src/nav/navigation_stack/navigation_sim         src/nav/navigation_stack/vehicle_calibration || exit 1
+        src/nav/navigation_stack/first_responder_navigation src/nav/navigation_stack/navigation_sim \
+        src/nav/navigation_stack/vehicle_calibration || exit 1
     say "Build done"
 }
 
