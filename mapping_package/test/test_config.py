@@ -83,7 +83,9 @@ def problems_of(call, *args):
 def test_shipped_arena_file_loads():
     arena = load_arena_config(ARENA_YAML)
     assert isinstance(arena, ArenaConfig)
-    assert arena.start_zone in COLOURS and arena.heading_towards in COLOURS
+    assert arena.corner_zones_ccw == ('red', 'yellow', 'blue', 'green')
+    assert arena.premap_start_zone in arena.corner_zones_ccw
+    assert arena.zone_diagonal_m == pytest.approx(math.hypot(1.07, 0.76))
 
 
 def test_shipped_mapping_file_loads():
@@ -102,21 +104,8 @@ def test_shipped_values_have_the_right_types():
     assert type(config.grid.half_size_m) is float
     assert type(config.cloud.stride) is int
     assert type(config.ros.map_frame) is str
-    assert isinstance(config.sheets.yolo_classes, tuple)
-    assert all(isinstance(pair, tuple) and len(pair) == 2 for pair in config.sheets.yolo_classes)
-
-
-def test_shipped_sheet_classes_cover_every_colour():
-    sheets = load_mapping_config(MAPPING_YAML).sheets
-    assert {colour for _, colour in sheets.yolo_classes} == set(COLOURS)
-
-
-def test_colour_of_maps_known_classes_and_ignores_others():
-    sheets = load_mapping_config(MAPPING_YAML).sheets
-    for name, colour in sheets.yolo_classes:
-        assert sheets.colour_of(name) == colour
-    assert sheets.colour_of('standee') is None
-    assert sheets.colour_of('') is None
+    assert type(config.walls.angle_tolerance_deg) is float
+    assert isinstance(load_arena_config(ARENA_YAML).corner_zones_ccw, tuple)
 
 
 def test_configs_are_hashable():
@@ -131,7 +120,7 @@ def test_configs_are_frozen():
     with pytest.raises(dataclasses.FrozenInstanceError):
         config.grid.resolution_m = 1.0
     with pytest.raises(dataclasses.FrozenInstanceError):
-        load_arena_config(ARENA_YAML).start_zone = 'blue'
+        load_arena_config(ARENA_YAML).premap_start_zone = 'blue'
 
 
 def test_loading_accepts_str_and_path():
@@ -197,11 +186,11 @@ def test_bad_mapping_value_is_reported_with_its_full_key(mapping_data, dotted, v
     ('court_length_m', 'ten', 'must be a number'),
     ('court_length_m', 0.5, '> 1.0'),
     ('court_width_m', -7.0, '> 1.0'),
-    ('sheet_size_m', 0, '> 0.0'),
-    ('start_zone', 'purple', 'must be one of red, blue, green, yellow'),
-    ('start_zone', True, 'must be text'),
-    ('start_zone', None, 'must be text'),
-    ('heading_towards', 3, 'must be text'),
+    ('zone_length_m', 0, '> 0.0'),
+    ('zone_width_m', 'wide', 'must be a number'),
+    ('premap_start_zone', 'purple', 'must be one of red, blue, green, yellow'),
+    ('premap_start_zone', True, 'must be text'),
+    ('premap_start_zone', None, 'must be text'),
 ])
 def test_bad_arena_value_is_reported(arena_data, dotted, value, expected):
     err = problems_of(arena_config_from_dict, set_path(arena_data, dotted, value))
@@ -216,54 +205,8 @@ def test_ints_are_accepted_for_float_fields_and_stored_as_float(mapping_data):
 
 
 def test_text_choice_suggests_the_closest_match(arena_data):
-    err = problems_of(arena_config_from_dict, set_path(arena_data, 'start_zone', 'redd'))
+    err = problems_of(arena_config_from_dict, set_path(arena_data, 'premap_start_zone', 'redd'))
     assert "did you mean 'red'" in err.message
-
-
-ALL_FOUR = {'r': 'red', 'b': 'blue', 'g': 'green', 'y': 'yellow'}
-
-
-@pytest.mark.parametrize('value, expected', [
-    ({}, 'non-empty mapping'),
-    (None, 'non-empty mapping'),
-    ('red_sheet', 'non-empty mapping'),
-    ([['r', 'red']], 'non-empty mapping'),
-    ({**ALL_FOUR, 0: 'red'}, "quote a numeric class id"),
-    ({**ALL_FOUR, '': 'red'}, 'must be non-empty'),
-    ({**ALL_FOUR, ' r2': 'red'}, 'leading or trailing spaces'),
-    ({**ALL_FOUR, 'p': 'purple'}, "class 'p' maps to 'purple', must be one of"),
-    ({**ALL_FOUR, 'n': None}, "class 'n' maps to None"),
-    ({**ALL_FOUR, 'gr': 'gren'}, "did you mean 'green'"),
-    ({'r': 'red', 'b': 'blue'}, 'no class maps to green, yellow'),
-])
-def test_bad_yolo_classes_are_reported(mapping_data, value, expected):
-    err = problems_of(
-        mapping_config_from_dict, set_path(mapping_data, 'sheets.yolo_classes', value))
-    assert 'sheets.yolo_classes' in err.message
-    assert expected in err.message
-
-
-def test_yolo_classes_keep_file_order_and_allow_shared_colours(mapping_data):
-    classes = {'r': 'red', 'r_far': 'red', 'b': 'blue', 'g': 'green', 'y': 'yellow'}
-    sheets = mapping_config_from_dict(
-        set_path(mapping_data, 'sheets.yolo_classes', classes)).sheets
-    assert sheets.yolo_classes == tuple(classes.items())
-    assert sheets.colour_of('r_far') == 'red'
-
-
-def test_numeric_class_ids_work_when_quoted(mapping_data):
-    classes = yaml.safe_load("{'0': red, '1': blue, '2': green, '3': yellow}")
-    data = set_path(mapping_data, 'sheets.yolo_classes', classes)
-    assert mapping_config_from_dict(data).sheets.colour_of('2') == 'green'
-
-
-@pytest.mark.parametrize('value, expected', [
-    (0.0, '> 0.0'), (1.0, '< 1.0'), ('high', 'must be a number')])
-def test_bad_min_confidence_is_reported(mapping_data, value, expected):
-    err = problems_of(
-        mapping_config_from_dict, set_path(mapping_data, 'sheets.min_confidence', value))
-    assert 'sheets.min_confidence' in err.message
-    assert expected in err.message
 
 
 @pytest.mark.parametrize('old_key', [
@@ -287,11 +230,6 @@ def test_missing_section_is_reported(mapping_data):
     assert 'walls: missing' in problems_of(mapping_config_from_dict, data).message
 
 
-def test_missing_sheets_section_is_reported(mapping_data):
-    err = problems_of(mapping_config_from_dict, del_path(mapping_data, 'sheets'))
-    assert 'sheets: missing' in err.message
-
-
 def test_unknown_key_is_rejected_with_a_suggestion(mapping_data):
     data = del_path(mapping_data, 'grid.resolution_m')
     data['grid']['resoluton_m'] = 0.05
@@ -311,8 +249,8 @@ def test_unknown_section_is_rejected(mapping_data):
 
 
 def test_unknown_arena_key_is_rejected(arena_data):
-    err = problems_of(arena_config_from_dict, set_path(arena_data, 'start_zones', 'red'))
-    assert "start_zones: unknown key (did you mean 'start_zone'?)" in err.message
+    err = problems_of(arena_config_from_dict, set_path(arena_data, 'premap_start_zones', 'red'))
+    assert "premap_start_zones: unknown key (did you mean 'premap_start_zone'?)" in err.message
 
 
 def test_non_string_key_does_not_crash_the_loader(mapping_data):
@@ -321,7 +259,7 @@ def test_non_string_key_does_not_crash_the_loader(mapping_data):
     assert 'grid.5: unknown key' in problems_of(mapping_config_from_dict, data).message
 
 
-@pytest.mark.parametrize('section', ['grid', 'robot', 'ros', 'sheets'])
+@pytest.mark.parametrize('section', ['grid', 'robot', 'ros', 'walls'])
 @pytest.mark.parametrize('bad', [5, 'text', None, [1, 2]])
 def test_section_that_is_not_a_mapping_is_reported(mapping_data, section, bad):
     err = problems_of(mapping_config_from_dict, set_path(mapping_data, section, bad))
@@ -359,7 +297,6 @@ def test_error_names_the_file_and_has_a_hint():
     ('grid.p_min', 0.4, 'p_min (0.4) must be below p_free'),
     ('grid.p_occupied', 0.99, 'p_occupied (0.99) must be below p_max'),
     ('walls.size_warn_m', 0.2, 'size_warn_m (0.2) must be below size_error_m'),
-    ('landmarks.sheet_min_area_frac', 2.0, 'sheet_min_area_frac (2.0) must be below'),
     ('visibility.fov_margin_deg', 60.0, 'fov_margin_deg (60.0) must be below half of hfov_deg'),
 ])
 def test_mapping_cross_checks(mapping_data, dotted, value, expected):
@@ -384,31 +321,66 @@ def test_cross_check_is_skipped_when_a_value_is_invalid(mapping_data):
     assert err.message.startswith('1 problem found')
 
 
-def test_arena_heading_must_differ_from_start(arena_data):
-    data = set_path(arena_data, 'heading_towards', arena_data['start_zone'])
-    assert 'must differ from start_zone' in problems_of(arena_config_from_dict, data).message
-
-
 def test_arena_length_must_not_be_below_width(arena_data):
     data = set_path(set_path(arena_data, 'court_length_m', 7.0), 'court_width_m', 10.0)
     assert 'the length is the long side' in problems_of(arena_config_from_dict, data).message
 
 
-def test_arena_sheet_must_fit(arena_data):
-    data = set_path(arena_data, 'sheet_size_m', 4.0)
-    assert 'sheet_size_m (4.0) must be below half' in problems_of(
+def test_arena_zone_must_fit(arena_data):
+    data = set_path(arena_data, 'zone_length_m', 4.0)
+    assert 'zone_length_m (4.0) must be below half' in problems_of(
         arena_config_from_dict, data).message
 
 
+def test_arena_zone_length_must_not_be_below_width(arena_data):
+    data = set_path(set_path(arena_data, 'zone_length_m', 0.7), 'zone_width_m', 0.9)
+    assert 'zone_length_m (0.7) must not be below zone_width_m' in problems_of(
+        arena_config_from_dict, data).message
+
+
+@pytest.mark.parametrize('value, expected', [
+    ('red', 'must be a list of the four zone colours'),
+    (None, 'must be a list of the four zone colours'),
+    ({'red': 1}, 'must be a list of the four zone colours'),
+    (['red', 'yellow', 'blue'], 'exactly once'),
+    (['red', 'yellow', 'blue', 'green', 'red'], 'exactly once'),
+    (['red', 'red', 'blue', 'green'], 'exactly once'),
+    (['red', 'yellow', 'blue', 'purple'], "unknown colour 'purple'"),
+    (['red', 'yelow', 'blue', 'green'], "did you mean 'yellow'"),
+    (['red', 'yellow', 'blue', 3], 'unknown colour 3'),
+])
+def test_bad_corner_zones_are_reported(arena_data, value, expected):
+    err = problems_of(arena_config_from_dict, set_path(arena_data, 'corner_zones_ccw', value))
+    assert 'corner_zones_ccw' in err.message
+    assert expected in err.message
+
+
+@pytest.mark.parametrize('order', [
+    ['red', 'yellow', 'blue', 'green'], ['blue', 'green', 'red', 'yellow'],
+    ['green', 'blue', 'yellow', 'red']])
+def test_any_order_of_the_four_colours_is_accepted(arena_data, order):
+    assert arena_config_from_dict(
+        set_path(arena_data, 'corner_zones_ccw', order)).corner_zones_ccw == tuple(order)
+
+
 @pytest.mark.parametrize('start', COLOURS)
-@pytest.mark.parametrize('heading', COLOURS)
-def test_every_valid_colour_pair_is_accepted_or_only_equal_pairs_rejected(
-        arena_data, start, heading):
-    data = set_path(set_path(arena_data, 'start_zone', start), 'heading_towards', heading)
-    if start == heading:
-        problems_of(arena_config_from_dict, data)
-    else:
-        assert arena_config_from_dict(data).heading_towards == heading
+def test_every_colour_is_a_valid_premap_start(arena_data, start):
+    data = set_path(arena_data, 'premap_start_zone', start)
+    assert arena_config_from_dict(data).premap_start_zone == start
+
+
+@pytest.mark.parametrize('old_key', ['sheet_size_m', 'start_zone', 'heading_towards'])
+def test_removed_arena_keys_are_rejected(arena_data, old_key):
+    err = problems_of(arena_config_from_dict, set_path(arena_data, old_key, 'red'))
+    assert f'{old_key}: unknown key' in err.message
+
+
+@pytest.mark.parametrize('dotted', [
+    'sheets', 'landmarks.sheet_min_points', 'landmarks.sheet_min_area_frac',
+    'landmarks.sheet_max_area_frac', 'landmarks.heading_correction_warn_deg'])
+def test_removed_mapping_keys_are_rejected(mapping_data, dotted):
+    err = problems_of(mapping_config_from_dict, set_path(mapping_data, dotted, 1))
+    assert f'{dotted}: unknown key' in err.message
 
 
 def test_check_compatible_rejects_a_grid_smaller_than_the_court_diagonal(mapping_data):
@@ -472,10 +444,10 @@ def test_tab_indentation_is_reported_as_yaml_error(tmp_path):
 
 
 def test_duplicate_key_is_rejected_not_silently_overridden(tmp_path):
-    text = ARENA_YAML.read_text() + 'start_zone: blue\n'
+    text = ARENA_YAML.read_text() + 'premap_start_zone: blue\n'
     err = problems_of(load_arena_config, write(tmp_path, text))
     assert 'duplicate key' in err.message
-    assert 'start_zone' in err.message
+    assert 'premap_start_zone' in err.message
 
 
 def test_duplicate_key_inside_a_section_is_rejected(tmp_path):
@@ -507,25 +479,25 @@ def test_windows_line_endings_are_accepted(tmp_path):
 
 @pytest.mark.parametrize('literal', ['.nan', '.inf', '-.inf'])
 def test_yaml_nan_and_inf_are_rejected(tmp_path, literal):
-    text = ARENA_YAML.read_text().replace('court_width_m: 7.0', f'court_width_m: {literal}')
+    text = ARENA_YAML.read_text().replace('court_width_m: 6.25', f'court_width_m: {literal}')
     err = problems_of(load_arena_config, write(tmp_path, text))
     assert 'court_width_m' in err.message and 'finite' in err.message
 
 
 def test_yaml_yes_and_no_are_not_mistaken_for_text(tmp_path):
-    text = ARENA_YAML.read_text().replace('start_zone: red', 'start_zone: yes')
+    text = ARENA_YAML.read_text().replace('premap_start_zone: red', 'premap_start_zone: yes')
     err = problems_of(load_arena_config, write(tmp_path, text))
-    assert 'start_zone: must be text' in err.message
+    assert 'premap_start_zone: must be text' in err.message
 
 
 def test_yaml_anchor_and_merge_keys_still_work(tmp_path):
     text = (
-        'base: &base {court_length_m: 10.0, court_width_m: 7.0, sheet_size_m: 1.0}\n'
+        'base: &base {court_length_m: 10.2, court_width_m: 6.25, zone_length_m: 1.07}\n'
         'extra: 1\n')
     # merge keys are allowed by the loader; the schema then rejects the unknown keys
     err = problems_of(load_arena_config, write(tmp_path, text))
     assert 'base: unknown key' in err.message
-    assert 'start_zone: missing' in err.message
+    assert 'premap_start_zone: missing' in err.message
 
 
 def test_yaml_loader_cannot_run_python(tmp_path):

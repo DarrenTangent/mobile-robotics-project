@@ -62,7 +62,6 @@ __all__ = [
     'MappingConfig',
     'RobotConfig',
     'RosConfig',
-    'SheetsConfig',
     'VisibilityConfig',
     'WallsConfig',
     'arena_config_from_dict',
@@ -72,8 +71,7 @@ __all__ = [
     'mapping_config_from_dict',
 ]
 
-# The four coloured corner sheets.  Also the only valid sheet labels: every
-# YOLO class in ``sheets.yolo_classes`` maps to one of these.
+# The colours of the four corner zones (the coloured sheets on the floor).
 COLOURS = ('red', 'blue', 'green', 'yellow')
 
 _HINT = (
@@ -237,41 +235,27 @@ def _parse(cls: type, data: Any, source: Any) -> Any:
     return obj
 
 
-def _parse_yolo_classes(value: Any) -> Tuple[Tuple[str, str], ...]:
+def _parse_corner_zones(value: Any) -> Tuple[str, ...]:
     """
-    Check the YOLO class name to sheet colour map.
+    Check the corner zone colours, listed counter-clockwise from the map origin.
 
-    Input:   the YAML mapping, e.g. ``{red_sheet: red, blue_sheet: blue}``.
-    Output:  ``((class_name, colour), ...)`` in file order.  A tuple of pairs,
-             not a dict, so the frozen config stays hashable.
-    Errors:  ``_Invalid`` if it is not a non-empty mapping, a class name is
-             not text, a colour is not one of ``COLOURS``, or a colour has no
-             class (every corner sheet must be detectable).  Several classes
-             may share one colour.
+    Input:   the YAML list, e.g. ``[red, yellow, blue, green]``.
+    Output:  the four colours as a tuple, in file order.
+    Errors:  ``_Invalid`` unless it is a list of the four colours in
+             ``COLOURS``, each exactly once.
     """
-    if not isinstance(value, Mapping) or not value:
-        raise _Invalid(
-            f'must be a non-empty mapping of YOLO class name to colour, got {_show(value)}')
-    pairs = []
-    for name, colour in value.items():
-        if not isinstance(name, str):
-            raise _Invalid(
-                f'class name {_show(name)} must be text; quote a numeric class id, '
-                f"e.g. '0': red")
-        if not name or name != name.strip():
-            raise _Invalid(
-                f'class name {_show(name)} must be non-empty without leading or trailing spaces')
+    if isinstance(value, (str, bytes)) or not isinstance(value, (list, tuple)):
+        raise _Invalid(f'must be a list of the four zone colours, got {_show(value)}')
+    for colour in value:
         if colour not in COLOURS:
             raise _Invalid(
-                "class '{}' maps to {}, must be one of {}{}".format(
-                    name, _show(colour), ', '.join(COLOURS), _suggest(colour, COLOURS)))
-        pairs.append((name, colour))
-    used = {colour for _, colour in pairs}
-    missing = [colour for colour in COLOURS if colour not in used]
-    if missing:
+                'unknown colour {}, must be one of {}{}'.format(
+                    _show(colour), ', '.join(COLOURS),
+                    _suggest(colour, COLOURS) if isinstance(colour, str) else ''))
+    if len(value) != len(COLOURS) or len(set(value)) != len(COLOURS):
         raise _Invalid(
-            f"no class maps to {', '.join(missing)}; every corner sheet colour needs a class")
-    return tuple(pairs)
+            f'must name each of {", ".join(COLOURS)} exactly once, got {_show(value)}')
+    return tuple(value)
 
 
 # ------------------------------------------------------------------- schema
@@ -327,27 +311,6 @@ class CloudConfig:
 
 
 @dataclasses.dataclass(frozen=True)
-class SheetsConfig:
-    """Which YOLO detections are corner sheets, and how sure YOLO must be."""
-
-    yolo_classes: Tuple[Tuple[str, str], ...] = _f(parser=_parse_yolo_classes)
-    min_confidence: float = _f(gt=0.0, lt=1.0)
-
-    def colour_of(self, class_name: str) -> str | None:
-        """
-        Return the sheet colour for a YOLO class name.
-
-        Input:  the class name exactly as the detector reports it.
-        Output: one of ``COLOURS``, or None when the class is not a sheet
-                (a standee, for example).
-        """
-        for name, colour in self.yolo_classes:
-            if name == class_name:
-                return colour
-        return None
-
-
-@dataclasses.dataclass(frozen=True)
 class WallsConfig:
     """Wall fitting and the checks on the fitted court."""
 
@@ -356,6 +319,7 @@ class WallsConfig:
     min_inliers: int = _f(ge=3, le=1_000_000)
     size_warn_m: float = _f(gt=0.0, le=5.0)
     size_error_m: float = _f(gt=0.0, le=5.0)
+    angle_tolerance_deg: float = _f(gt=0.0, le=45.0)
 
     def _cross_check(self) -> list[str]:
         if self.size_warn_m >= self.size_error_m:
@@ -370,25 +334,11 @@ class WallsConfig:
 
 @dataclasses.dataclass(frozen=True)
 class LandmarksConfig:
-    """Finding the corner sheets and the obstacles in the premap."""
+    """Finding the obstacles in the premap."""
 
     wall_exclusion_band_m: float = _f(ge=0.0, le=1.0)
     min_obstacle_area_m2: float = _f(gt=0.0, le=10.0)
     cone_max_size_m: float = _f(gt=0.0, le=5.0)
-    sheet_min_points: int = _f(ge=1, le=1_000_000)
-    sheet_min_area_frac: float = _f(gt=0.0, le=5.0)
-    sheet_max_area_frac: float = _f(gt=0.0, le=5.0)
-    heading_correction_warn_deg: float = _f(gt=0.0, le=45.0)
-
-    def _cross_check(self) -> list[str]:
-        if self.sheet_min_area_frac >= self.sheet_max_area_frac:
-            return [
-                (
-                    f'sheet_min_area_frac ({self.sheet_min_area_frac}) must be below '
-                    f'sheet_max_area_frac ({self.sheet_max_area_frac})'
-                )
-            ]
-        return []
 
 
 @dataclasses.dataclass(frozen=True)
@@ -445,7 +395,6 @@ class MappingConfig:
     robot: RobotConfig
     grid: GridConfig
     cloud: CloudConfig
-    sheets: SheetsConfig
     walls: WallsConfig
     landmarks: LandmarksConfig
     visibility: VisibilityConfig
@@ -455,26 +404,40 @@ class MappingConfig:
 
 @dataclasses.dataclass(frozen=True)
 class ArenaConfig:
-    """The court and the competition-day choices, as loaded from ``arena.yaml``."""
+    """
+    The court, its corner zones and the premap start, as loaded from ``arena.yaml``.
+
+    The map frame is fixed to the court: origin at the corner of
+    ``corner_zones_ccw[0]``, x along the long wall towards the corner of
+    ``corner_zones_ccw[1]``, y along the short wall towards
+    ``corner_zones_ccw[3]``.
+    """
 
     court_length_m: float = _f(gt=1.0, le=100.0)
     court_width_m: float = _f(gt=1.0, le=100.0)
-    sheet_size_m: float = _f(gt=0.0, le=5.0)
-    start_zone: str = _f(choices=COLOURS)
-    heading_towards: str = _f(choices=COLOURS)
+    zone_length_m: float = _f(gt=0.0, le=5.0)
+    zone_width_m: float = _f(gt=0.0, le=5.0)
+    corner_zones_ccw: Tuple[str, ...] = _f(parser=_parse_corner_zones)
+    premap_start_zone: str = _f(choices=COLOURS)
+
+    @property
+    def zone_diagonal_m(self) -> float:
+        """Diagonal of one corner zone, metres: the farthest a point in it is from its corner."""
+        return math.hypot(self.zone_length_m, self.zone_width_m)
 
     def _cross_check(self) -> list[str]:
         problems = []
-        if self.heading_towards == self.start_zone:
-            problems.append(
-                f"heading_towards must differ from start_zone (both are '{self.start_zone}')")
         if self.court_length_m < self.court_width_m:
             problems.append(
                 f'court_length_m ({self.court_length_m}) must not be below court_width_m '
                 f'({self.court_width_m}); the length is the long side')
-        if self.sheet_size_m >= self.court_width_m / 2.0:
+        if self.zone_length_m < self.zone_width_m:
             problems.append(
-                f'sheet_size_m ({self.sheet_size_m}) must be below half of '
+                f'zone_length_m ({self.zone_length_m}) must not be below zone_width_m '
+                f'({self.zone_width_m}); the length is the long side')
+        if self.zone_length_m >= self.court_width_m / 2.0:
+            problems.append(
+                f'zone_length_m ({self.zone_length_m}) must be below half of '
                 f'court_width_m ({self.court_width_m / 2.0})')
         return problems
 

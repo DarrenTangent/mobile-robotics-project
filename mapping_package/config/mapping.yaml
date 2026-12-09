@@ -35,19 +35,6 @@ cloud:
   max_range_m: 8.0         # [TUNE] ignore points farther than this (stereo depth gets noisy)
   obstacle_z_min_m: 0.05   # [TUNE] points this high above the floor or more are obstacles (no upper limit: the map is 2D); keep above floor noise
 
-# --------------------------------------------------------------- sheets
-# Corner sheets are found by the YOLO model, not from the point cloud.
-sheets:
-  # YOLO class name -> sheet colour. Every colour needs at least one class;
-  # classes not listed (standees, for example) are ignored. Quote numeric ids ('0': red).
-  # [CHECK] placeholder names: copy the exact class names from the YOLO model.
-  yolo_classes:
-    red_sheet: red
-    blue_sheet: blue
-    green_sheet: green
-    yellow_sheet: yellow
-  min_confidence: 0.5      # [TUNE] ignore sheet detections below this YOLO confidence
-
 # ---------------------------------------------------------------- walls
 walls:
   ransac_threshold_m: 0.05 # [TUNE] a point within this distance of a line counts as part of the wall
@@ -55,18 +42,13 @@ walls:
   min_inliers: 50          # fewest points a wall needs to be accepted
   size_warn_m: 0.03        # [TUNE] fitted court size differs from arena.yaml by more than this: warning
   size_error_m: 0.10       # [TUNE] ... by more than this: error (usually drift)
+  angle_tolerance_deg: 3.0 # [TUNE] walls must be parallel or square to each other within this
 
 # ------------------------------------------------------------ landmarks
 landmarks:
   wall_exclusion_band_m: 0.15      # ignore occupied cells this close to a wall when finding obstacles
   min_obstacle_area_m2: 0.01       # smaller blobs are noise, not obstacles
   cone_max_size_m: 0.45            # [CHECK] measure the real cones and boxes; obstacles no wider than this are labelled cones, others boxes
-  # The three sheet_ keys below describe point-cloud colour patches, which YOLO replaced.
-  # Nothing reads them yet; they are replaced when landmarks.py is written.
-  sheet_min_points: 30             # fewest points a coloured patch needs to count as a sheet
-  sheet_min_area_frac: 0.4         # patch area must be at least this fraction of sheet_size_m squared
-  sheet_max_area_frac: 1.6         # ... and at most this fraction
-  heading_correction_warn_deg: 10.0 # warn if the declared heading is this far from a wall direction
 
 # ----------------------------------------------------------- visibility
 visibility:

@@ -1,28 +1,32 @@
 # Arena settings for the mapping package.
 #
-# Change start_zone and heading_towards after the start-zone draw.
-# Measure the court with a tape before the first premap: the two court
-# values below are PLACEHOLDERS taken from the scoring sheet ("about 7 m x 10 m").
+# The map frame is fixed to the court, so it is the same whichever zone the
+# premap drive or the run starts from:
+#   origin  the court corner inside the zone listed first in corner_zones_ccw;
+#   x axis  along the long wall, towards the corner of the second zone;
+#   y axis  along the short wall, towards the corner of the fourth zone.
+# Never change corner_zones_ccw after a premap has been processed: the map,
+# landmarks and viewpoints are all expressed in this frame.
 #
 # Every key is required.  Unknown keys are rejected, so a typo cannot be
 # silently ignored.
 
-# Long side of the court, wall to wall, in metres.  PLACEHOLDER: measure it.
-court_length_m: 10.0
+# Long side of the court, wall to wall, in metres.  Measured 2026-12-09.
+court_length_m: 10.2
 
-# Short side of the court, wall to wall, in metres.  PLACEHOLDER: measure it.
-court_width_m: 7.0
+# Short side of the court, wall to wall, in metres.  Measured 2026-12-09.
+court_width_m: 6.25
 
-# Edge length of each square coloured corner sheet, in metres.  The rules say
-# about 1 m.  PLACEHOLDER: measure one sheet.
-sheet_size_m: 1.0
+# Size of each coloured corner zone sheet, in metres.  Measured 2026-12-09
+# (76 cm x 107 cm).  Which side lies along which wall is not needed.
+zone_length_m: 1.07
+zone_width_m: 0.76
 
-# Colour of the sheet the car starts on.  The map origin is the centre of
-# this sheet.  One of: red, blue, green, yellow.
-start_zone: red
+# The four zone colours, counter-clockwise seen from above, starting at the
+# map origin.  The first two must be joined by a long wall: the wall fit
+# checks this and stops with an error if the layout does not match.
+corner_zones_ccw: [red, yellow, blue, green]
 
-# The map x axis points from the start sheet towards the sheet of this
-# colour, rounded to the nearest wall direction.  Pick a colour on the same
-# long or short wall as the start sheet, and tell the organisers the same
-# heading.  Must differ from start_zone.
-heading_towards: green
+# The zone the premap drive starts from.  The car must start inside it: the
+# fitted corner nearest the start is taken to be this zone's corner.
+premap_start_zone: red

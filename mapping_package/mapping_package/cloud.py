@@ -24,10 +24,6 @@ The map is 2D, so there is no upper height limit: anything at or above
 low ceiling or overhead fitting seen by the camera, which would become a
 phantom obstacle; ``max_range_m`` limits how far away that can happen.
 
-Corner sheets are not found here.  The YOLO model detects them (colour and
-image position), and the premap builder turns those detections into map
-positions.  Colour is therefore not read from the cloud.
-
 Pure numpy, no ROS.  ``cloud_msg.py`` reads the ``PointCloud2`` bytes.
 
 Frame assumption (the caller must supply points in this frame)
