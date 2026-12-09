@@ -33,7 +33,18 @@ On Foxy the watchdog reads `cmd_vel_nav` directly:
 controller / recoveries -> cmd_vel_nav -> localisation_watchdog (smoothing + stop box + health checks) -> car
 ```
 
-- **Smoothing:** speed ramps at `speeds.max_accel` / `max_decel` and is capped at `max_linear_vel`. The ratio of steering to speed is kept, so a car still ramping up follows the same arc the controller asked for. Safety stops are immediate, never ramped.
+- **Throttle steps:** `car_control` has no in-between speeds, only steps: stop, 104 for 0.1–0.5 m/s and 105 for 0.5–1.0 m/s (`speeds.throttle_steps`). So the watchdog sends whole steps instead of a ramp:
+  - The car starts at 104 at once.
+  - It goes up to 105 only after the controller has wanted it for `step_up_delay` (0.5 s), so a short straight between turns doesn't cause a burst of 105 then 104.
+  - Slowing down and stopping happen at once.
+  - At 105, commands up to `step_hysteresis` (0.05 m/s) below 0.5 stay at 105, so the throttle doesn't flicker while the controller hovers near the boundary.
+  - It never sends 0–0.1 m/s, where the driver keeps its last throttle.
+  - Speed is capped at `max_linear_vel`. Set `throttle_steps: [0.0]` to get the old `max_accel` / `max_decel` ramp back.
+- **Steering:** the curvature (steering ÷ speed) is kept whatever speed is sent, so the car follows the controller's arc. It goes through a `steering_time_constant` (0.1 s) low-pass so the controller's 20 Hz wobble doesn't shake the servo. When the car is standing still there is no lag.
+- **Fewer needless stops:**
+  - A too-uncertain pose has to last `pose_grace` (0.3 s) before it stops the car. One noisy message doesn't; a stale or malformed pose stops it at once.
+  - After any safety stop, the car waits `resume_delay` (0.3 s) of all-clear before moving again, so a flickering check gives one stop instead of stop-go-stop.
+  - Safety stops are never delayed or ramped.
 - **Stop box:** at most the same polygon as Humble's `PolygonStop`: the footprint extended `stop_front_extension` (0.30 m) forward. Only points within the **braking distance at the current speed** plus 5 cm past the bumper count, and never less than 10 cm. That's about 0.30 m at full speed and about 0.10 m when crawling, so a slow car can still turn away from something close ahead instead of freezing next to it. The car stops while **more than 3** camera points between 5 cm and 1.5 m above `base_link` count. Points are moved into `base_link` with TF. If that transform is missing, the cloud counts as stale and the car stops.
 - **CPU:** the watchdog uses every 4th point (`cloud_stride`). If the full ZED cloud is too heavy for the Jetson, point `cloud_topic` at a downsampled cloud.
 

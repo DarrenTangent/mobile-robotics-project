@@ -8,8 +8,8 @@ if commands stop arriving mid-drive, because the car driver holds the last
 command.
 
 On Foxy (no velocity_smoother, no collision_monitor) it also smooths the
-commands and stops for points inside the stop box (parameters `smooth`,
-`stop_box_enabled`). The decision logic is in gate.py. Runs on Foxy and Humble.
+commands (throttle steps and steering, for car_control's stepped throttle) and
+stops for points inside the stop box (parameters `smooth`, `stop_box_enabled`). The decision logic is in gate.py. Runs on Foxy and Humble.
 """
 
 from typing import Optional
@@ -41,6 +41,12 @@ class LocalisationWatchdog(Node):
             ("max_velocity", 0.0),
             ("max_accel", 0.0),
             ("max_decel", 0.0),
+            ("speed_steps", [0.0]),           # car_control's throttle-step boundaries (m/s); [0.0] = continuous
+            ("step_up_delay", 0.0),
+            ("step_hysteresis", 0.0),
+            ("steering_time_constant", 0.0),
+            ("pose_grace", 0.0),
+            ("resume_delay", 0.0),
             ("stop_box_enabled", False),
             ("stop_box", [0.0]),
             ("stop_max_points", 3),
@@ -63,6 +69,10 @@ class LocalisationWatchdog(Node):
             max_velocity=p["max_velocity"] if p["smooth"] else 0.0,
             max_accel=p["max_accel"] if p["smooth"] else 0.0,
             max_decel=p["max_decel"] if p["smooth"] else 0.0,
+            speed_steps=[float(b) for b in p["speed_steps"] if b > 0] if p["smooth"] else [],
+            step_up_delay=p["step_up_delay"], step_hysteresis=p["step_hysteresis"],
+            steering_time_constant=p["steering_time_constant"] if p["smooth"] else 0.0,
+            pose_grace=p["pose_grace"], resume_delay=p["resume_delay"],
             stop_box=stop_box, stop_max_points=p["stop_max_points"],
             stop_min_height=p["stop_min_height"], stop_max_height=p["stop_max_height"],
             stop_bumper_x=p["stop_bumper_x"], stop_latency=p["stop_latency"], stop_decel=p["stop_decel"],
@@ -91,8 +101,13 @@ class LocalisationWatchdog(Node):
         self.create_subscription(Twist, p["cmd_in_topic"], self._on_cmd, 10)
         self.pub = self.create_publisher(Twist, p["cmd_out_topic"], 10)
         self.create_timer(1.0 / p["stop_rate"], self._on_timer)
+        g = self.gate.s
         self.get_logger().info(
-            f"smoothing {'on' if self.gate.smoothing else 'off'}, stop box {'on' if stop_box else 'off'}")
+            f"smoothing {'on' if self.gate.smoothing else 'off'}"
+            + (f" (throttle steps at {g.speed_steps} m/s, up every {g.step_up_delay:g} s)" if g.speed_steps else "")
+            + (f", steering filter {g.steering_time_constant:g} s" if g.steering_time_constant > 0 else "")
+            + f", stop box {'on' if stop_box else 'off'}"
+            + f", pose grace {g.pose_grace:g} s, resume after {g.resume_delay:g} s")
 
     def _now(self) -> float:
         return self.get_clock().now().nanoseconds * 1e-9

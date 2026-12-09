@@ -18,6 +18,28 @@ launch file's `own_filters`, default on for Foxy):
     at max_accel / max_decel and the commanded curvature (angular / linear) is
     kept, so a slower car still follows the controller's arc and never turns
     tighter than the controller asked. Safety stops are never ramped.
+
+Throttle steps (speed_steps set, forward only): car_control has no speeds in
+between, only throttle steps (stop, 104 for 0.1-0.5 m/s, 105 for 0.5-1.0 m/s),
+so a ramp does nothing useful and a command near a step boundary makes the
+throttle flicker. Instead:
+  - speed-ups go one step at a time, at most once every `step_up_delay` s, and
+    only while the controller still wants the faster step;
+  - slow-downs and stops happen at once;
+  - a command less than `step_hysteresis` below the current step's boundary
+    keeps the current step (no flicker on the boundary);
+  - every moving command lands inside a step, never in the driver's 0-0.1 m/s
+    "keep the last throttle" gap.
+
+Steering (steering_time_constant > 0): the curvature goes through a low-pass
+filter, so 20 Hz wobble from the controller does not shake the servo. It is
+reset when the car is stopped, so a start uses the controller's steering at once.
+
+Fewer needless stops:
+  - pose_grace: a too-uncertain pose has to last this long before it stops the
+    car (one noisy message does not). Stale or malformed poses stop it at once;
+  - resume_delay: after any safety stop the car waits this long with everything
+    healthy before moving again, so it does not stop-go-stop on a flickering check.
 """
 
 from __future__ import annotations
@@ -64,6 +86,14 @@ class GateSettings:
     stop_decel: float = 0.0        # m/s^2; 0 = fixed box
     stop_margin: float = 0.05      # m
     stop_min_extension: float = 0.10  # m past the bumper
+    # Throttle steps (see the module docstring). Empty = continuous speeds (ramp).
+    speed_steps: list = field(default_factory=list)  # m/s, ascending: where the driver's throttle step changes
+    step_up_delay: float = 0.0     # s between speed-ups by one step
+    step_hysteresis: float = 0.0   # m/s below a boundary that still keeps the faster step
+    step_inset: float = 0.01       # m/s: sent speeds stay this far inside a step, never on a boundary
+    steering_time_constant: float = 0.0  # s, low-pass on curvature; 0 = off
+    pose_grace: float = 0.0        # s a too-uncertain pose may last before stopping
+    resume_delay: float = 0.0      # s healthy after a safety stop before moving again
 
 
 def points_in_polygon(xy: np.ndarray, polygon) -> np.ndarray:
@@ -144,15 +174,30 @@ class Gate:
         self.curvature = 0.0
         self.in_box = 0
         self.hit_x = None  # x of the points in the full box (speed-dependent mode)
+        self.pose_bad_since = None   # when the pose became too uncertain (pose_grace)
+        self.problem_time = None     # last time a check failed (resume_delay)
+        self.last_problem = None
+        self.throttle_step = 0       # step in use: 0 stopped, k = between speed_steps[k-1] and speed_steps[k]
+        self.faster_since = None     # since when the controller has wanted a faster step
 
     def problem(self, now: float, v: float | None = None) -> str | None:
         """Why the car must not move, or None. v: the linear speed about to be sent;
-        the stop box blocks only forward motion (v > 0). v None (reporting) includes it."""
+        the stop box blocks only forward motion (v > 0). v None (reporting) includes it.
+        After a failed check the car stays stopped for resume_delay."""
+        raw = self._check(now, v)
+        if raw:
+            self.problem_time, self.last_problem = now, raw
+            return raw
+        if self.problem_time is not None and now - self.problem_time < self.s.resume_delay:
+            return f"waiting {self.s.resume_delay:g} s after: {self.last_problem}"
+        return None
+
+    def _check(self, now: float, v: float | None) -> str | None:
         if self.pose_time is None:
             return self.pose_issue
         if now - self.pose_time > self.s.pose_timeout:
             return f"pose is {now - self.pose_time:.1f} s old"
-        if self.pose_issue:
+        if self.pose_issue and not self._in_pose_grace(now):
             return self.pose_issue
         if self.s.cloud_timeout > 0:
             if self.cloud_time is None:
@@ -168,6 +213,15 @@ class Gate:
     def on_pose(self, now: float, cov) -> None:
         self.pose_time = now
         self.pose_issue = pose_problem(cov, self.s.max_xy_std, self.s.max_yaw_std)
+        if self.pose_issue is None:
+            self.pose_bad_since = None
+        elif self.pose_bad_since is None:
+            self.pose_bad_since = now
+
+    def _in_pose_grace(self, now: float) -> bool:
+        """A too-uncertain pose is tolerated for pose_grace; a malformed one never is."""
+        return (self.pose_issue != "covariance malformed" and self.pose_bad_since is not None
+                and now - self.pose_bad_since < self.s.pose_grace)
 
     def on_cloud(self, now: float, in_box: int = 0, hit_x=None) -> None:
         """A cloud arrived; in_box = count_in_box(...), hit_x = box_hits(...) when the stop box is on."""
@@ -206,11 +260,13 @@ class Gate:
     # ------------------------------------------------------------------ smoothing
     @property
     def smoothing(self) -> bool:
-        return self.s.max_accel > 0
+        return self.s.max_accel > 0 or bool(self.s.speed_steps) or self.s.steering_time_constant > 0
 
     def _send(self, now: float, out: tuple[float, float]) -> tuple[float, float]:
         self.last_sent = out
         self.step_time = now
+        if out[0] <= 0:
+            self.throttle_step, self.faster_since = 0, None
         return out
 
     def _smoothed(self, now: float, cmd: tuple[float, float]) -> tuple[float, float]:
@@ -219,14 +275,53 @@ class Gate:
         v_target, w_target = cmd
         if self.s.max_velocity > 0:
             v_target = max(-self.s.max_velocity, min(self.s.max_velocity, v_target))
-        if abs(v_target) > 1e-3:
-            self.curvature = w_target / cmd[0] if abs(cmd[0]) > 1e-3 else self.curvature
         v0 = self.last_sent[0]
         # A long pause counts as one control period, so a restart still ramps from zero.
         dt = 0.0 if self.step_time is None else min(max(now - self.step_time, 0.0), 0.1)
-        speeding_up = abs(v_target) > abs(v0) and v_target * v0 >= 0
-        step = (self.s.max_accel if speeding_up else (self.s.max_decel or self.s.max_accel)) * dt
-        v = v0 + max(-step, min(step, v_target - v0))
+        self._steer(dt, w_target / cmd[0] if abs(v_target) > 1e-3 and abs(cmd[0]) > 1e-3 else None)
+        if self.s.speed_steps and v0 >= 0 and v_target >= 0:
+            v = self._stepped(now, v_target)
+        elif self.s.speed_steps and v0 > 0:
+            v = 0.0  # forward to reverse: stop first, then reverse from zero
+        elif self.s.max_accel > 0:
+            speeding_up = abs(v_target) > abs(v0) and v_target * v0 >= 0
+            step = (self.s.max_accel if speeding_up else (self.s.max_decel or self.s.max_accel)) * dt
+            v = v0 + max(-step, min(step, v_target - v0))
+        else:
+            v = v_target
         if abs(v) < 1e-6:
             return ZERO
         return (v, self.curvature * v)
+
+    def _steer(self, dt: float, wanted) -> None:
+        """Low-pass the curvature toward the controller's (None: keep it). Stopped: no lag."""
+        if wanted is None:
+            return
+        tau = self.s.steering_time_constant
+        if tau > 0 and self.last_sent != ZERO:
+            self.curvature += dt / (tau + dt) * (wanted - self.curvature)
+        else:
+            self.curvature = wanted
+
+    def _stepped(self, now: float, v_target: float) -> float:
+        """Forward speed to send with a stepped throttle (see the module docstring)."""
+        steps, inset = self.s.speed_steps, self.s.step_inset
+        if v_target <= 0:
+            self.throttle_step, self.faster_since = 0, None
+            return 0.0
+        wanted = max(1, sum(1 for b in steps if b <= v_target))
+        step = max(self.throttle_step, 1)   # a start goes straight to the lowest step
+        if wanted > step:
+            if self.faster_since is None:
+                self.faster_since = now
+            if now - self.faster_since >= self.s.step_up_delay:
+                step += 1
+                self.faster_since = now if wanted > step else None
+        else:
+            self.faster_since = None
+            while step > wanted and v_target < steps[step - 1] - self.s.step_hysteresis:
+                step -= 1
+        self.throttle_step = step
+        low = steps[step - 1] + inset
+        high = steps[step] - inset if step < len(steps) else math.inf
+        return min(max(v_target, low), high)

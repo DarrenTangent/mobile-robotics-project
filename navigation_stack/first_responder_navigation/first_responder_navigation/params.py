@@ -207,6 +207,9 @@ def validate(params: dict, robot: dict, start_zone: str, zones: dict) -> list[st
            lcm["inflation_layer"]["cost_scaling_factor"]}
     if len(csf) != 1:
         errors.append("RPP inflation_cost_scaling_factor must equal both inflation layers' cost_scaling_factor")
+    steps = [b for b in s.get("throttle_steps", [0.0]) if b > 0]
+    if steps and steps != sorted(set(steps)):
+        errors.append("speeds.throttle_steps must be ascending (m/s); [0.0] for a driver with continuous speeds")
 
     if start_zone and start_zone not in ZONE_COLOURS:
         errors.append(f"start_zone must be empty (infer from pose) or one of {ZONE_COLOURS}, got {start_zone!r}")

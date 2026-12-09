@@ -311,6 +311,15 @@ localisation_watchdog:
     max_velocity: "${speeds.max_linear_vel}"
     max_accel: "${speeds.max_accel}"
     max_decel: "${speeds.max_decel}"
+    # car_control has throttle steps, not speeds: speed up one step at a time, at most every
+    # step_up_delay s; slow down and stop at once; ignore commands < step_hysteresis below a boundary.
+    speed_steps: "${speeds.throttle_steps}"
+    step_up_delay: 0.5            # s: 104 -> 105 only once the controller has wanted it this long
+    step_hysteresis: 0.05         # m/s: e.g. at 105, commands 0.45-0.5 stay at 105 (no flicker)
+    steering_time_constant: 0.1   # s low-pass on steering: stops 20 Hz controller wobble shaking the servo
+    # Fewer needless stops:
+    pose_grace: 0.3               # s a too-uncertain pose may last before stopping (stale/malformed: at once)
+    resume_delay: 0.3             # s all-clear after any safety stop before moving again (no stop-go-stop)
     stop_box_enabled: false
     stop_box: "${derived.stop_polygon}"    # same polygon as collision_monitor's PolygonStop
     stop_max_points: 3            # stop when more points than this are inside (same rule as Humble)

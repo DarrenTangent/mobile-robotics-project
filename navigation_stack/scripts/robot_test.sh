@@ -26,7 +26,7 @@
 #           Drills: viewpoints like mission control (MAX_GOALS, default 3), then the exit.
 #
 # Foxglove (rosbridge on the car's domain), 3D panel, fixed frame "map":
-#   /map (the virtual course)  /virtual_obstacles  /plan  /local_plan  /nav_markers
+#   /map (the virtual course)  /virtual_obstacles  /plan  /lookahead_point  /nav_markers
 #   /localization/pose  /local_costmap/costmap ; after each goal the terminal prints how
 #   far the car was from the plan ("plan follow: ...").
 #   bash robot_test.sh stop       # stop navigation and send zero velocity (car software stays up)

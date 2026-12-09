@@ -233,6 +233,150 @@ class TestFoxySwitch(unittest.TestCase):
         names = p["lifecycle_manager_navigation"]["ros__parameters"]["node_names"]
         self.assertNotIn("collision_monitor", names)
         self.assertNotIn("velocity_smoother", names)
+        self.assertEqual(w["speed_steps"], [0.1, 0.5])
+        self.assertTrue(all(isinstance(b, float) for b in w["speed_steps"]))
+
+    def test_unsorted_throttle_steps_refused(self):
+        from first_responder_navigation.params import ParamError
+        robot = load_yaml(PKG / "config" / "robot.yaml")
+        robot["speeds"]["throttle_steps"] = [0.5, 0.1]
+        with self.assertRaises(ParamError):
+            build_params(load_yaml(PKG / "config" / "nav2_params.yaml"), robot,
+                         load_yaml(PKG / "config" / "arena_zones.yaml"), own_filters=True)
+
+
+class TestThrottleSteps(unittest.TestCase):
+    """car_control: 0.1-0.5 m/s -> throttle 104, 0.5-1.0 -> 105, 0-0.1 keeps the last throttle."""
+    S = dict(max_velocity=0.5, max_accel=0.5, max_decel=0.8, speed_steps=[0.1, 0.5],
+             step_up_delay=0.5, step_hysteresis=0.05)
+
+    def drive(self, g, cmds, t0=0.0, rate=20.0):
+        """Send each command in turn at rate; return the outputs and the last time."""
+        outs, t = [], t0
+        for cmd in cmds:
+            t += 1 / rate
+            keep_fresh(g, t)
+            outs.append(g.on_cmd(t, cmd))
+        return outs, t
+
+    def test_start_goes_straight_to_the_lowest_step(self):
+        g = gate(**self.S)
+        (v, _), = self.drive(g, [(0.3, 0.0)])[0]
+        self.assertAlmostEqual(v, 0.3)
+        g = gate(**self.S)
+        (v, _), = self.drive(g, [(0.05, 0.0)])[0]
+        self.assertAlmostEqual(v, 0.11)  # never inside the driver's keep-the-last-throttle gap
+
+    def test_faster_step_only_after_delay(self):
+        g = gate(**self.S)
+        outs, _ = self.drive(g, [(0.5, 0.0)] * 20)  # 1 s
+        speeds = [o[0] for o in outs]
+        self.assertTrue(all(v == 0.49 for v in speeds[:10]), speeds)   # 104 for 0.5 s
+        self.assertTrue(all(v == 0.51 for v in speeds[11:]), speeds)   # then 105
+
+    def test_no_flicker_on_the_boundary(self):
+        g = gate(**self.S)
+        _, t = self.drive(g, [(0.5, 0.0)] * 20)
+        outs, t = self.drive(g, [(0.47, 0.0), (0.5, 0.0)] * 10, t)
+        self.assertTrue(all(o[0] >= 0.51 for o in outs), outs)          # stays at 105
+        (v, _), = self.drive(g, [(0.36, 0.0)], t)[0]
+        self.assertAlmostEqual(v, 0.36)                                 # a real slow-down happens at once
+
+    def test_short_wish_for_more_speed_is_ignored(self):
+        g = gate(**self.S)
+        outs, _ = self.drive(g, [(0.36, 0.0)] * 5 + [(0.5, 0.0)] * 6 + [(0.36, 0.0)] * 5 + [(0.5, 0.0)] * 6)
+        self.assertTrue(all(o[0] < 0.5 for o in outs), outs)
+
+    def test_stops_at_once(self):
+        g = gate(**self.S)
+        _, t = self.drive(g, [(0.5, 0.0)] * 20)
+        self.assertEqual(self.drive(g, [ZERO], t)[0][0], ZERO)
+
+    def test_never_sends_a_speed_in_the_gap(self):
+        g = gate(**self.S)
+        cmds = [(v / 100, 0.0) for v in list(range(0, 60, 3)) + list(range(60, -1, -3))]
+        outs, _ = self.drive(g, cmds)
+        self.assertTrue(all(o[0] == 0 or o[0] >= 0.11 for o in outs), outs)
+
+    def test_keeps_the_controllers_arc(self):
+        g = gate(**self.S)
+        outs, _ = self.drive(g, [(0.5, 0.25)] * 20)
+        self.assertTrue(all(abs(w / v - 0.5) < 1e-9 for v, w in outs))
+
+    def test_forward_to_reverse_stops_first(self):
+        g = gate(**self.S)
+        _, t = self.drive(g, [(0.3, 0.0)] * 5)
+        self.assertEqual(self.drive(g, [(-0.15, 0.0)], t)[0][0], ZERO)
+        outs, _ = self.drive(g, [(-0.15, 0.0)] * 10, t + 0.05)
+        self.assertAlmostEqual(outs[-1][0], -0.15)
+
+
+class TestSteeringFilter(unittest.TestCase):
+    S = dict(max_velocity=0.5, speed_steps=[0.1, 0.5], steering_time_constant=0.1)
+
+    def test_smooths_steering_while_moving(self):
+        g = gate(**self.S)
+        keep_fresh(g, 0.05)
+        g.on_cmd(0.05, (0.3, 0.0))
+        keep_fresh(g, 0.10)
+        v, w = g.on_cmd(0.10, (0.3, 0.3))  # curvature 0 -> 1 /m
+        self.assertAlmostEqual(w / v, 0.05 / 0.15)
+        t = 0.10
+        for _ in range(20):
+            t += 0.05
+            keep_fresh(g, t)
+            v, w = g.on_cmd(t, (0.3, 0.3))
+        self.assertAlmostEqual(w / v, 1.0, places=3)
+
+    def test_wobble_is_damped(self):
+        g = gate(**self.S)
+        t, curv = 0.0, []
+        for k in range(40):
+            t += 0.05
+            keep_fresh(g, t)
+            v, w = g.on_cmd(t, (0.3, 0.3 * (0.5 + (0.2 if k % 2 else -0.2))))  # 0.3 <-> 0.7 /m at 20 Hz
+            curv.append(w / v)
+        swing = max(curv[20:]) - min(curv[20:])
+        self.assertLess(swing, 0.4 * 0.5)  # under half the controller's swing
+
+    def test_no_lag_from_standstill(self):
+        g = gate(**self.S)
+        keep_fresh(g, 0.05)
+        v, w = g.on_cmd(0.05, (0.3, 0.3))
+        self.assertAlmostEqual(w / v, 1.0)
+
+
+class TestFewerStops(unittest.TestCase):
+    BAD = [0.5 ** 2] * 36
+
+    def test_one_noisy_pose_does_not_stop(self):
+        g = gate(pose_grace=0.3)
+        g.on_pose(0.1, self.BAD)
+        self.assertEqual(g.on_cmd(0.2, (0.3, 0.0)), (0.3, 0.0))
+        g.on_pose(0.25, GOOD)
+        self.assertEqual(g.on_cmd(0.3, (0.3, 0.0)), (0.3, 0.0))
+
+    def test_lasting_bad_pose_stops(self):
+        g = gate(pose_grace=0.3)
+        g.on_pose(0.1, self.BAD)
+        g.on_pose(0.3, self.BAD)
+        self.assertEqual(g.on_cmd(0.45, (0.3, 0.0)), ZERO)
+
+    def test_malformed_pose_stops_at_once(self):
+        g = gate(pose_grace=0.3)
+        g.on_pose(0.1, [float("nan")] * 36)
+        self.assertEqual(g.on_cmd(0.15, (0.3, 0.0)), ZERO)
+
+    def test_waits_after_a_safety_stop(self):
+        g = gate(resume_delay=0.3, cloud_timeout=1.0)
+        g.on_pose(1.5, GOOD)
+        self.assertEqual(g.on_cmd(1.5, (0.3, 0.0)), ZERO)   # camera 1.5 s old
+        g.on_cloud(1.6)
+        g.on_pose(1.6, GOOD)
+        self.assertEqual(g.on_cmd(1.7, (0.3, 0.0)), ZERO)   # healthy, but only for 0.2 s
+        self.assertIn("waiting", g.problem(1.7))
+        keep_fresh(g, 1.85)
+        self.assertEqual(g.on_cmd(1.85, (0.3, 0.0)), (0.3, 0.0))
 
 
 if __name__ == "__main__":
