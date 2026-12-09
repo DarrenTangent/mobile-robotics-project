@@ -33,7 +33,7 @@ CONFIG_DIR = Path(__file__).resolve().parent.parent / 'config'
 ARENA = load_arena_config(CONFIG_DIR / 'arena.yaml')
 SHIPPED = load_mapping_config(CONFIG_DIR / 'mapping.yaml')
 # A small camera keeps the tests fast; the shape of the cloud is the same.
-SMALL = TwinCamera(width=64, height=36, noise_per_m2=0.0)
+SMALL = dataclasses.replace(TwinCamera().scaled(64, 36), noise_per_m2=0.0)
 
 
 def _last(frames):
@@ -95,21 +95,34 @@ def test_default_clutter_sits_behind_the_glass():
 
 # ---------------------------------------------------------------- camera
 
-def test_camera_rays_are_unit_and_centred():
-    rays = TwinCamera(width=4, height=2).ray_directions()
+def test_camera_rays_are_unit_and_forward():
+    rays = TwinCamera().scaled(4, 2).ray_directions()
     assert rays.shape == (8, 3)
     np.testing.assert_allclose(np.linalg.norm(rays, axis=1), 1.0)
     assert (rays[:, 0] > 0).all()
-    np.testing.assert_allclose(rays.mean(axis=0)[1:], 0.0, atol=1e-12)
 
 
-def test_camera_field_of_view():
-    cam = TwinCamera(width=200, height=100)
-    rays = cam.ray_directions()
-    half_h = math.degrees(np.arctan2(np.abs(rays[:, 1]), rays[:, 0]).max())
-    half_v = math.degrees(np.arctan2(np.abs(rays[:, 2]), rays[:, 0]).max())
-    assert half_h == pytest.approx(cam.hfov_deg / 2, abs=0.5)
-    assert half_v == pytest.approx(cam.vfov_deg / 2, abs=0.5)
+def test_principal_point_ray_looks_straight_ahead():
+    cam = dataclasses.replace(TwinCamera().scaled(5, 3), cx=2.0, cy=1.0)
+    rays = cam.ray_directions().reshape(3, 5, 3)
+    np.testing.assert_allclose(rays[1, 2], (1.0, 0.0, 0.0))
+    # Image right is body -y, image down is body -z.
+    assert rays[1, 4, 1] < 0 and rays[2, 2, 2] < 0
+
+
+def test_default_camera_matches_the_zed_camera_info():
+    hfov, vfov = TwinCamera().field_of_view_deg()
+    assert hfov == pytest.approx(66.2, abs=0.1)
+    assert vfov == pytest.approx(40.3, abs=0.1)
+
+
+def test_scaled_camera_keeps_the_field_of_view():
+    full = TwinCamera()
+    small = full.scaled(64, 36)
+    np.testing.assert_allclose(small.field_of_view_deg(), full.field_of_view_deg(), atol=1.0)
+    rays = full.ray_directions()
+    left = math.degrees(np.arctan2(rays[:, 1], rays[:, 0]).max())
+    assert left == pytest.approx(math.degrees(math.atan(full.cx / full.fx)), abs=1e-9)
 
 
 # ------------------------------------------------------------------ path
@@ -168,7 +181,7 @@ def test_odom_starts_at_the_camera_with_its_tilt():
 
 def test_cloud_is_nan_outside_the_depth_limits():
     path = lap_path(ARENA, rate_hz=2.0)
-    cam = TwinCamera(width=64, height=36, max_depth_m=4.0, noise_per_m2=0.0)
+    cam = dataclasses.replace(TwinCamera().scaled(64, 36), max_depth_m=4.0, noise_per_m2=0.0)
     _, frames = simulate(TwinWorld.from_arena(ARENA), cam, path, rate_hz=2.0)
     xyz = next(frames).xyz_camera
     assert xyz.shape == (64 * 36, 3)
@@ -189,7 +202,7 @@ def test_floor_points_land_on_the_floor():
 
 def test_run3_drift_is_in_the_observed_range():
     path = lap_path(ARENA, rate_hz=5.0)
-    tiny = TwinCamera(width=4, height=2)
+    tiny = TwinCamera().scaled(4, 2)
     _, frames = simulate(TwinWorld.from_arena(ARENA), tiny, path, DriftModel.run3_like(),
                          rate_hz=5.0)
     last = _last(frames)
@@ -204,7 +217,7 @@ def test_run3_drift_is_in_the_observed_range():
 def test_same_seed_same_frames():
     path = lap_path(ARENA, rate_hz=1.0)[:5]
     world = TwinWorld.from_arena(ARENA)
-    cam = TwinCamera(width=16, height=9)
+    cam = TwinCamera().scaled(16, 9)
     a = [f.xyz_camera for f in simulate(world, cam, path, DriftModel.run3_like())[1]]
     b = [f.xyz_camera for f in simulate(world, cam, path, DriftModel.run3_like())[1]]
     for x, y in zip(a, b):
@@ -220,7 +233,7 @@ def test_true_odometry_gives_a_map_the_wall_fit_accepts():
         robot=dataclasses.replace(SHIPPED.robot, camera_height_m=SMALL.height_m),
         cloud=dataclasses.replace(SHIPPED.cloud, stride=1))
     world = TwinWorld.from_arena(ARENA, obstacles=default_obstacles(ARENA))
-    cam = TwinCamera(width=160, height=90)
+    cam = TwinCamera().scaled(160, 90)
     t_map_odom, frames = simulate(world, cam, lap_path(ARENA, rate_hz=rate), rate_hz=rate)
     recorder = PremapRecorder(cfg)
     begin = time.perf_counter()

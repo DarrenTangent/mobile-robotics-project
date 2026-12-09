@@ -233,18 +233,22 @@ def _clutter_behind(corners: np.ndarray, glass_wall: int | None) -> tuple[Prism,
 @dataclasses.dataclass(frozen=True)
 class TwinCamera:
     """
-    The simulated ZED depth camera.
+    The simulated ZED depth camera, a pinhole camera.
 
-    Defaults: the 320 x 180 published cloud; field of view of the ZED 2i
-    with the 4 mm lens, which the 3.8 mm focal length in the ZED log
-    suggests [CHECK with the camera_info fx]; height 0.135 m and 11.5 deg up
-    as measured on the car and seen in the ZED's initial odom pitch.
+    Defaults: the ZED 2i depth camera_info of the 320 x 180 published image
+    (fx = fy = 245.37 px, principal point (162.73, 91.74); about 66 x 40
+    degrees field of view), read on the car on 2026-12-09.  Height 0.135 m
+    and 11.5 degrees up, as measured on the car and seen in the ZED's
+    initial odom pitch.  Use ``scaled`` for a smaller test image with the
+    same field of view.
     """
 
     width: int = 320
     height: int = 180
-    hfov_deg: float = 72.0            # [CHECK] ZED 2i 4 mm lens, from memory
-    vfov_deg: float = 44.0            # [CHECK]
+    fx: float = 245.365966796875
+    fy: float = 245.365966796875
+    cx: float = 162.72776794433594
+    cy: float = 91.7396011352539
     height_m: float = 0.135
     pitch_up_deg: float = 11.5
     roll_deg: float = 0.0
@@ -252,14 +256,31 @@ class TwinCamera:
     max_depth_m: float = 10.0
     noise_per_m2: float = 0.002       # [TUNE] depth noise sigma = this * depth^2
 
+    def scaled(self, width: int, height: int) -> TwinCamera:
+        """Return the same camera with a smaller or larger image (same field of view)."""
+        sx, sy = width / self.width, height / self.height
+        return dataclasses.replace(
+            self, width=width, height=height, fx=self.fx * sx, fy=self.fy * sy,
+            cx=self.cx * sx, cy=self.cy * sy)
+
+    def field_of_view_deg(self) -> tuple[float, float]:
+        """Return the full horizontal and vertical field of view, degrees."""
+        h = math.atan(self.cx / self.fx) + math.atan((self.width - self.cx) / self.fx)
+        v = math.atan(self.cy / self.fy) + math.atan((self.height - self.cy) / self.fy)
+        return math.degrees(h), math.degrees(v)
+
     def ray_directions(self) -> np.ndarray:
-        """Return unit ray directions (H * W, 3) in the camera body frame."""
-        fx = (self.width / 2) / math.tan(math.radians(self.hfov_deg) / 2)
-        fy = (self.height / 2) / math.tan(math.radians(self.vfov_deg) / 2)
-        u = np.arange(self.width) + 0.5 - self.width / 2
-        v = np.arange(self.height) + 0.5 - self.height / 2
+        """
+        Return unit ray directions (H * W, 3) in the camera body frame, row by row.
+
+        Pixel (u, v) looks along the optical ray through (u - cx, v - cy),
+        with pixel centres at whole numbers as in ROS camera_info.  Body
+        frame: x forward (optical z), y left (-optical x), z up (-optical y).
+        """
+        u = np.arange(self.width) - self.cx
+        v = np.arange(self.height) - self.cy
         uu, vv = np.meshgrid(u, v)
-        d = np.stack([np.ones_like(uu), -uu / fx, -vv / fy], axis=-1).reshape(-1, 3)
+        d = np.stack([np.ones_like(uu), -uu / self.fx, -vv / self.fy], axis=-1).reshape(-1, 3)
         return d / np.linalg.norm(d, axis=1, keepdims=True)
 
     def mount_rotation(self) -> np.ndarray:
