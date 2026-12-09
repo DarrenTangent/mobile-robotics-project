@@ -63,6 +63,7 @@ __all__ = [
     'RobotConfig',
     'RosConfig',
     'VisibilityConfig',
+    'WALL_KINDS',
     'WallsConfig',
     'arena_config_from_dict',
     'check_compatible',
@@ -73,6 +74,9 @@ __all__ = [
 
 # The colours of the four corner zones (the coloured sheets on the floor).
 COLOURS = ('red', 'blue', 'green', 'yellow')
+
+# The kinds of court wall, for arena.yaml first_wall.
+WALL_KINDS = ('long', 'short')
 
 _HINT = (
     'every key is required and the code has no hidden defaults; '
@@ -408,9 +412,9 @@ class ArenaConfig:
     The court, its corner zones and the premap start, as loaded from ``arena.yaml``.
 
     The map frame is fixed to the court: origin at the corner of
-    ``corner_zones_ccw[0]``, x along the long wall towards the corner of
-    ``corner_zones_ccw[1]``, y along the short wall towards
-    ``corner_zones_ccw[3]``.
+    ``corner_zones_ccw[0]``, x along the wall towards the corner of
+    ``corner_zones_ccw[1]`` (long or short, as ``first_wall`` says), y along
+    the other wall towards the corner of ``corner_zones_ccw[3]``.
     """
 
     court_length_m: float = _f(gt=1.0, le=100.0)
@@ -419,6 +423,7 @@ class ArenaConfig:
     zone_width_m: float = _f(gt=0.0, le=5.0)
     corner_zones_ccw: Tuple[str, ...] = _f(parser=_parse_corner_zones)
     premap_start_zone: str = _f(choices=COLOURS)
+    first_wall: str = _f(choices=WALL_KINDS)
 
     @property
     def zone_diagonal_m(self) -> float:

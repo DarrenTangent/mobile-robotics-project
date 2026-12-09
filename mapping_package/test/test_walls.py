@@ -38,27 +38,42 @@ START_INSET = (0.45, 0.35)
 STEP = 0.05
 
 
-def _corner_map(colour, length=L, width=W):
+def _extents(length=L, width=W, first_wall=ARENA.first_wall):
+    """Return the court size along map x and map y."""
+    return (length, width) if first_wall == 'long' else (width, length)
+
+
+# Court size along map x and y for the shipped arena.yaml.
+X, Y = _extents()
+
+
+def _map_corners(length=L, width=W, first_wall=ARENA.first_wall):
+    x, y = _extents(length, width, first_wall)
+    return [(0.0, 0.0), (x, 0.0), (x, y), (0.0, y)]
+
+
+def _corner_map(colour, length=L, width=W, first_wall=ARENA.first_wall):
     """Return the court corner of a zone in the map frame."""
     k = ARENA.corner_zones_ccw.index(colour)
-    return np.array([(0.0, 0.0), (length, 0.0), (length, width), (0.0, width)][k])
+    return np.array(_map_corners(length, width, first_wall)[k])
 
 
-def _start_map(colour, length=L, width=W):
+def _start_map(colour, length=L, width=W, first_wall=ARENA.first_wall):
     """Return a start position inside the zone of ``colour``, in the map frame."""
-    corner = _corner_map(colour, length, width)
-    centre = np.array([length / 2, width / 2])
+    corner = _corner_map(colour, length, width, first_wall)
+    centre = np.array(_extents(length, width, first_wall)) / 2
     return corner + np.sign(centre - corner) * np.array(START_INSET)
 
 
-def _wall_points(length=L, width=W, skip=(), gaps=(), step=STEP):
+def _wall_points(length=L, width=W, skip=(), gaps=(), step=STEP,
+                 first_wall=ARENA.first_wall):
     """
     Return points along the court walls in the map frame.
 
     ``skip`` holds wall indices to leave out (wall k runs from corner k to
     k + 1).  ``gaps`` holds (wall, from_m, to_m) stretches to leave out.
     """
-    corners = [(0.0, 0.0), (length, 0.0), (length, width), (0.0, width)]
+    corners = _map_corners(length, width, first_wall)
     out = []
     for k in range(4):
         if k in skip:
@@ -83,13 +98,13 @@ def _box(cx, cy, size, step=STEP):
     return np.concatenate(edges) + (cx, cy)
 
 
-def _to_odom(points_map, start_colour, yaw, length=L, width=W):
+def _to_odom(points_map, start_colour, yaw, length=L, width=W, first_wall=ARENA.first_wall):
     """
     Move map points into an odom frame at the start, heading ``yaw`` in the map.
 
     Returns (points_odom, t_odom_map).
     """
-    start = _start_map(start_colour, length, width)
+    start = _start_map(start_colour, length, width, first_wall)
     t_map_odom = Rigid2D.from_yaw(yaw, *start)
     t_odom_map = t_map_odom.inverse()
     return t_odom_map.apply(points_map), t_odom_map
@@ -106,9 +121,10 @@ def _assert_frame(fit, expected, tol_m=0.02, tol_deg=0.5):
     assert fit.t_odom_map.ty == pytest.approx(expected.ty, abs=tol_m)
 
 
-def _assert_corners(fit, length=L, width=W, tol_m=0.02):
+def _assert_corners(fit, length=L, width=W, tol_m=0.02, first_wall=ARENA.first_wall):
     for colour, xy in fit.corners_map().items():
-        np.testing.assert_allclose(xy, _corner_map(colour, length, width), atol=tol_m)
+        np.testing.assert_allclose(
+            xy, _corner_map(colour, length, width, first_wall), atol=tol_m)
 
 
 # ----------------------------------------------------------------- clean fits
@@ -125,12 +141,16 @@ def test_clean_court_any_heading(yaw_deg):
     assert fit.n_inferred == 0
 
 
+@pytest.mark.parametrize('first_wall', ['short', 'long'])
 @pytest.mark.parametrize('start', ['red', 'yellow', 'blue', 'green'])
-def test_each_start_zone(start):
-    points, expected = _to_odom(_wall_points(), start, math.radians(30.0))
-    fit = fit_court(points, _arena(premap_start_zone=start), WALLS)
+def test_each_start_zone_and_first_wall(start, first_wall):
+    points, expected = _to_odom(
+        _wall_points(first_wall=first_wall), start, math.radians(30.0), first_wall=first_wall)
+    fit = fit_court(points, _arena(premap_start_zone=start, first_wall=first_wall), WALLS)
     _assert_frame(fit, expected)
-    _assert_corners(fit)
+    _assert_corners(fit, first_wall=first_wall)
+    assert fit.length_m == pytest.approx(L, abs=0.02)
+    assert fit.width_m == pytest.approx(W, abs=0.02)
 
 
 def test_walls_follow_the_corner_order():
@@ -149,13 +169,17 @@ def test_walls_follow_the_corner_order():
         assert not wall.inferred
 
 
-def test_map_x_runs_along_a_long_wall():
+def test_shipped_map_frame_red_origin_x_towards_yellow():
+    # Shipped arena.yaml: red to yellow is the short entrance wall.
+    assert ARENA.corner_zones_ccw[0] == 'red'
+    assert ARENA.first_wall == 'short'
     points, _ = _to_odom(_wall_points(), 'red', 1.0)
     fit = fit_court(points, ARENA, WALLS)
     corners = fit.corners_map()
-    zones = ARENA.corner_zones_ccw
-    assert corners[zones[1]][0] == pytest.approx(L, abs=0.02)
-    assert corners[zones[3]][1] == pytest.approx(W, abs=0.02)
+    np.testing.assert_allclose(corners['red'], (0.0, 0.0), atol=0.02)
+    np.testing.assert_allclose(corners['yellow'], (W, 0.0), atol=0.02)
+    np.testing.assert_allclose(corners['blue'], (W, L), atol=0.02)
+    np.testing.assert_allclose(corners['green'], (0.0, L), atol=0.02)
 
 
 def test_same_input_same_fit():
@@ -170,12 +194,14 @@ def test_same_input_same_fit():
 def _cluttered_court():
     rng = np.random.default_rng(7)
     parts = [_wall_points(gaps=[(1, 2.0, 3.5)])]
-    for cx, cy, size in [(3.0, 2.0, 0.5), (5.5, 4.0, 0.6), (7.5, 1.5, 0.3), (2.0, 4.8, 0.4)]:
-        parts.append(_box(cx, cy, size))
-    # A room wall 1.2 m behind the far long wall, and clutter outside the court.
-    s = np.arange(-1.0, L + 1.0, STEP)
-    parts.append(np.stack([s, np.full_like(s, W + 1.2)], 1))
-    parts.append(rng.uniform((-2.0, -2.0), (L + 2.0, -0.5), size=(150, 2)))
+    # Map x spans X, map y spans Y; the boxes are placed as fractions of them.
+    for fx, fy, size in [(0.3, 0.3, 0.5), (0.65, 0.55, 0.6), (0.25, 0.75, 0.3),
+                         (0.75, 0.2, 0.4)]:
+        parts.append(_box(fx * X, fy * Y, size))
+    # A room wall 1.2 m behind the wall at x = X, and clutter outside y = 0.
+    s = np.arange(-1.0, Y + 1.0, STEP)
+    parts.append(np.stack([np.full_like(s, X + 1.2), s], 1))
+    parts.append(rng.uniform((-2.0, -2.0), (X + 2.0, -0.5), size=(150, 2)))
     points = np.concatenate(parts)
     return points + rng.normal(0.0, 0.015, size=points.shape)
 
@@ -245,11 +271,18 @@ def test_no_line_raises():
 # -------------------------------------------------- wrong arena declarations
 
 def test_wrong_parity_start_zone_raises():
-    # Started at red, declared yellow: the next wall counter-clockwise is long,
-    # but yellow (index 1) needs a short one.
+    # Started at red, declared yellow: the next wall counter-clockwise from the
+    # start is short, but with first_wall short, yellow (index 1) needs a long one.
     points, _ = _to_odom(_wall_points(), 'red', 0.2)
     with pytest.raises(WallFitError, match='does not match corner_zones_ccw'):
         fit_court(points, _arena(premap_start_zone='yellow'), WALLS)
+
+
+def test_wrong_first_wall_raises():
+    # The court has red to yellow short; arena.yaml claiming long is caught.
+    points, _ = _to_odom(_wall_points(), 'red', 0.2)
+    with pytest.raises(WallFitError, match='first_wall'):
+        fit_court(points, _arena(first_wall='long'), WALLS)
 
 
 def test_clockwise_layout_raises():
@@ -272,7 +305,7 @@ def test_diagonal_start_zone_is_not_detected():
 def test_start_away_from_corners_raises():
     points = _wall_points()
     with pytest.raises(WallFitError, match='not in a corner zone'):
-        fit_court(points, ARENA, WALLS, start_xy=(L / 2, W / 2))
+        fit_court(points, ARENA, WALLS, start_xy=(X / 2, Y / 2))
 
 
 # ------------------------------------------------------------------ size checks
@@ -295,11 +328,11 @@ def test_large_size_difference_raises():
 
 def test_skewed_wall_raises():
     points = _wall_points(skip=(1,))
-    # Wall 1 (x = L) tilted by 1.5 degrees about its lower end: still one band
+    # Wall 1 (x = X) tilted by 1.5 degrees about its lower end: still one band
     # of points, but off square by more than the 0.5 degree tolerance here.
-    s = np.arange(0.0, W, STEP)
+    s = np.arange(0.0, Y, STEP)
     tilt = math.radians(1.5)
-    skewed = np.stack([L - s * math.sin(tilt), s * math.cos(tilt)], 1)
+    skewed = np.stack([X - s * math.sin(tilt), s * math.cos(tilt)], 1)
     points = np.concatenate([points, skewed])
     walls = dataclasses.replace(WALLS, angle_tolerance_deg=0.5)
     with pytest.raises(WallFitError, match='parallel or square'):
@@ -307,12 +340,12 @@ def test_skewed_wall_raises():
 
 
 def test_steeply_skewed_wall_is_not_a_wall():
-    # Tilted by 8 degrees the points spread over 0.9 m and form no band, so
+    # Tilted by 8 degrees the points spread over 1.4 m and form no band, so
     # the wall counts as missing and is inferred.
     points = _wall_points(skip=(1,))
-    s = np.arange(0.0, W, STEP)
+    s = np.arange(0.0, Y, STEP)
     tilt = math.radians(8.0)
-    skewed = np.stack([L - s * math.sin(tilt), s * math.cos(tilt)], 1)
+    skewed = np.stack([X - s * math.sin(tilt), s * math.cos(tilt)], 1)
     points = np.concatenate([points, skewed])
     fit = fit_court(points, ARENA, WALLS, start_xy=_start_map('red'))
     assert fit.walls[1].inferred

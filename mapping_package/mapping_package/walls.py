@@ -39,16 +39,19 @@ Steps
        the start is the ``premap_start_zone`` corner, and the start must be
        within the zone diagonal (plus ``ransac_threshold_m``) of it.  The
        other corners are labelled counter-clockwise by ``corner_zones_ccw``.
-       Going counter-clockwise from ``corner_zones_ccw[i]``, the next wall is
-       long for even i and short for odd i.  A mismatch means the layout or
-       the start zone in arena.yaml is wrong, or the list is clockwise.
+       The wall from ``corner_zones_ccw[0]`` to ``[1]`` is ``first_wall``
+       (long or short) and the kinds alternate, so going counter-clockwise
+       from ``corner_zones_ccw[i]`` the next wall is ``first_wall`` for even
+       i and the other kind for odd i.  A mismatch means the layout, the
+       start zone or ``first_wall`` in arena.yaml is wrong, or the list is
+       clockwise.
     6. The fitted length and width are compared with arena.yaml: a warning
        past ``size_warn_m``, WallFitError past ``size_error_m`` (usually
        odom drift during the premap drive).
 
 The map frame: origin at the corner of ``corner_zones_ccw[0]``, x along the
-long wall towards the corner of ``corner_zones_ccw[1]``, y towards the
-corner of ``corner_zones_ccw[3]``.
+wall (``first_wall``) towards the corner of ``corner_zones_ccw[1]``, y
+towards the corner of ``corner_zones_ccw[3]``.
 
 Limit: walls fix the court only up to the start corner.  Declaring the
 diagonally opposite zone as the start passes every check and turns the map
@@ -112,7 +115,7 @@ class CourtFit:
     The fitted court in the odom frame and the map frame it defines.
 
     ``walls[k]`` runs from the corner of ``corner_zones_ccw[k]`` to the corner
-    of ``corner_zones_ccw[k + 1]`` (so walls 0 and 2 are the long walls).
+    of ``corner_zones_ccw[k + 1]`` (walls 0 and 2 are of kind ``first_wall``).
     ``corners_odom`` maps each zone colour to its court corner.
     ``length_m`` and ``width_m`` are the fitted sizes (means of the opposite
     edges).  ``t_odom_map`` moves map points into odom.
@@ -237,14 +240,17 @@ def fit_court(
     zones = arena.corner_zones_ccw
     i = zones.index(arena.premap_start_zone)
     next_is_long = (j % 2 == 0) == u_long
-    if next_is_long != (i % 2 == 0):
+    first_is_long = arena.first_wall == 'long'
+    if next_is_long != (first_is_long == (i % 2 == 0)):
         raise WallFitError(
-            'the fitted court does not match corner_zones_ccw and premap_start_zone',
+            'the fitted court does not match corner_zones_ccw, first_wall and '
+            'premap_start_zone',
             premap_start_zone=arena.premap_start_zone, corner_zones_ccw=list(zones),
+            first_wall=arena.first_wall,
             next_wall_ccw='long' if next_is_long else 'short',
-            hint='check that corner_zones_ccw in arena.yaml is counter-clockwise with '
-                 'zones[0] to zones[1] along a long wall, and that premap_start_zone '
-                 'is the zone the premap drive started in')
+            hint='check that corner_zones_ccw in arena.yaml is counter-clockwise, that '
+                 'first_wall is the kind of wall from zones[0] to zones[1], and that '
+                 'premap_start_zone is the zone the premap drive started in')
 
     # Relabel so index k is corner_zones_ccw[k].
     order = [(j + (k - i)) % 4 for k in range(4)]
@@ -261,8 +267,9 @@ def fit_court(
             n_inliers=line.n_inliers, rms_m=line.rms_m, inferred=line.inferred))
 
     edge_lengths = [float(np.hypot(*(corners[(k + 1) % 4] - corners[k]))) for k in range(4)]
-    length = 0.5 * (edge_lengths[0] + edge_lengths[2])
-    width = 0.5 * (edge_lengths[1] + edge_lengths[3])
+    first_pair = 0.5 * (edge_lengths[0] + edge_lengths[2])
+    second_pair = 0.5 * (edge_lengths[1] + edge_lengths[3])
+    length, width = (first_pair, second_pair) if first_is_long else (second_pair, first_pair)
     warnings.extend(_check_size('length', length, arena.court_length_m, walls))
     warnings.extend(_check_size('width', width, arena.court_width_m, walls))
 

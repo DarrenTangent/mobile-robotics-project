@@ -85,6 +85,7 @@ def test_shipped_arena_file_loads():
     assert isinstance(arena, ArenaConfig)
     assert arena.corner_zones_ccw == ('red', 'yellow', 'blue', 'green')
     assert arena.premap_start_zone in arena.corner_zones_ccw
+    assert arena.first_wall == 'short'
     assert arena.zone_diagonal_m == pytest.approx(math.hypot(1.07, 0.76))
 
 
@@ -191,6 +192,8 @@ def test_bad_mapping_value_is_reported_with_its_full_key(mapping_data, dotted, v
     ('premap_start_zone', 'purple', 'must be one of red, blue, green, yellow'),
     ('premap_start_zone', True, 'must be text'),
     ('premap_start_zone', None, 'must be text'),
+    ('first_wall', 'medium', 'must be one of long, short'),
+    ('first_wall', 3, 'must be text'),
 ])
 def test_bad_arena_value_is_reported(arena_data, dotted, value, expected):
     err = problems_of(arena_config_from_dict, set_path(arena_data, dotted, value))
