@@ -89,3 +89,10 @@ def test_bearing_innovation_wraps_across_pi():
     # true heading 3.2 rad -> sensor reports a wrapped bearing near +3.08
     res = f.update(LandmarkObservation(0, 1.0, wrap(0.0 - 3.2)))
     assert res[0].accepted
+    
+def test_covariance_floor_prevents_collapse():
+    f = EKFilterCore(PARAMS)
+    for _ in range(2000):                       # 2000 updates at rest
+        f.predict({'speed': 0.0, 'steer': 0.0}, 0.03)
+        f.update_vo(VOObservation(0.0, 0.0, 0.0))
+    assert f.P[0, 0] > 1e-6                     # did not collapse to ~0

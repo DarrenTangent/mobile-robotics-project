@@ -115,7 +115,7 @@ class VOSensorModel:
     """Visual odometry as an absolute [x, y, yaw] measurement in the map frame."""
 
     def __init__(self, sigma_xy=0.05, sigma_yaw=0.03, gate_chi2=11.34,
-                 cam_in_base=(0.0, 0.0, 0.0), max_jump=1.0, cov_inflation=4.0):
+                 cam_in_base=(0.0, 0.0, 0.0), max_jump=1.0, cov_inflation=10.0):
         self.R_default = np.diag([sigma_xy**2, sigma_xy**2, sigma_yaw**2])
         self.gate_chi2 = gate_chi2            # 11.34 = 99% for 3 dof
         self.max_jump = max_jump              # reject VO that disagrees by more (m)

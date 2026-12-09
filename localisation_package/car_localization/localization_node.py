@@ -13,7 +13,7 @@ from nav_msgs.msg import OccupancyGrid, Odometry
 from sensor_msgs.msg import Imu
 from std_msgs.msg import Float32MultiArray
 
-from car_localization.core.motion_model import BaseMotionModel, VOMotionModel,propagate
+from car_localization.core.motion_model import BaseMotionModel, VOMotionModel, propagate
 from car_localization.core.sensor_model import LandmarkObservation, LandmarkSensorModel, VOSensorModel, VOObservation
 
 
@@ -46,6 +46,7 @@ class EKFilterCore:
 
         self.state = None
         self.P = None
+        self._last_vo = self.get_clock().now()
         self.reset()
 
     def reset(self, initial_state=None, initial_cov=None):
@@ -60,7 +61,7 @@ class EKFilterCore:
             self.vo_sensor.reset()
 
     def update_vo(self, obs):
-        self.state, self.P, res = self.vo.update(self.state, self.P, obs)
+        self.state, self.P, res = self.vo_sensor.update(self.state, self.P, obs)
         return res
 
     def set_landmarks(self, landmarks: dict):
@@ -77,8 +78,10 @@ class EKFilterCore:
         if control is not None:
             inc = self.base.increment(control['speed'], control['steer'], dt)
         if odom is not None:
-            inc = self.vo.increment(odom['dx'], odom['dy'], odom['dth'], odom['cov'])
-            
+            inc = self.vo_sensor.increment(odom['dx'], odom['dy'], odom['dth'], odom['cov'])
+        
+        qxy, qth = 1e-5, 1e-5
+        self.P = self.P + np.diag([qxy * dt, qxy * dt, qth * dt])
         self.state, self.P = propagate(self.state, self.P, inc)
         return self.state, self.P
 
@@ -257,11 +260,15 @@ class EKFilterNode(Node):
 
     def _on_odom(self, msg: Odometry):
         """Measured speed for the dynamics, plus the odom pose for the map->odom transform."""
+        now = self.get_clock().now()
+        if (now - self._last_vo).nanoseconds < 0.2e9:
+            return
+        self._last_vo = now
         self.latest_speed = msg.twist.twist.linear.x
         p = msg.pose.pose
         self.odom_pose = (p.position.x, p.position.y, quat_to_yaw(p.orientation))
         
-        obs = VOObservation(self.odom_pose)
+        obs = VOObservation(self.odom_pose[0], self.odom_pose[1], self.odom_pose[2],)
         res = self.filter.update_vo(obs)
         if not res.accepted:
             self.get_logger().debug(f'VO rejected: {res.reason}', throttle_duration_sec=2.0)
@@ -343,6 +350,9 @@ class EKFilterNode(Node):
         msg.pose.pose.orientation.z = math.sin(th / 2.0)
         msg.pose.pose.orientation.w = math.cos(th / 2.0)
         cov = [0.0] * 36
+        cov[14] = 1e6    # z
+        cov[21] = 1e6    # roll
+        cov[28] = 1e6    # pitch
         cov[0], cov[1], cov[5] = P[0, 0], P[0, 1], P[0, 2]
         cov[6], cov[7], cov[11] = P[1, 0], P[1, 1], P[1, 2]
         cov[30], cov[31], cov[35] = P[2, 0], P[2, 1], P[2, 2]

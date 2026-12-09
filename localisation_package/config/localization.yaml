@@ -9,7 +9,7 @@ ekf_localisation:
     # Topics (TODO confirm names)
     landmark_topic: sensor/landmark_observations
     cmd_vel_topic: cmd_vel
-    odom_topic: /zed2/zed_node/odom
+    odom_topic: /zed/zed_node/odom
     imu_topic: /zed/zed_node/imu/data
     map_topic: /map
 
@@ -18,12 +18,12 @@ ekf_localisation:
     init_std: [0.2, 0.2, 0.2]
 
     #  dynamics
-    wheelbase: 0.172             # TODO measure on the car (m)
+    wheelbase: 0.27            # TODO measure on the car (m)
     max_steer: 0.6
     process_noise_std: 0.05       # position noise, fraction of distance travelled
     process_noise_yaw: 0.15       # heading noise, rad per metre
 
-    #ZED2 VO
+    #ZED2 VO Motion
     min_sigma: [0.005, 0.005, 0.005]
     noise_scale: 2.0
 
@@ -50,8 +50,9 @@ ekf_localisation:
     vo_sigma_xy: 0.05
     vo_sigma_yaw: 0.03
     vo_gate_chi2: 11.34
-    vo_cam_in_base: [0.095, 0.0, 0.0]
+    vo_cam_in_base: [0.175, 0.0, 0.0]
 
+    
     # [x_pos, y_pos, z_pos,
     #  roll, pitch, yaw,
     #  x_vel, y_vel, z_vel,
