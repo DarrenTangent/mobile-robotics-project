@@ -1,0 +1,149 @@
+# Copyright 2026 Kiran
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+"""Tests for mapping_package.heading, on synthetic walls."""
+
+import dataclasses
+import math
+from pathlib import Path
+
+from mapping_package.config import load_mapping_config
+from mapping_package.geometry import Rigid2D
+from mapping_package.heading import axis_sharpness, court_axis, HeadingCorrector
+import numpy as np
+import pytest
+
+CFG = load_mapping_config(Path(__file__).resolve().parent.parent / 'config' / 'mapping.yaml')
+HEADING = CFG.heading
+BIN = CFG.grid.resolution_m
+
+
+def _rectangle(yaw_deg=0.0, size=(10.2, 6.25), step=0.05, origin=(-0.5, -0.4)):
+    """Return points on a rectangle's outline, turned by ``yaw_deg`` about the origin."""
+    x, y = size
+    corners = np.array([(0, 0), (x, 0), (x, y), (0, y)]) + origin
+    out = []
+    for k in range(4):
+        a, b = corners[k], corners[(k + 1) % 4]
+        span = float(np.hypot(*(b - a)))
+        out.append(a + np.outer(np.arange(0.0, span, step) / span, b - a))
+    return Rigid2D.from_yaw(math.radians(yaw_deg)).apply(np.concatenate(out))
+
+
+def _turn_about(points, yaw_deg, pivot):
+    pivot = np.asarray(pivot, dtype=np.float64)
+    return Rigid2D.from_yaw(math.radians(yaw_deg)).apply(points - pivot) + pivot
+
+
+# ---------------------------------------------------------------- court_axis
+
+@pytest.mark.parametrize('yaw_deg', [0.0, 7.3, -30.0, 44.0])
+def test_court_axis_finds_the_rectangle(yaw_deg):
+    axis, contrast = court_axis(_rectangle(yaw_deg), BIN)
+    off = (math.degrees(axis) - yaw_deg + 45.0) % 90.0 - 45.0
+    assert abs(off) <= 0.1
+    assert contrast > 1.0
+
+
+def test_court_axis_in_a_window():
+    points = _rectangle(3.0)
+    axis, contrast = court_axis(points, BIN, centre=math.radians(2.0),
+                                half_window=math.radians(2.0))
+    assert math.degrees(axis) == pytest.approx(3.0, abs=0.1)
+    assert contrast > HEADING.min_contrast
+
+
+def test_scattered_points_have_no_clear_peak():
+    points = np.random.default_rng(0).uniform(-5.0, 5.0, size=(3000, 2))
+    _, contrast = court_axis(points, BIN, half_window=math.radians(2.0))
+    assert contrast < HEADING.min_contrast
+
+
+def test_repeated_points_count_once():
+    # A tall wall gives many points at one x, y; they must not outweigh the
+    # rest of the frame.
+    points = _rectangle(5.0)
+    column = np.repeat([[2.0, 2.37]], 5000, axis=0)
+    yaws = np.radians([0.0, 5.0])
+    a = axis_sharpness(points, yaws, BIN)
+    b = axis_sharpness(np.vstack([points, column]), yaws, BIN)
+    assert b[1] > b[0]
+    assert b[1] / b[0] == pytest.approx(a[1] / a[0], rel=0.05)
+
+
+def test_empty_points():
+    assert axis_sharpness(np.zeros((0, 2)), np.zeros(3), BIN).tolist() == [0.0, 0.0, 0.0]
+
+
+# ---------------------------------------------------------- HeadingCorrector
+
+def test_first_frame_sets_the_axis_and_is_not_turned():
+    corrector = HeadingCorrector(HEADING, BIN)
+    points = _rectangle(12.0)
+    out, _, step = corrector.correct(points, np.zeros(2))
+    assert not step.turned
+    assert corrector.axis_deg == pytest.approx(12.0, abs=0.1)
+    np.testing.assert_array_equal(out, points)
+    assert corrector.correction == Rigid2D.identity()
+
+
+def test_heading_error_is_corrected_about_the_camera():
+    corrector = HeadingCorrector(HEADING, BIN)
+    corrector.correct(_rectangle(), np.zeros(2))
+    camera = np.array([3.0, 2.0])
+    drifted = _turn_about(_rectangle(), 1.5, camera)
+    out, new_camera, step = corrector.correct(drifted, camera)
+    assert step.turned
+    assert step.turn_deg == pytest.approx(-1.5 * HEADING.gain, abs=0.1)
+    np.testing.assert_allclose(new_camera, camera, atol=1e-9)
+    assert math.degrees(corrector.correction.yaw) == pytest.approx(step.turn_deg)
+    # The corrected frame is closer to the true rectangle.
+    true = _rectangle()
+    assert np.abs(out - true).max() < np.abs(drifted - true).max()
+
+
+def test_constant_drift_converges():
+    corrector = HeadingCorrector(HEADING, BIN)
+    corrector.correct(_rectangle(), np.zeros(2))
+    camera = np.array([4.0, 3.0])
+    for _ in range(10):
+        # Odom stays 1.5 degrees off; the running correction is applied first.
+        frame = corrector.correction.apply(_turn_about(_rectangle(), 1.5, camera))
+        corrector.correct(frame, corrector.correction.apply(camera))
+    assert math.degrees(corrector.correction.yaw) == pytest.approx(-1.5, abs=0.15)
+
+
+def test_error_outside_the_window_is_left_alone():
+    corrector = HeadingCorrector(HEADING, BIN)
+    corrector.correct(_rectangle(), np.zeros(2))
+    drifted = _turn_about(_rectangle(), HEADING.search_yaw_deg + 3.0, (3.0, 2.0))
+    _, _, step = corrector.correct(drifted, np.array([3.0, 2.0]))
+    assert not step.turned
+
+
+def test_few_points_are_left_alone():
+    corrector = HeadingCorrector(HEADING, BIN)
+    few = _rectangle()[:HEADING.min_points - 1]
+    _, _, step = corrector.correct(few, np.zeros(2))
+    assert not step.turned
+    assert corrector.axis_deg is None
+
+
+def test_zero_window_turns_it_off():
+    corrector = HeadingCorrector(dataclasses.replace(HEADING, search_yaw_deg=0.0), BIN)
+    corrector.correct(_rectangle(), np.zeros(2))
+    _, _, step = corrector.correct(_turn_about(_rectangle(), 1.0, (3.0, 2.0)),
+                                   np.array([3.0, 2.0]))
+    assert not step.turned
+    assert corrector.axis_deg is None

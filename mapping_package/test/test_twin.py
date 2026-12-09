@@ -25,7 +25,7 @@ from mapping_package.premap import PremapRecorder
 from mapping_package.twin import (
     court_corners, default_obstacles, DriftModel, lap_path, Prism, simulate, TwinCamera,
     TwinWorld)
-from mapping_package.walls import fit_court_in_grid
+from mapping_package.walls import fit_court_in_grid, occupied_points
 import numpy as np
 import pytest
 
@@ -226,24 +226,66 @@ def test_same_seed_same_frames():
 
 # ---------------------------------------------------------- end to end
 
-def test_true_odometry_gives_a_map_the_wall_fit_accepts():
-    rate = 2.0
+def _record(drift, rate=2.0):
+    """Record one twin lap with the shipped config (160x90 camera, stride 1)."""
     cfg = dataclasses.replace(
         SHIPPED,
         robot=dataclasses.replace(SHIPPED.robot, camera_height_m=SMALL.height_m),
         cloud=dataclasses.replace(SHIPPED.cloud, stride=1))
     world = TwinWorld.from_arena(ARENA, obstacles=default_obstacles(ARENA))
     cam = TwinCamera().scaled(160, 90)
-    t_map_odom, frames = simulate(world, cam, lap_path(ARENA, rate_hz=rate), rate_hz=rate)
+    t_map_odom, frames = simulate(
+        world, cam, lap_path(ARENA, rate_hz=rate), drift, rate_hz=rate)
     recorder = PremapRecorder(cfg)
-    begin = time.perf_counter()
     for frame in frames:
         recorder.add_frame(frame.xyz_camera, frame.odom_translation, frame.odom_quaternion)
+    return cfg, recorder, t_map_odom
+
+
+def _obstacle_errors(fit, recorder, cfg):
+    """Return the distance of each occupied cell well inside the court to the nearest obstacle."""
+    points = fit.odom_to_map(occupied_points(recorder.grid, cfg.grid.p_occupied))
+    x, y = court_corners(ARENA)[2]
+    inside = ((points[:, 0] > 0.4) & (points[:, 0] < x - 0.4)
+              & (points[:, 1] > 0.4) & (points[:, 1] < y - 0.4))
+    points = points[inside]
+    best = np.full(len(points), np.inf)
+    for prism in default_obstacles(ARENA):
+        polygon = np.asarray(prism.polygon)
+        for a, b in zip(polygon, np.roll(polygon, -1, axis=0)):
+            d = b - a
+            t = np.clip(((points - a) @ d) / (d @ d), 0.0, 1.0)
+            best = np.minimum(best, np.hypot(*(points - (a + t[:, None] * d)).T))
+    return best
+
+
+def test_heading_drift_is_removed_and_scale_measured():
+    # Without the heading correction this drift fails the wall fit (two
+    # walls not found).
+    cfg, recorder, _ = _record(DriftModel.run3_like())
+    assert recorder.totals().n_turned > 50
+    fit = fit_court_in_grid(recorder.grid, ARENA, cfg)
+    # run3_like has a 5 % distance scale error; part of it cancels on the lap.
+    assert 1.02 < fit.scale < 1.06
+    assert fit.walls[0].inferred
+    errors = _obstacle_errors(fit, recorder, cfg)
+    assert len(errors) > 100
+    assert np.median(errors) < 0.15
+    assert np.percentile(errors, 90) < 0.3
+
+
+def test_true_odometry_gives_a_map_the_wall_fit_accepts():
+    begin = time.perf_counter()
+    cfg, recorder, t_map_odom = _record(DriftModel())
     print(f'twin lap of {recorder.totals().frames} frames: '
           f'{time.perf_counter() - begin:.1f} s')
     fit = fit_court_in_grid(recorder.grid, ARENA, cfg)
     # The glass wall is not seen, so it is inferred.
     assert fit.walls[0].inferred
+    # Walls come out a few cm outward in the twin, so the scale is a little over 1.
+    assert fit.scale == pytest.approx(1.0, abs=0.02)
     true_corners = t_map_odom.inverse().apply(court_corners(ARENA))
     for k, colour in enumerate(ARENA.corner_zones_ccw):
         assert np.hypot(*(np.array(fit.corners_odom[colour]) - true_corners[k])) < 0.15
+    errors = _obstacle_errors(fit, recorder, cfg)
+    assert np.median(errors) < 0.06

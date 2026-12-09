@@ -26,9 +26,18 @@ Per frame
     2. ``process_cloud`` keeps the obstacle points (height = z +
        ``robot.camera_height_m``; the camera's odom z is not used, so slow
        vertical odom drift does not shift heights).
-    3. Add the camera's odom x, y, group the obstacle points by grid cell,
-       and integrate: each hit cell is marked once, and free space is carved
-       along one ray from the camera to the centre of each hit cell.
+    3. Add the camera's odom x, y, then apply the running correction (the
+       drift found so far, identity at the start).
+    4. Heading correction (``heading.HeadingCorrector``): turn the frame
+       about the camera so its wall points line up with the court axes, and
+       fold the turn into the running correction, so the next frame starts
+       from it.
+    5. Group the obstacle points by grid cell and integrate: each hit cell
+       is marked once, and free space is carved along one ray from the
+       camera to the centre of each hit cell.
+
+The grid is therefore in a corrected odom frame: it starts as odom and does
+not follow odom's later drift.
 
 Carving one ray per hit cell rather than per point gives the same hit cells
 and nearly the same free cells (a ray end moves at most half a cell
@@ -56,6 +65,7 @@ from mapping_package.cloud import process_cloud
 from mapping_package.config import MappingConfig
 from mapping_package.geometry import matrix_from_transform
 from mapping_package.grid import LogOddsGrid
+from mapping_package.heading import HeadingCorrector
 from mapping_package.io_utils import save_raw_grid
 import numpy as np
 
@@ -85,12 +95,19 @@ class FrameStats:
         n_used:       points left after stride, finite check and range limits.
         n_obstacle:   points at or above the obstacle height.
         n_hit_cells:  grid cells those points fall in (each marked once).
+        turned:       True if the heading correction turned this frame.
+        turn_deg:     that turn, degrees (0 if not turned).
+        correction:   the running correction after this frame: odom
+                      (x, y, yaw) to grid, metres and radians.
     """
 
     n_input: int
     n_used: int
     n_obstacle: int
     n_hit_cells: int
+    turned: bool = False
+    turn_deg: float = 0.0
+    correction: tuple[float, float, float] = (0.0, 0.0, 0.0)
 
 
 @dataclasses.dataclass(frozen=True)
@@ -103,12 +120,17 @@ class RecorderTotals:
         n_input:    points received.
         n_obstacle: obstacle points found.
         n_occupied: grid cells at or above ``grid.p_occupied`` now.
+        n_turned:   frames turned by the heading correction.
+        correction: the running correction now, (x, y, yaw) as in
+                    ``FrameStats``.
     """
 
     frames: int
     n_input: int
     n_obstacle: int
     n_occupied: int
+    n_turned: int = 0
+    correction: tuple[float, float, float] = (0.0, 0.0, 0.0)
 
 
 def occupancy_values(grid: LogOddsGrid, p_free: float, p_occupied: float) -> np.ndarray:
@@ -154,6 +176,8 @@ class PremapRecorder:
         self._frames = 0
         self._n_input = 0
         self._n_obstacle = 0
+        self._n_turned = 0
+        self._heading = HeadingCorrector(config.heading, config.grid.resolution_m)
 
     @property
     def grid(self) -> LogOddsGrid:
@@ -188,13 +212,23 @@ class PremapRecorder:
         if xyz.ndim != 2 or xyz.shape[1] != 3:
             raise ValueError(f'xyz_camera must have shape (N, 3), got {xyz.shape}')
 
-        # Step 1: rotate into odom's axes, origin still at the camera.
-        levelled = xyz @ matrix[:3, :3].T
+        # Step 1: rotate into odom's axes, origin still at the camera.  NaN
+        # points stay NaN and are dropped by process_cloud; silence the
+        # warning the product gives on them (numpy 1.17).
+        with np.errstate(invalid='ignore'):
+            levelled = xyz @ matrix[:3, :3].T
         # Step 2: obstacle points, x and y relative to the camera.
         result = process_cloud(levelled, self._config.cloud, self._config.robot.camera_height_m)
-        # Step 3: move to odom, one ray per hit cell, integrate.
-        camera_xy = (float(matrix[0, 3]), float(matrix[1, 3]))
-        hits = result.obstacle_xy + np.array(camera_xy)
+        # Step 3: move to odom, then by the running correction.
+        camera_odom = np.array([matrix[0, 3], matrix[1, 3]])
+        correction = self._heading.correction
+        hits = correction.apply(result.obstacle_xy + camera_odom)
+        camera = correction.apply(camera_odom)
+        # Step 4: heading correction from the court axes.
+        hits, camera, step = self._heading.correct(hits, camera)
+        self._n_turned += int(step.turned)
+        # Step 5: one ray per hit cell, integrate.
+        camera_xy = (float(camera[0]), float(camera[1]))
         ends, n_hit_cells = self._ray_ends(hits)
         # Points already passed the range limit; a cell centre can sit up to
         # half a cell diagonal farther out, so widen the limit by that much.
@@ -209,7 +243,15 @@ class PremapRecorder:
             n_used=result.stats.n_used,
             n_obstacle=result.stats.n_obstacle,
             n_hit_cells=n_hit_cells,
+            turned=step.turned,
+            turn_deg=step.turn_deg,
+            correction=self.correction(),
         )
+
+    def correction(self) -> tuple[float, float, float]:
+        """Return the running correction, odom to grid, as (x, y, yaw)."""
+        c = self._heading.correction
+        return (c.tx, c.ty, c.yaw)
 
     def _ray_ends(self, hits: np.ndarray) -> tuple[np.ndarray, int]:
         """
@@ -234,6 +276,8 @@ class PremapRecorder:
             n_input=self._n_input,
             n_obstacle=self._n_obstacle,
             n_occupied=int(occupied.sum()),
+            n_turned=self._n_turned,
+            correction=self.correction(),
         )
 
     def occupancy(self) -> np.ndarray:

@@ -58,6 +58,7 @@ __all__ = [
     'CandidatesConfig',
     'CloudConfig',
     'GridConfig',
+    'HeadingConfig',
     'LandmarksConfig',
     'MappingConfig',
     'RobotConfig',
@@ -315,6 +316,20 @@ class CloudConfig:
 
 
 @dataclasses.dataclass(frozen=True)
+class HeadingConfig:
+    """
+    Heading correction of each premap frame from the court axes.
+
+    ``search_yaw_deg`` 0 turns it off.
+    """
+
+    search_yaw_deg: float = _f(ge=0.0, le=10.0)
+    min_points: int = _f(ge=1, le=1_000_000)
+    gain: float = _f(gt=0.0, le=1.0)
+    min_contrast: float = _f(ge=0.0, le=10.0)
+
+
+@dataclasses.dataclass(frozen=True)
 class WallsConfig:
     """Wall fitting and the checks on the fitted court."""
 
@@ -323,17 +338,21 @@ class WallsConfig:
     min_inliers: int = _f(ge=3, le=1_000_000)
     size_warn_m: float = _f(gt=0.0, le=5.0)
     size_error_m: float = _f(gt=0.0, le=5.0)
+    scale_warn: float = _f(gt=0.0, le=0.5)
+    scale_error: float = _f(gt=0.0, le=0.5)
     angle_tolerance_deg: float = _f(gt=0.0, le=45.0)
 
     def _cross_check(self) -> list[str]:
+        problems = []
         if self.size_warn_m >= self.size_error_m:
-            return [
-                (
-                    f'size_warn_m ({self.size_warn_m}) must be below '
-                    f'size_error_m ({self.size_error_m})'
-                )
-            ]
-        return []
+            problems.append(
+                f'size_warn_m ({self.size_warn_m}) must be below '
+                f'size_error_m ({self.size_error_m})')
+        if self.scale_warn >= self.scale_error:
+            problems.append(
+                f'scale_warn ({self.scale_warn}) must be below '
+                f'scale_error ({self.scale_error})')
+        return problems
 
 
 @dataclasses.dataclass(frozen=True)
@@ -399,6 +418,7 @@ class MappingConfig:
     robot: RobotConfig
     grid: GridConfig
     cloud: CloudConfig
+    heading: HeadingConfig
     walls: WallsConfig
     landmarks: LandmarksConfig
     visibility: VisibilityConfig

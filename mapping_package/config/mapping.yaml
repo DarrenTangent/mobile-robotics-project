@@ -12,8 +12,8 @@
 robot:
   radius_m: 0.25           # [CHECK] radius of a circle around the whole car, measure it
   clearance_margin_m: 0.10 # extra gap kept between the car and obstacles when choosing viewpoints
-  camera_height_m: 0.10    # [CHECK] camera height above the floor (project notes say about 10 cm)
-  # [CHECK] Measure the camera tilt too. The premap builder removes roll and pitch using TF, which needs the ZED odom to be gravity aligned (unverified).
+  camera_height_m: 0.135   # camera lens height above the floor, measured on the car
+  # The camera is tilted up about 11.5 deg (ZED odom pitch at start). The premap builder removes roll and pitch using TF, which needs the ZED odom to be gravity aligned (unverified).
   camera_x_m: 0.0          # [CHECK] camera position forward of base_link origin
   camera_y_m: 0.0          # [CHECK] camera position left of base_link origin
 
@@ -35,13 +35,24 @@ cloud:
   max_range_m: 8.0         # [TUNE] ignore points farther than this (stereo depth gets noisy)
   obstacle_z_min_m: 0.05   # [TUNE] points this high above the floor or more are obstacles (no upper limit: the map is 2D); keep above floor noise
 
+# -------------------------------------------------------------- heading
+# Each premap frame is turned so its wall points line up with the court axes (the walls
+# form a rectangle), which removes odom heading drift.  search_yaw_deg 0 turns this off.
+heading:
+  search_yaw_deg: 2.0      # [TUNE] largest heading error looked for per frame
+  min_points: 30           # frames with fewer obstacle points are not turned
+  gain: 0.6                # [TUNE] fraction of each frame's heading error corrected (averages out noise)
+  min_contrast: 0.25       # [TUNE] frames whose axis peak is this little above the sharpness search_yaw_deg either side are not turned
+
 # ---------------------------------------------------------------- walls
 walls:
   ransac_threshold_m: 0.05 # [TUNE] a point within this distance of a line counts as part of the wall
   ransac_iterations: 500   # random line guesses per wall
   min_inliers: 50          # fewest points a wall needs to be accepted
-  size_warn_m: 0.03        # [TUNE] fitted court size differs from arena.yaml by more than this: warning
-  size_error_m: 0.10       # [TUNE] ... by more than this: error (usually drift)
+  size_warn_m: 0.03        # [TUNE] fitted court size, after scale, differs from arena.yaml by more than this: warning
+  size_error_m: 0.10       # [TUNE] ... by more than this: error (length and width scaled differently)
+  scale_warn: 0.02         # [TUNE] odom distance scale (fitted size / arena.yaml) off 1 by more than this: warning
+  scale_error: 0.08        # [TUNE] ... by more than this: error
   angle_tolerance_deg: 3.0 # [TUNE] walls must be parallel or square to each other within this
 
 # ------------------------------------------------------------ landmarks
@@ -53,7 +64,7 @@ landmarks:
 # ----------------------------------------------------------- visibility
 visibility:
   yolo_range_m: 3.0        # [CHECK] farthest a standee can be classified; measure once YOLO is trained
-  hfov_deg: 110.0          # [CHECK] ZED 2i horizontal field of view; 110 is for the 2.1 mm lens, confirm which lens is fitted
+  hfov_deg: 66.0           # ZED 2i depth image field of view from camera_info (fx 245.4 at 320 px wide: 66.2 deg)
   fov_margin_deg: 10.0     # a face must be this far inside the edge of the view to count as seen
   max_incidence_deg: 60.0  # largest angle between the line of sight and the face's outward direction
 

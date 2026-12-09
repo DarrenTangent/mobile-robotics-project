@@ -319,10 +319,59 @@ def test_small_size_difference_warns():
     _assert_frame(fit, expected)
 
 
-def test_large_size_difference_raises():
+def test_length_and_width_scaled_differently_raises():
+    # Only the width is 0.2 m short: no single scale fits both.
     width = W - 0.2
     points, _ = _to_odom(_wall_points(width=width), 'red', 0.3, width=width)
-    with pytest.raises(WallFitError, match='width'):
+    with pytest.raises(WallFitError, match='after scaling'):
+        fit_court(points, ARENA, WALLS)
+
+
+# ------------------------------------------------------------------ odom scale
+
+@pytest.mark.parametrize('missing', [None, 0, 1])
+@pytest.mark.parametrize('scale', [0.95, 1.05])
+def test_odom_scale_is_measured_and_removed(scale, missing):
+    # The whole court is scaled, as odom with a distance scale error sees it.
+    length, width = L * scale, W * scale
+    skip = () if missing is None else (missing,)
+    points, expected = _to_odom(
+        _wall_points(length=length, width=width, skip=skip), 'red', 0.4,
+        length=length, width=width)
+    fit = fit_court(points, ARENA, WALLS)
+    assert fit.scale == pytest.approx(scale, abs=0.003)
+    assert any('scale' in w for w in fit.warnings)
+    _assert_frame(fit, expected)
+    # The map frame is in true metres.
+    _assert_corners(fit)
+    if missing is not None:
+        assert fit.walls[missing].inferred
+
+
+def test_map_and_odom_round_trip():
+    length, width = L * 1.04, W * 1.04
+    points, _ = _to_odom(_wall_points(length=length, width=width), 'red', 1.1,
+                         length=length, width=width)
+    fit = fit_court(points, ARENA, WALLS)
+    xy = np.array([[1.0, 2.0], [5.0, -0.5]])
+    np.testing.assert_allclose(fit.odom_to_map(fit.map_to_odom(xy)), xy, atol=1e-9)
+    odom = fit.map_to_odom(np.array(_map_corners()))
+    np.testing.assert_allclose(
+        odom, [fit.corners_odom[c] for c in ARENA.corner_zones_ccw], atol=0.03)
+
+
+def test_scale_without_odom_error_gives_no_warning():
+    points, _ = _to_odom(_wall_points(), 'red', 0.2)
+    fit = fit_court(points, ARENA, WALLS)
+    assert fit.scale == pytest.approx(1.0, abs=0.003)
+    assert not any('scale' in w for w in fit.warnings)
+
+
+def test_large_odom_scale_raises():
+    length, width = L * 1.12, W * 1.12
+    points, _ = _to_odom(_wall_points(length=length, width=width), 'red', 0.3,
+                         length=length, width=width)
+    with pytest.raises(WallFitError, match='odom scale'):
         fit_court(points, ARENA, WALLS)
 
 

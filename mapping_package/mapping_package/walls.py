@@ -33,9 +33,15 @@ Steps
     3. Each wall is refined by a total least squares line fit to its band,
        within the extent of the two walls across it.  All walls must be
        parallel or square to each other within ``angle_tolerance_deg``.
-    4. One missing wall is placed parallel to the opposite wall at the court
-       size from arena.yaml, with a warning.  Two missing walls are an error.
-    5. Corners are the intersections of adjacent walls.  The corner nearest
+    4. Scale: odom distances can be off by a few percent.  On each axis
+       where both walls were found, the wall spacing over the arena.yaml
+       size is that axis's scale; ``scale`` is their mean (the scale is
+       taken to be the same in all directions).  A warning past
+       ``scale_warn``, WallFitError past ``scale_error``.
+    5. One missing wall is placed parallel to the opposite wall at the court
+       size from arena.yaml times ``scale``, with a warning.  Two missing
+       walls are an error.
+    6. Corners are the intersections of adjacent walls.  The corner nearest
        the start is the ``premap_start_zone`` corner, and the start must be
        within the zone diagonal (plus ``ransac_threshold_m``) of it.  The
        other corners are labelled counter-clockwise by ``corner_zones_ccw``.
@@ -45,13 +51,16 @@ Steps
        i and the other kind for odd i.  A mismatch means the layout, the
        start zone or ``first_wall`` in arena.yaml is wrong, or the list is
        clockwise.
-    6. The fitted length and width are compared with arena.yaml: a warning
-       past ``size_warn_m``, WallFitError past ``size_error_m`` (usually
-       odom drift during the premap drive).
+    7. The fitted length and width, divided by ``scale``, are compared with
+       arena.yaml: a warning past ``size_warn_m``, WallFitError past
+       ``size_error_m``.  With all four walls seen this catches length and
+       width scaled differently (usually odom drift during the premap
+       drive).
 
 The map frame: origin at the corner of ``corner_zones_ccw[0]``, x along the
 wall (``first_wall``) towards the corner of ``corner_zones_ccw[1]``, y
-towards the corner of ``corner_zones_ccw[3]``.
+towards the corner of ``corner_zones_ccw[3]``, in true metres: odom
+distances are divided by ``scale``.
 
 Limit: walls fix the court only up to the start corner.  Declaring the
 diagonally opposite zone as the start passes every check and turns the map
@@ -117,14 +126,18 @@ class CourtFit:
     ``walls[k]`` runs from the corner of ``corner_zones_ccw[k]`` to the corner
     of ``corner_zones_ccw[k + 1]`` (walls 0 and 2 are of kind ``first_wall``).
     ``corners_odom`` maps each zone colour to its court corner.
-    ``length_m`` and ``width_m`` are the fitted sizes (means of the opposite
-    edges).  ``t_odom_map`` moves map points into odom.
+    ``length_m`` and ``width_m`` are the fitted sizes in odom metres (means
+    of the opposite edges).  ``scale`` is odom metres per true metre.
+    ``t_odom_map`` is the rigid part of map to odom: a map point p is
+    ``t_odom_map.apply(scale * p)`` in odom; use ``map_to_odom`` and
+    ``odom_to_map``.
     """
 
     walls: tuple[WallFit, ...]
     corners_odom: dict[str, tuple[float, float]]
     length_m: float
     width_m: float
+    scale: float
     t_odom_map: Rigid2D
     warnings: tuple[str, ...]
 
@@ -133,12 +146,19 @@ class CourtFit:
         """Return how many walls were inferred rather than seen."""
         return sum(1 for wall in self.walls if wall.inferred)
 
+    def odom_to_map(self, points_xy: Sequence[float] | np.ndarray) -> np.ndarray:
+        """Move points (..., 2) from odom to the map frame (true metres)."""
+        return self.t_odom_map.inverse().apply(points_xy) / self.scale
+
+    def map_to_odom(self, points_xy: Sequence[float] | np.ndarray) -> np.ndarray:
+        """Move points (..., 2) from the map frame to odom."""
+        return self.t_odom_map.apply(np.asarray(points_xy, dtype=np.float64) * self.scale)
+
     def corners_map(self) -> dict[str, tuple[float, float]]:
         """Return the corners in the map frame, by zone colour."""
-        t_map_odom = self.t_odom_map.inverse()
         out = {}
         for colour, xy in self.corners_odom.items():
-            mx, my = t_map_odom.apply(xy)
+            mx, my = self.odom_to_map(xy)
             out[colour] = (float(mx), float(my))
         return out
 
@@ -214,8 +234,14 @@ def fit_court(
     u_long, u_pick, v_pick = _pick_walls(rot, start_rot, arena, walls)
     u_size = arena.court_length_m if u_long else arena.court_width_m
     v_size = arena.court_width_m if u_long else arena.court_length_m
-    lines, warnings = _build_lines(
-        rot, start_rot, (u_pick, v_pick), (u_size, v_size), walls)
+    scales = [(pick[1].centre - pick[0].centre) / size
+              for pick, size in ((u_pick, u_size), (v_pick, v_size))
+              if pick[0] is not None and pick[1] is not None]
+    scale = float(np.mean(scales))
+    warnings = _check_scale(scale, walls)
+    lines, line_warnings = _build_lines(
+        rot, start_rot, (u_pick, v_pick), (u_size * scale, v_size * scale), walls)
+    warnings.extend(line_warnings)
     _check_angles(lines, tol)
 
     # Corners in court-aligned axes, counter-clockwise: lines are
@@ -229,7 +255,7 @@ def fit_court(
 
     distances = [float(np.hypot(*(c - start_rot))) for c in corners_rot]
     j = int(np.argmin(distances))
-    limit = arena.zone_diagonal_m + walls.ransac_threshold_m
+    limit = arena.zone_diagonal_m * scale + walls.ransac_threshold_m
     if distances[j] > limit:
         raise WallFitError(
             'the premap start is not in a corner zone of the fitted court',
@@ -270,8 +296,8 @@ def fit_court(
     first_pair = 0.5 * (edge_lengths[0] + edge_lengths[2])
     second_pair = 0.5 * (edge_lengths[1] + edge_lengths[3])
     length, width = (first_pair, second_pair) if first_is_long else (second_pair, first_pair)
-    warnings.extend(_check_size('length', length, arena.court_length_m, walls))
-    warnings.extend(_check_size('width', width, arena.court_width_m, walls))
+    warnings.extend(_check_size('length', length / scale, arena.court_length_m, walls))
+    warnings.extend(_check_size('width', width / scale, arena.court_width_m, walls))
 
     x_axis = corners[1] - corners[0]
     norm = float(np.hypot(*x_axis))
@@ -284,6 +310,7 @@ def fit_court(
             zones[k]: (float(corners[k][0]), float(corners[k][1])) for k in range(4)},
         length_m=length,
         width_m=width,
+        scale=scale,
         t_odom_map=t_odom_map,
         warnings=tuple(warnings),
     )
@@ -478,7 +505,7 @@ def _build_lines(
             opposite.point + normal * sizes[axis], opposite.direction, 0, 0.0, True)
         names = ('u low', 'u high', 'v low', 'v high')
         warnings.append(
-            f'court wall {names[index]} not found; placed {sizes[axis]} m from the '
+            f'court wall {names[index]} not found; placed {sizes[axis]:.3f} m from the '
             'opposite wall')
     return lines, warnings
 
@@ -507,17 +534,35 @@ def _intersect(a: _Line, b: _Line) -> np.ndarray:
     return a.point + t * a.direction
 
 
+def _check_scale(scale: float, walls: WallsConfig) -> list[str]:
+    """Return a warning for a small scale error; raise WallFitError for a large one."""
+    off = scale - 1.0
+    if abs(off) > walls.scale_error:
+        raise WallFitError(
+            'the fitted court is not the size in arena.yaml, even allowing for odom scale',
+            scale=round(scale, 4), scale_error=walls.scale_error,
+            hint='check the court size in arena.yaml, and that the fitted walls are the '
+                 'court walls')
+    if abs(off) > walls.scale_warn:
+        return [f'odom distance scale {scale:.4f}: the map is scaled by {1.0 / scale:.4f}']
+    return []
+
+
 def _check_size(name: str, fitted: float, expected: float, walls: WallsConfig) -> list[str]:
-    """Return a warning for a small size mismatch; raise WallFitError for a large one."""
+    """
+    Return a warning for a small size mismatch; raise WallFitError for a large one.
+
+    ``fitted`` is already divided by the scale.
+    """
     diff = fitted - expected
     if abs(diff) > walls.size_error_m:
         raise WallFitError(
-            f'the fitted court {name} does not match arena.yaml',
-            fitted_m=round(fitted, 3), expected_m=expected,
+            f'the fitted court {name} does not match arena.yaml after scaling',
+            scaled_m=round(fitted, 3), expected_m=expected,
             size_error_m=walls.size_error_m,
             hint='odom drift during the premap drive is the usual cause: drive more '
                  'slowly, or check the court size in arena.yaml')
     if abs(diff) > walls.size_warn_m:
-        return [f'fitted court {name} {fitted:.3f} m differs from arena.yaml '
-                f'{expected} m by {diff:+.3f} m']
+        return [f'fitted court {name} after scaling {fitted:.3f} m differs from '
+                f'arena.yaml {expected} m by {diff:+.3f} m']
     return []

@@ -169,6 +169,10 @@ def test_from_dict_does_not_change_its_input(mapping_data):
     ('cloud.stride', 0, '>= 1'),
     ('walls.ransac_iterations', 5, '>= 10'),
     ('candidates.n_headings', 2, '>= 4'),
+    ('heading.min_points', 0, '>= 1'),
+    ('heading.gain', 0.0, '> 0.0'),
+    ('heading.search_yaw_deg', 20.0, '<= 10.0'),
+    ('walls.scale_error', 0.0, '> 0.0'),
     # text
     ('ros.map_frame', 5, 'must be text'),
     ('ros.map_frame', '', 'frame name'),
@@ -300,6 +304,7 @@ def test_error_names_the_file_and_has_a_hint():
     ('grid.p_min', 0.4, 'p_min (0.4) must be below p_free'),
     ('grid.p_occupied', 0.99, 'p_occupied (0.99) must be below p_max'),
     ('walls.size_warn_m', 0.2, 'size_warn_m (0.2) must be below size_error_m'),
+    ('walls.scale_warn', 0.1, 'scale_warn (0.1) must be below scale_error'),
     ('visibility.fov_margin_deg', 60.0, 'fov_margin_deg (60.0) must be below half of hfov_deg'),
 ])
 def test_mapping_cross_checks(mapping_data, dotted, value, expected):
