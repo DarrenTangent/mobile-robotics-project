@@ -99,6 +99,8 @@ class FrameStats:
         turn_deg:     that turn, degrees (0 if not turned).
         correction:   the running correction after this frame: odom
                       (x, y, yaw) to grid, metres and radians.
+        contrast:     the heading peak contrast of this frame (0 when it
+                      was not measured).
     """
 
     n_input: int
@@ -108,6 +110,7 @@ class FrameStats:
     turned: bool = False
     turn_deg: float = 0.0
     correction: tuple[float, float, float] = (0.0, 0.0, 0.0)
+    contrast: float = 0.0
 
 
 @dataclasses.dataclass(frozen=True)
@@ -123,6 +126,8 @@ class RecorderTotals:
         n_turned:   frames turned by the heading correction.
         correction: the running correction now, (x, y, yaw) as in
                     ``FrameStats``.
+        axis_deg:   the court axis in the grid frame, degrees (mod 90),
+                    or None until the heading correction has set it.
     """
 
     frames: int
@@ -131,6 +136,7 @@ class RecorderTotals:
     n_occupied: int
     n_turned: int = 0
     correction: tuple[float, float, float] = (0.0, 0.0, 0.0)
+    axis_deg: float | None = None
 
 
 def occupancy_values(grid: LogOddsGrid, p_free: float, p_occupied: float) -> np.ndarray:
@@ -181,7 +187,7 @@ class PremapRecorder:
 
     @property
     def grid(self) -> LogOddsGrid:
-        """The grid being built, in the odom frame."""
+        """The grid being built, in the corrected odom frame (``ros.premap_frame``)."""
         return self._grid
 
     def add_frame(
@@ -246,7 +252,13 @@ class PremapRecorder:
             turned=step.turned,
             turn_deg=step.turn_deg,
             correction=self.correction(),
+            contrast=step.contrast,
         )
+
+    @property
+    def axis_deg(self) -> float | None:
+        """The court axis in the grid frame (degrees, mod 90), or None until set."""
+        return self._heading.axis_deg
 
     def correction(self) -> tuple[float, float, float]:
         """Return the running correction, odom to grid, as (x, y, yaw)."""
@@ -278,6 +290,7 @@ class PremapRecorder:
             n_occupied=int(occupied.sum()),
             n_turned=self._n_turned,
             correction=self.correction(),
+            axis_deg=self.axis_deg,
         )
 
     def occupancy(self) -> np.ndarray:
@@ -290,7 +303,7 @@ class PremapRecorder:
         Write the grid to ``raw_grid.npz`` (atomic write).
 
         Inputs:  the file path, and the name of the frame the grid is in
-                 (the odom frame).
+                 (the corrected odom frame, ``ros.premap_frame``).
         Outputs: none.
         Errors:  ValueError for an empty frame_id; DataFileError if the file
                  cannot be written.

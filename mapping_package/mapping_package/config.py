@@ -407,8 +407,17 @@ class RosConfig:
     status_period_s: float = _f(gt=0.0, le=600.0)
     map_frame: str = _f(regex=_FRAME)
     odom_frame: str = _f(regex=_FRAME)
+    premap_frame: str = _f(regex=_FRAME)
     base_frame: str = _f(regex=_FRAME)
     cloud_topic: str = _f(regex=_NAME)
+
+    def _cross_check(self) -> list[str]:
+        problems = []
+        for other in ('map_frame', 'odom_frame', 'base_frame'):
+            if self.premap_frame == getattr(self, other):
+                problems.append(
+                    f'premap_frame ({self.premap_frame!r}) must differ from {other}')
+        return problems
 
 
 @dataclasses.dataclass(frozen=True)

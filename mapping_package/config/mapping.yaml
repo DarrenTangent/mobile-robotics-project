@@ -82,5 +82,6 @@ ros:
   status_period_s: 5.0     # how often each node logs its status line
   map_frame: map           # [CHECK] must match the frame name Localisation and Navigation use
   odom_frame: odom         # [CHECK] must match the odom frame the ZED or odometry publishes
+  premap_frame: premap     # premap grid frame: odom with the heading correction; premap_builder publishes odom -> premap
   base_frame: base_link    # [CHECK] with: ros2 run tf2_tools view_frames
   cloud_topic: /zed/zed_node/point_cloud/cloud_registered   # [CHECK] with: ros2 topic list; also check it has an rgb field and note its frame

@@ -29,13 +29,20 @@ Uses TF
     ``ros.tf_max_age_s`` is dropped.
 Publishes
     ``mapping/premap_grid`` (nav_msgs/OccupancyGrid, reliable, transient
-    local, depth 1): a live preview of the grid in ``ros.odom_frame`` for
+    local, depth 1): a live preview of the grid in ``ros.premap_frame`` for
     RViz or Foxglove, at most ``preview_rate_hz`` times a second and only when new
     frames came in.  Cells: 100 occupied, 0 free, -1 unknown.
+    TF ``ros.odom_frame`` -> ``ros.premap_frame`` on ``/tf_static``: the
+    grid frame, which is odom with the heading correction (see
+    ``premap.py``).  It is sent at start (identity) and again whenever the
+    correction changes.  Static, so it holds at every time stamp and a
+    cloud can be drawn in the grid frame at its own stamp; the cost is that
+    RViz draws older clouds with the latest correction.  The grid frame is
+    not called ``map`` because the ZED publishes its own ``map`` frame.
 Provides
     ``mapping/save_premap`` (std_srvs/Trigger): writes
-    ``<output_dir>/raw_grid.npz``.  The node also saves on Ctrl+C when at
-    least one frame was recorded.
+    ``<output_dir>/raw_grid.npz``, with ``ros.premap_frame`` as its frame.
+    The node also saves on Ctrl+C when at least one frame was recorded.
 ROS parameters
     ``mapping_config``: path to mapping.yaml (default: the installed one).
     ``output_dir``:     folder for raw_grid.npz (default ``~/premap``).
@@ -50,6 +57,7 @@ from __future__ import annotations
 
 import array
 from collections import deque
+import math
 import os
 from pathlib import Path
 import sys
@@ -57,9 +65,11 @@ import threading
 import time
 
 from ament_index_python.packages import get_package_share_directory
+from geometry_msgs.msg import TransformStamped
 from mapping_package.cloud_msg import xyz_from_cloud_fields
 from mapping_package.config import load_mapping_config
 from mapping_package.errors import MappingError
+from mapping_package.geometry import quaternion_from_yaw, Rigid2D
 from mapping_package.premap import PremapRecorder
 from nav_msgs.msg import OccupancyGrid
 import rclpy
@@ -108,6 +118,8 @@ class PremapBuilder(Node):
         self._skipped_bad = 0
         self._previewed_frames = -1
         self._proc_times: list = []
+        self._published_correction = None
+        self._axis_logged = False
 
         # TF on its own node and thread (see module note).
         self._tf_buffer = tf2_ros.Buffer()
@@ -119,6 +131,8 @@ class PremapBuilder(Node):
         self._tf_executor.add_node(self._tf_node)
         self._tf_thread = threading.Thread(target=self._tf_executor.spin, daemon=True)
         self._tf_thread.start()
+        self._static_tf = tf2_ros.StaticTransformBroadcaster(self)
+        self._publish_correction()
         self.create_subscription(
             PointCloud2, self._ros.cloud_topic, self._on_cloud, qos_profile_sensor_data)
         self.create_service(Trigger, 'mapping/save_premap', self._on_save)
@@ -135,7 +149,8 @@ class PremapBuilder(Node):
 
         self.get_logger().info(
             f'premap_builder: config {config_path}, cloud {self._ros.cloud_topic}, '
-            f'grid frame {self._ros.odom_frame}, output {self._output}, '
+            f'grid frame {self._ros.premap_frame} (from {self._ros.odom_frame}), '
+            f'output {self._output}, '
             f'preview {preview_rate_hz} Hz')
 
     def _on_cloud(self, msg: PointCloud2) -> None:
@@ -189,17 +204,50 @@ class PremapBuilder(Node):
                 point_step=msg.point_step, row_step=msg.row_step,
                 fields=[(f.name, f.offset, f.datatype, f.count) for f in msg.fields],
                 is_bigendian=msg.is_bigendian)
-            self._recorder.add_frame(xyz, (t.x, t.y, t.z), (q.x, q.y, q.z, q.w))
+            stats = self._recorder.add_frame(xyz, (t.x, t.y, t.z), (q.x, q.y, q.z, q.w))
         except ValueError as exc:
             self._skipped_bad += 1
             self.get_logger().error(f'bad cloud skipped: {exc}', throttle_duration_sec=5.0)
+            return
+        axis = self._recorder.axis_deg
+        if axis is not None and not self._axis_logged:
+            self._axis_logged = True
+            self.get_logger().info(
+                f'court axis set at frame {self._recorder.totals().frames}: '
+                f'{axis:.1f} deg in {self._ros.premap_frame} (contrast {stats.contrast:.2f})')
+        if stats.correction != self._published_correction:
+            self._publish_correction()
+
+    def _publish_correction(self) -> None:
+        """
+        Send the TF odom -> premap frame for the current correction.
+
+        Inputs:  none (uses the recorder's running correction, odom to grid).
+        Outputs: none.  The TF is the pose of the grid frame in odom, the
+                 inverse of the correction.
+        """
+        x, y, yaw = self._recorder.correction()
+        pose = Rigid2D.from_yaw(yaw, x, y).inverse()
+        tf = TransformStamped()
+        tf.header.stamp = self.get_clock().now().to_msg()
+        tf.header.frame_id = self._ros.odom_frame
+        tf.child_frame_id = self._ros.premap_frame
+        tf.transform.translation.x = float(pose.tx)
+        tf.transform.translation.y = float(pose.ty)
+        qx, qy, qz, qw = quaternion_from_yaw(pose.yaw)
+        tf.transform.rotation.x = qx
+        tf.transform.rotation.y = qy
+        tf.transform.rotation.z = qz
+        tf.transform.rotation.w = qw
+        self._static_tf.sendTransform(tf)
+        self._published_correction = (x, y, yaw)
 
     def _publish_preview(self) -> None:
         """
         Publish the grid as an OccupancyGrid if new frames came in.
 
         Inputs:  none.
-        Outputs: none.  The message is in ``ros.odom_frame`` with its origin
+        Outputs: none.  The message is in ``ros.premap_frame`` with its origin
                  at the grid's lower left corner, so RViz draws it in place.
         """
         frames = self._recorder.totals().frames
@@ -208,7 +256,7 @@ class PremapBuilder(Node):
         self._previewed_frames = frames
         grid = self._recorder.grid
         msg = OccupancyGrid()
-        msg.header.frame_id = self._ros.odom_frame
+        msg.header.frame_id = self._ros.premap_frame
         msg.header.stamp = self.get_clock().now().to_msg()
         msg.info.resolution = float(grid.resolution_m)
         msg.info.width = grid.size
@@ -233,7 +281,7 @@ class PremapBuilder(Node):
         """
         totals = self._recorder.totals()
         try:
-            self._recorder.save(self._output, frame_id=self._ros.odom_frame)
+            self._recorder.save(self._output, frame_id=self._ros.premap_frame)
         except MappingError as exc:
             self.get_logger().error(str(exc))
             return False, exc.short()
@@ -250,7 +298,10 @@ class PremapBuilder(Node):
         Log one status line with the running counts.
 
         Processing time is per integrated cloud (reading plus grid update)
-        since the previous status line: mean and maximum in ms.
+        since the previous status line: mean and maximum in ms.  The heading
+        part gives the frames turned so far, the running correction (odom to
+        grid: x, y in metres, yaw in degrees) and the court axis in the grid
+        frame once it is set.
         """
         totals = self._recorder.totals()
         times, self._proc_times = self._proc_times, []
@@ -258,11 +309,14 @@ class PremapBuilder(Node):
             timing = f'{1000 * sum(times) / len(times):.0f}/{1000 * max(times):.0f} ms'
         else:
             timing = 'n/a'
+        x, y, yaw = totals.correction
+        axis = 'not set' if totals.axis_deg is None else f'{totals.axis_deg:.1f} deg'
         self.get_logger().info(
             f'frames {totals.frames}, occupied cells {totals.n_occupied}, '
             f'process mean/max {timing}, skipped: no TF {self._skipped_tf}, '
             f'queue full {self._skipped_queue}, bad {self._skipped_bad}, '
-            f'waiting {len(self._waiting)}')
+            f'waiting {len(self._waiting)}; heading: turned {totals.n_turned}/{totals.frames}, '
+            f'correction {x:+.2f} m {y:+.2f} m {math.degrees(yaw):+.2f} deg, axis {axis}')
 
     def stop_tf(self) -> None:
         """Stop the TF thread and destroy its helper node."""

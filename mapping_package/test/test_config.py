@@ -178,6 +178,7 @@ def test_from_dict_does_not_change_its_input(mapping_data):
     ('ros.map_frame', '', 'frame name'),
     ('ros.map_frame', 'base link', 'frame name'),
     ('ros.map_frame', '/map', 'frame name'),
+    ('ros.premap_frame', 'pre map', 'frame name'),
     ('ros.cloud_topic', '', 'without spaces'),
     ('ros.cloud_topic', '/a b', 'without spaces'),
 ])
@@ -306,6 +307,8 @@ def test_error_names_the_file_and_has_a_hint():
     ('walls.size_warn_m', 0.2, 'size_warn_m (0.2) must be below size_error_m'),
     ('walls.scale_warn', 0.1, 'scale_warn (0.1) must be below scale_error'),
     ('visibility.fov_margin_deg', 60.0, 'fov_margin_deg (60.0) must be below half of hfov_deg'),
+    ('ros.premap_frame', 'odom', "premap_frame ('odom') must differ from odom_frame"),
+    ('ros.premap_frame', 'map', "premap_frame ('map') must differ from map_frame"),
 ])
 def test_mapping_cross_checks(mapping_data, dotted, value, expected):
     err = problems_of(mapping_config_from_dict, set_path(mapping_data, dotted, value))

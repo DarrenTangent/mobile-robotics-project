@@ -145,6 +145,42 @@ def test_frame_stats_and_totals():
     assert totals.n_occupied >= 1
 
 
+def room(yaw_deg, height=0.30):
+    """Camera-frame wall points of a 4 x 3 m room round the camera, turned by ``yaw_deg``."""
+    side = np.arange(-1.0, 1.0001, 0.05)
+    xy = np.vstack([np.stack([np.full_like(side, 2.0), 1.5 * side], axis=1),
+                    np.stack([np.full_like(side, -2.0), 1.5 * side], axis=1),
+                    np.stack([2.0 * side, np.full_like(side, 1.5)], axis=1),
+                    np.stack([2.0 * side, np.full_like(side, -1.5)], axis=1)])
+    c, s = math.cos(math.radians(yaw_deg)), math.sin(math.radians(yaw_deg))
+    xy = xy @ np.array([[c, s], [-s, c]])
+    return np.column_stack([xy, np.full(len(xy), height - CAM_H)])
+
+
+def test_court_axis_is_reported_once_set():
+    rec = PremapRecorder(CFG)
+    assert rec.axis_deg is None
+    assert rec.totals().axis_deg is None
+    stats = rec.add_frame(room(7.0), (0.0, 0.0, 0.0), IDENTITY_Q)
+    assert not stats.turned
+    assert stats.contrast >= CFG.heading.min_contrast
+    assert rec.axis_deg == pytest.approx(7.0, abs=0.2)
+    assert rec.totals().axis_deg == rec.axis_deg
+
+
+def test_heading_error_after_the_axis_is_set_is_turned():
+    rec = PremapRecorder(CFG)
+    rec.add_frame(room(0.0), (0.0, 0.0, 0.0), IDENTITY_Q)
+    # odom drifts: it says the camera turned 1 degree, but the camera did not
+    # move, so the walls appear turned by 1 degree.
+    stats = rec.add_frame(room(0.0), (0.0, 0.0, 0.0), quaternion_from_yaw(math.radians(1.0)))
+    assert stats.turned
+    assert stats.turn_deg == pytest.approx(-CFG.heading.gain * 1.0, abs=0.15)
+    totals = rec.totals()
+    assert totals.n_turned == 1
+    assert math.degrees(totals.correction[2]) == pytest.approx(stats.turn_deg)
+
+
 def test_empty_frame_is_counted():
     rec = PremapRecorder(CFG)
     stats = rec.add_frame(np.empty((0,)), (0.0, 0.0, 0.0), IDENTITY_Q)
