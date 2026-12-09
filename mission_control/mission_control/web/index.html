@@ -1,0 +1,387 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Mission dashboard</title>
+<style>
+  :root {
+    --bg: #f4f5f7; --panel: #ffffff; --text: #1c1f24; --muted: #6a717d; --line: #e1e4e8;
+    --ready: #4a6fa5; --running: #2f8a4f; --stopping: #c98a00; --stopped: #b6423a; --finished: #6b4fa5;
+    --premapping: #1d8584;
+    --red: #d64545; --blue: #3b7dd8; --green: #3a9d5d; --yellow: #e0b000;
+    --warn-bg: #fff4d6; --warn-text: #7a5600;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #14161a; --panel: #1d2026; --text: #e8eaed; --muted: #9aa1ac; --line: #2e323a;
+      --warn-bg: #3d3214; --warn-text: #f3d27a;
+    }
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; background: var(--bg); color: var(--text);
+    font: 15px/1.45 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  }
+  main { max-width: 880px; margin: 0 auto; padding: 16px; display: grid; gap: 12px; }
+  section { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 14px 16px; }
+  h2 { margin: 0 0 8px; font-size: 12px; font-weight: 600; letter-spacing: .06em; text-transform: uppercase; color: var(--muted); }
+  .header { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; }
+  .state { font-size: 30px; font-weight: 700; letter-spacing: .02em; }
+  .phase { color: var(--muted); flex: 1; min-width: 12em; }
+  .meta { display: flex; gap: 12px; align-items: center; color: var(--muted); font-size: 13px; }
+  .link::before { content: ""; display: inline-block; width: 9px; height: 9px; border-radius: 50%; margin-right: 6px; background: var(--running); }
+  .link.down::before { background: var(--stopped); }
+  .clock { display: flex; align-items: baseline; gap: 10px; margin-top: 10px; font-variant-numeric: tabular-nums; }
+  .clock strong { font-size: 26px; }
+  .bar { height: 8px; border-radius: 4px; background: var(--line); margin-top: 8px; overflow: hidden; }
+  .bar div { height: 100%; width: 0; background: var(--running); transition: width .3s linear; }
+  .cards { display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px; }
+  @media (max-width: 640px) { .cards { grid-template-columns: 1fr; } }
+  .value { font-size: 20px; font-weight: 600; display: flex; align-items: center; gap: 8px; }
+  .sub { color: var(--muted); font-size: 13px; margin-top: 2px; }
+  .swatch { width: 16px; height: 16px; border-radius: 4px; border: 1px solid rgba(0,0,0,.15); }
+  .ready { display: flex; flex-wrap: wrap; gap: 6px 18px; }
+  .check::before { content: "✗ "; color: var(--stopped); font-weight: 700; }
+  .check.ok::before { content: "✓ "; color: var(--running); }
+  .controls { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; }
+  button {
+    font: inherit; font-weight: 600; padding: 10px 22px; border-radius: 8px; border: 1px solid var(--line);
+    background: var(--panel); color: var(--text); cursor: pointer; min-width: 96px;
+  }
+  button:disabled { opacity: .4; cursor: not-allowed; }
+  #start:not(:disabled) { background: var(--running); border-color: var(--running); color: #fff; }
+  #stop:not(:disabled) { background: var(--stopped); border-color: var(--stopped); color: #fff; }
+  #premap_start:not(:disabled), #premap_stop:not(:disabled) {
+    background: var(--premapping); border-color: var(--premapping); color: #fff;
+  }
+  .reply { color: var(--muted); font-size: 13px; }
+  .reply.error { color: var(--stopped); }
+  .note { color: var(--muted); font-size: 12px; margin: 8px 0 0; }
+  ol { list-style: none; margin: 0; padding: 0; max-height: 260px; overflow-y: auto;
+       font: 13px/1.5 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+  li { padding: 2px 0; border-bottom: 1px solid var(--line); display: flex; gap: 10px; }
+  li time { color: var(--muted); flex: none; }
+  li.WARN span, li.ERROR span, li.FATAL span { color: var(--stopped); }
+  li.divider { color: var(--muted); justify-content: center; border-bottom-style: dashed; }
+  .banner { background: var(--warn-bg); color: var(--warn-text); border-radius: 8px; padding: 10px 14px; font-weight: 600; }
+  .stale .live { opacity: .45; }
+  #overlay {
+    position: fixed; inset: 0; background: rgba(20, 22, 26, .55); display: grid; place-items: center;
+    color: #fff; font-size: 18px; font-weight: 600; text-align: center; padding: 20px;
+  }
+  .pad-row { display: flex; flex-wrap: wrap; gap: 6px 18px; margin-bottom: 10px; }
+  .sticks { display: flex; flex-wrap: wrap; gap: 18px; align-items: flex-end; margin-bottom: 10px; }
+  figure { margin: 0; text-align: center; color: var(--muted); font-size: 12px; }
+  .stick { width: 84px; height: 84px; display: block; margin-bottom: 4px; }
+  .stick .ring { fill: none; stroke: var(--line); stroke-width: .05; }
+  .stick .cross { stroke: var(--line); stroke-width: .02; }
+  .stick .dot { fill: var(--ready); }
+  .trigger { width: 22px; height: 84px; border: 1px solid var(--line); border-radius: 6px; margin: 0 auto 4px; position: relative; overflow: hidden; }
+  .trigger div { position: absolute; left: 0; right: 0; bottom: 0; height: 0; background: var(--stopped); }
+  .mono { font: 12px/1.5 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; color: var(--muted); }
+  .drive { margin-top: 8px; }
+  .drive strong { font-variant-numeric: tabular-nums; }
+  #pad-events { max-height: 140px; margin-top: 8px; }
+  [hidden] { display: none !important; }
+</style>
+</head>
+<body>
+<div id="overlay">Connecting to the dashboard…</div>
+<main id="main">
+  <div class="banner" id="stale" hidden>No status from the mission controller. Showing the last known state.</div>
+
+  <section class="live">
+    <div class="header">
+      <span class="state" id="state">—</span>
+      <span class="phase" id="phase"></span>
+      <span class="meta"><span id="run"></span><span class="link down" id="link">offline</span></span>
+    </div>
+    <div class="clock"><strong id="elapsed">00:00</strong><span>of <span id="deadline">--:--</span></span></div>
+    <div class="bar"><div id="progress"></div></div>
+  </section>
+
+  <div class="cards live">
+    <section>
+      <h2>Start zone</h2>
+      <div class="value" id="start-zone"></div>
+    </section>
+    <section>
+      <h2>Exit clue</h2>
+      <div class="value" id="exit"></div>
+      <div class="sub" id="clues"></div>
+    </section>
+    <section>
+      <h2>Viewpoints</h2>
+      <div class="value" id="viewpoints"></div>
+      <div class="sub">attempted</div>
+    </section>
+  </div>
+
+  <section class="live">
+    <h2>Ready to start</h2>
+    <div class="ready">
+      <span class="check" id="ready-zones">Zone bounds</span>
+      <span class="check" id="ready-pose">Fresh pose</span>
+      <span class="check" id="ready-navigation">Navigation</span>
+      <span class="check" id="ready-travel_time">Travel-time service</span>
+    </div>
+  </section>
+
+  <section class="commands" hidden>
+    <h2>Pre-mapping</h2>
+    <div class="controls">
+      <button id="premap_start" disabled>Start mapping</button>
+      <button id="premap_stop" disabled>Stop mapping</button>
+      <span class="check" id="mapping-ready">Mapping service</span>
+      <span class="reply" id="premap-reply"></span>
+    </div>
+    <p class="note">While mapping records, drive the car around the arena by hand with the gamepad. Runs cannot start until mapping stops.</p>
+  </section>
+
+  <section class="commands" hidden>
+    <h2>Run</h2>
+    <div class="controls">
+      <button id="start" disabled>Start</button>
+      <button id="stop" disabled>Stop</button>
+      <button id="reset" disabled>Reset</button>
+      <span class="reply" id="reply"></span>
+    </div>
+    <p class="note">Stop is not an emergency stop. Use the hardware emergency stop if the car must halt now.</p>
+  </section>
+
+  <section>
+    <h2>Gamepad</h2>
+    <div class="pad-row">
+      <span class="check" id="pad-link">Gamepad messages</span>
+      <span class="check" id="pad-manual">Manual driving allowed</span>
+      <span class="check" id="drive-link">Driver output</span>
+    </div>
+    <div class="sticks">
+      <figure>
+        <svg class="stick" viewBox="-1.2 -1.2 2.4 2.4" aria-hidden="true">
+          <line class="cross" x1="-1" y1="0" x2="1" y2="0"/><line class="cross" x1="0" y1="-1" x2="0" y2="1"/>
+          <circle class="ring" r="1"/><circle class="dot" id="stick-left" r="0.2"/>
+        </svg>
+        <figcaption>Left stick: throttle</figcaption>
+      </figure>
+      <figure>
+        <svg class="stick" viewBox="-1.2 -1.2 2.4 2.4" aria-hidden="true">
+          <line class="cross" x1="-1" y1="0" x2="1" y2="0"/><line class="cross" x1="0" y1="-1" x2="0" y2="1"/>
+          <circle class="ring" r="1"/><circle class="dot" id="stick-right" r="0.2"/>
+        </svg>
+        <figcaption>Right stick: steering</figcaption>
+      </figure>
+      <figure>
+        <div class="trigger"><div id="trigger"></div></div>
+        <figcaption>R2: "brake"</figcaption>
+      </figure>
+    </div>
+    <div>Held: <span id="pad-held">none</span></div>
+    <div class="mono" id="pad-axes">axes —</div>
+    <div class="drive">Arduino command <strong id="drive-command">—</strong> <span class="sub" id="drive-detail"></span></div>
+    <ol id="pad-events"></ol>
+    <p class="note">Button names assume a PS4 controller. The driver uses axis 1 for throttle, axis 3 for steering and axis 5 for the trigger.</p>
+  </section>
+
+  <section>
+    <h2>Controller log</h2>
+    <ol id="log"></ol>
+  </section>
+</main>
+<script>
+"use strict";
+const STATUS_STALE_MS = 2000;   // controller heartbeat is 2 Hz
+const STREAM_STALE_MS = 3000;   // the server pings every second
+const ZONE_COLORS = { red: "var(--red)", blue: "var(--blue)", green: "var(--green)", yellow: "var(--yellow)" };
+const STATE_COLORS = {
+  READY: "var(--ready)", RUNNING: "var(--running)", STOPPING: "var(--stopping)",
+  STOPPED: "var(--stopped)", FINISHED: "var(--finished)", PREMAPPING: "var(--premapping)",
+};
+const ENABLED = {
+  start: ["READY"], stop: ["RUNNING"], reset: ["STOPPED", "FINISHED"],
+  premap_start: ["READY"], premap_stop: ["PREMAPPING"],
+};
+const REPLY = { premap_start: "premap-reply", premap_stop: "premap-reply" };
+const PREMAP_STEPS = {
+  "Premapping(starting)": "Waiting for mapping to start",
+  "Premapping(recording)": "Recording. Drive the car around the arena.",
+  "Premapping(stopping)": "Saving the map",
+};
+const RUN_STATES = ["RUNNING", "STOPPING", "STOPPED", "FINISHED"];
+const OUTCOMES = {
+  exit_goal_reached: "Reached the exit", exit_goal_failed: "Exit goal failed", deadline_reached: "Deadline reached",
+};
+
+const PAD_STALE_MS = 1000;      // joy_node repeats at 20 Hz while connected
+const DRIVE_STALE_MS = 1000;    // car_control sends at 10 Hz
+const STOP_COMMAND = 97100;
+const BUTTON_NAMES = ["✕", "○", "△", "□", "L1", "R1", "L2", "R2", "Share", "Options", "PS", "L3", "R3"];
+
+const $ = (id) => document.getElementById(id);
+let status = null, statusAt = 0, eventAt = 0, lastRun = null, busy = false;
+let gamepadAt = 0, driveAt = 0;
+
+function buttonName(index) {
+  return BUTTON_NAMES[index] ? `${BUTTON_NAMES[index]} (${index})` : `button ${index}`;
+}
+
+function renderGamepad(pad) {
+  const axis = (index) => pad.axes[index] || 0;
+  // ROS joy: left and up are positive. Screen: right and down are positive.
+  $("stick-left").setAttribute("cx", -axis(0));
+  $("stick-left").setAttribute("cy", -axis(1));
+  $("stick-right").setAttribute("cx", -axis(3));
+  $("stick-right").setAttribute("cy", -axis(4));
+  const pulled = pad.axes.length > 5 ? (1 - axis(5)) / 2 : 0;  // 1 released, -1 fully pulled
+  $("trigger").style.height = `${Math.round(100 * pulled)}%`;
+  const held = pad.buttons.map((value, index) => (value ? buttonName(index) : null)).filter(Boolean);
+  $("pad-held").textContent = held.length ? held.join(", ") : "none";
+  $("pad-axes").textContent = `axes ${pad.axes.map((value, index) => `${index}:${value.toFixed(2)}`).join("  ")}`;
+}
+
+function renderDrive(drive) {
+  $("drive-command").textContent = drive.command;
+  $("drive-detail").textContent = drive.command === STOP_COMMAND
+    ? "stop"
+    : `steering ${drive.steering}, throttle ${drive.throttle}`;
+}
+
+function addPadEvent(entry) {
+  const item = document.createElement("li");
+  const time = document.createElement("time");
+  time.textContent = new Date(entry.stamp * 1000).toLocaleTimeString([], { hour12: false });
+  const text = document.createElement("span");
+  text.textContent = `${buttonName(entry.button)} ${entry.pressed ? "pressed" : "released"}`;
+  item.append(time, text);
+  const list = $("pad-events");
+  list.prepend(item);
+  while (list.children.length > 10) list.lastChild.remove();
+}
+
+function clock(seconds) {
+  const s = Math.max(0, Math.floor(seconds));
+  return `${String(Math.floor(s / 60)).padStart(2, "0")}:${String(s % 60).padStart(2, "0")}`;
+}
+
+function zone(element, name, empty) {
+  element.replaceChildren();
+  if (!name) { element.textContent = empty; return; }
+  const swatch = document.createElement("span");
+  swatch.className = "swatch";
+  swatch.style.background = ZONE_COLORS[name];
+  element.append(swatch, name[0].toUpperCase() + name.slice(1));
+}
+
+function render() {
+  if (!status) return;
+  const s = status;
+  $("state").textContent = s.state;
+  $("state").style.color = STATE_COLORS[s.state] || "inherit";
+  $("phase").textContent = s.outcome ? OUTCOMES[s.outcome] || s.outcome
+    : s.state === "RUNNING" ? s.phase
+    : s.state === "PREMAPPING" ? PREMAP_STEPS[s.phase] || s.phase
+    : s.goal_outstanding ? "Waiting for the navigation goal to end" : "";
+  $("run").textContent = `run ${s.run_id}`;
+  $("deadline").textContent = clock(s.deadline);
+  zone($("start-zone"), s.start_zone, "Not in a zone");
+  zone($("exit"), s.exit_color, RUN_STATES.includes(s.state) ? "Searching…" : "—");
+  const seen = s.observed_clues.filter(Boolean);
+  $("clues").textContent = seen.length ? `Seen: ${seen.join(", ")}` : "No clue seen";
+  $("viewpoints").textContent = `${s.viewpoints_attempted} of ${s.viewpoints_total}`;
+  for (const [key, ok] of Object.entries(s.ready)) $(`ready-${key}`).classList.toggle("ok", ok);
+  $("mapping-ready").classList.toggle("ok", s.mapping_ready);
+  for (const [command, states] of Object.entries(ENABLED)) {
+    $(command).disabled = busy || !states.includes(s.state);
+  }
+  tick();
+}
+
+function tick() {
+  const now = Date.now();
+  if (status) {
+    // Count up locally between messages while the clock runs.
+    const running = status.state === "RUNNING" && status.elapsed > 0 && now - statusAt < STATUS_STALE_MS;
+    const elapsed = Math.min(status.elapsed + (running ? (now - statusAt) / 1000 : 0), status.deadline);
+    $("elapsed").textContent = clock(elapsed);
+    $("progress").style.width = `${Math.min(100, (100 * elapsed) / status.deadline)}%`;
+  }
+  $("pad-link").classList.toggle("ok", now - gamepadAt < PAD_STALE_MS);
+  $("drive-link").classList.toggle("ok", now - driveAt < DRIVE_STALE_MS);
+  $("pad-manual").classList.toggle("ok", Boolean(status) && status.state === "PREMAPPING");
+  const streamUp = eventAt && now - eventAt < STREAM_STALE_MS;
+  const statusUp = statusAt && now - statusAt < STATUS_STALE_MS;
+  $("overlay").hidden = streamUp;
+  if (!streamUp) $("overlay").textContent = eventAt ? "Dashboard disconnected. Reconnecting…" : "Connecting to the dashboard…";
+  $("link").textContent = streamUp ? "live" : "offline";
+  $("link").classList.toggle("down", !streamUp);
+  $("stale").hidden = !streamUp || statusUp;
+  $("main").classList.toggle("stale", streamUp && !statusUp);
+}
+
+function addLog(entry) {
+  const item = document.createElement("li");
+  item.className = entry.level;
+  const time = document.createElement("time");
+  time.textContent = new Date(entry.stamp * 1000).toLocaleTimeString([], { hour12: false });
+  const text = document.createElement("span");
+  text.textContent = entry.text;
+  item.append(time, text);
+  prepend(item);
+}
+
+function prepend(item) {
+  const log = $("log");
+  log.prepend(item);
+  while (log.children.length > 100) log.lastChild.remove();
+}
+
+async function send(command) {
+  if (command === "reset" && !confirm("Reset clears the run's clock, clues and reports. Reset now?")) return;
+  busy = true; render();
+  const reply = $(REPLY[command] || "reply");
+  reply.className = "reply"; reply.textContent = "Sending…";
+  try {
+    const response = await fetch(`/mission/${command}`, { method: "POST", headers: { "X-Mission-Dashboard": "1" } });
+    const body = await response.json();
+    reply.textContent = body.message;
+    reply.className = body.success ? "reply" : "reply error";
+  } catch (error) {
+    reply.textContent = `Could not reach the dashboard: ${error.message}`;
+    reply.className = "reply error";
+  } finally {
+    busy = false; render();
+  }
+}
+
+for (const command of Object.keys(ENABLED)) $(command).addEventListener("click", () => send(command));
+
+const events = new EventSource("/events");
+const seen = () => { eventAt = Date.now(); };
+events.addEventListener("config", (e) => {
+  seen();
+  const commands = JSON.parse(e.data).commands;
+  for (const section of document.querySelectorAll(".commands")) section.hidden = !commands;
+});
+events.addEventListener("ping", seen);
+events.addEventListener("log", (e) => { seen(); addLog(JSON.parse(e.data)); });
+events.addEventListener("gamepad", (e) => { seen(); gamepadAt = Date.now(); renderGamepad(JSON.parse(e.data)); });
+events.addEventListener("gamepad_event", (e) => { seen(); addPadEvent(JSON.parse(e.data)); });
+events.addEventListener("drive", (e) => { seen(); driveAt = Date.now(); renderDrive(JSON.parse(e.data)); });
+events.addEventListener("status", (e) => {
+  seen();
+  status = JSON.parse(e.data);
+  statusAt = Date.now();
+  if (lastRun !== null && status.run_id !== lastRun) {
+    const divider = document.createElement("li");
+    divider.className = "divider";
+    divider.textContent = `run ${status.run_id}`;
+    prepend(divider);
+  }
+  lastRun = status.run_id;
+  render();
+});
+setInterval(tick, 250);
+</script>
+</body>
+</html>
