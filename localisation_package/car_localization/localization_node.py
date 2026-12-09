@@ -13,8 +13,8 @@ from nav_msgs.msg import OccupancyGrid, Odometry
 from sensor_msgs.msg import Imu
 from std_msgs.msg import Float32MultiArray
 
-from car_localization.core.motion_model import BaseMotionModel, propagate
-from car_localization.core.sensor_model import LandmarkObservation, LandmarkSensorModel
+from car_localization.core.motion_model import BaseMotionModel, VOMotionModel,propagate
+from car_localization.core.sensor_model import LandmarkObservation, LandmarkSensorModel, VOSensorModel, VOObservation
 
 
 def quat_to_yaw(q):
@@ -31,9 +31,11 @@ class EKFilterCore:
         self.base = BaseMotionModel(params['wheelbase'],
                                           params['process_noise_std'],
                                           params['process_noise_yaw'])
-        # self.gyro = GyroHeadingModel(params['gyro_sigma'], params['gyro_bias'])
+        # self.vo = VOMotionModel(params['noise_scale'],params['min_sigma'])
+        self.vo_sensor = VOSensorModel(sigma_xy=params['vo_sigma_xy'], sigma_yaw=params['vo_sigma_yaw'],
+                        gate_chi2=params['vo_gate_chi2'], cam_in_base=params['vo_cam_in_base'])
         self.sensor = LandmarkSensorModel(
-            params['landmarks'], #TODO Dynamically update
+            params['landmarks'],
             range_sigma_a=params['range_sigma_a'],
             range_sigma_b=params['range_sigma_b'],
             bearing_sigma=params['bearing_sigma'],
@@ -54,6 +56,12 @@ class EKFilterCore:
             initial_cov = np.diag(np.square(self.params['init_std']))
         self.state = np.array(initial_state, dtype=float)
         self.P = np.array(initial_cov, dtype=float)
+        if hasattr(self, 'vo_sensor'):
+            self.vo_sensor.reset()
+
+    def update_vo(self, obs):
+        self.state, self.P, res = self.vo.update(self.state, self.P, obs)
+        return res
 
     def set_landmarks(self, landmarks: dict):
         """Replace the landmark map {id: (x, y)}. Call this from whatever source you choose."""
@@ -63,16 +71,14 @@ class EKFilterCore:
     #     if self.use_imu:
     #         self.gyro.add_sample(wz, stamp_s)
 
-    def predict(self, control: dict, dt: float):
+    def predict(self, dt: float, control: dict = None, odom: dict = None):
         """control = {'speed': m/s, 'steer': rad}. Heading comes from the gyro if usable."""
-        dth_gyro = None
-        # if self.use_imu:
-        #     g, g_dt = self.gyro.take()
-        #     if g_dt > 0.5 * dt:                      # ignore if the IMU stream was patchy
-        #         dth_gyro = g
 
-        inc = self.base.increment(control['speed'], control['steer'], dt,
-                                     dth_override=dth_gyro)
+        if control is not None:
+            inc = self.base.increment(control['speed'], control['steer'], dt)
+        if odom is not None:
+            inc = self.vo.increment(odom['dx'], odom['dy'], odom['dth'], odom['cov'])
+            
         self.state, self.P = propagate(self.state, self.P, inc)
         return self.state, self.P
 
@@ -105,9 +111,9 @@ class EKFilterNode(Node):
         self.declare_parameter('tf_mode', 'map_to_odom')
 
         # topics
-        self.declare_parameter('landmark_topic', 'exploration/viewpoints')   # TODO decide -> might not have a node specifically for landmark recognition
+        self.declare_parameter('landmark_topic', 'sensor/landmark_observations')   # TODO decide -> might not have a node specifically for landmark recognition
         self.declare_parameter('cmd_vel_topic', 'cmd_vel')
-        self.declare_parameter('odom_topic', 'robot_odom')
+        self.declare_parameter('odom_topic', '/zed/zed_node/odom')
         self.declare_parameter('imu_topic', '/zed/zed_node/imu/data')
         self.declare_parameter('map_topic', '/map')                          # TODO decide
 
@@ -134,6 +140,14 @@ class EKFilterNode(Node):
         self.declare_parameter('gate_chi2', 9.21)
         self.declare_parameter('min_range', 0.3)
         self.declare_parameter('max_range', 9.0)
+        self.declare_parameter('use_vo', True)
+        # self.declare_parameter('vo_topic', '/zed/zed_node/odom')       # check with ros2 topic list
+        self.declare_parameter('vo_sigma_xy', 0.05)
+        self.declare_parameter('vo_sigma_yaw', 0.03)
+        self.declare_parameter('vo_gate_chi2', 11.34)
+        self.declare_parameter('vo_cam_in_base', [0.0, 0.0, 0.0])      # camera pose in base_link
+        self.declare_parameter('noise_scale', 2.0)
+        self.declare_parameter('min_sigma', [0.005, 0.005, 0.005])      # camera pose in base_link
         self.add_on_set_parameters_callback(self._on_params)
 
         gp = self.get_parameter
@@ -149,6 +163,7 @@ class EKFilterNode(Node):
         landmarks = {int(i): (float(x), float(y)) for i, x, y in
                      zip(gp('landmark_ids').value, gp('landmark_x').value,
                          gp('landmark_y').value)}
+        self.get_logger().info(f'landmarks: {landmarks}, init_pose: {gp("init_pose").value}')
         self.filter = EKFilterCore({
             'init_pose': list(gp('init_pose').value),
             'init_std': list(gp('init_std').value),
@@ -165,6 +180,12 @@ class EKFilterNode(Node):
             'gate_chi2': gp('gate_chi2').value,
             'min_range': gp('min_range').value,
             'max_range': gp('max_range').value,
+            'noise_scale' : gp('noise_scale').value,
+            'min_sigma': gp('min_sigma').value,
+            'vo_sigma_xy' : gp('vo_sigma_xy').value,
+            'vo_sigma_yaw': gp('vo_sigma_yaw').value,
+            'vo_gate_chi2' : gp('vo_gate_chi2').value,
+            'vo_cam_in_base' :gp('vo_cam_in_base').value
         })
 
         # ---- Latest inputs ----
@@ -239,6 +260,11 @@ class EKFilterNode(Node):
         self.latest_speed = msg.twist.twist.linear.x
         p = msg.pose.pose
         self.odom_pose = (p.position.x, p.position.y, quat_to_yaw(p.orientation))
+        
+        obs = VOObservation(self.odom_pose)
+        res = self.filter.update_vo(obs)
+        if not res.accepted:
+            self.get_logger().debug(f'VO rejected: {res.reason}', throttle_duration_sec=2.0)
 
     def _on_imu(self, msg: Imu):
         t = msg.header.stamp.sec + msg.header.stamp.nanosec * 1e-9
@@ -261,7 +287,7 @@ class EKFilterNode(Node):
         self.last_time = now
 
         if 0.0 < dt < 0.5:
-            self.filter.predict(self._build_control(), dt)
+            self.filter.predict(dt, self._build_control())
         self._publish_estimate()
 
     def _on_params(self, params):
@@ -369,7 +395,8 @@ def main(args=None):
         pass
     finally:
         node.destroy_node()
-        rclpy.shutdown()
+        if rclpy.ok():
+            rclpy.shutdown()
 
 
 if __name__ == '__main__':

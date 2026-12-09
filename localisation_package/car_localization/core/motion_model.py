@@ -57,53 +57,11 @@ class BaseMotionModel:
         self.noise_xy = noise_xy        # fraction of distance travelled
         self.noise_yaw = noise_yaw      # rad per metre travelled
 
-    def increment(self, vx, vyaw, dt, dth_override=None) -> MotionIncrement:
-        """dth_override: pass a gyro-derived heading change to replace the steering estimate."""
+    def increment(self, vx, vyaw, dt) -> MotionIncrement:
         dist = vx * dt
-        if dth_override is None:
-            dth = (vx / self.L) * math.tan(vyaw) * dt
-        else:
-            dth = dth_override
+        dth = (vx / self.L) * math.tan(vyaw) * dt
         d = abs(dist)
         sig = (self.noise_xy * d + 5e-4,
                self.noise_xy * d + 5e-4,
                self.noise_yaw * d + 5e-4)
-        return MotionIncrement(dist, 0.0, dth, sig, 'bicycle')
-    
-
-# class GyroHeadingModel:
-#     """Integrates gyro-z between predict steps and fuses it with another heading increment."""
-
-#     def __init__(self, gyro_sigma=0.01, bias=0.0):
-#         self.gyro_sigma = gyro_sigma    # rad/s noise
-#         self.bias = bias                # rad/s, measure while stationary
-#         self._dtheta = 0.0
-#         self._dt = 0.0
-#         self._last_stamp = None
-
-#     def add_sample(self, wz: float, stamp_s: float):
-#         if self._last_stamp is not None:
-#             dt = stamp_s - self._last_stamp
-#             if 0.0 < dt < 0.5:
-#                 self._dtheta += (wz - self.bias) * dt
-#                 self._dt += dt
-#         self._last_stamp = stamp_s
-
-#     def take(self):
-#         """Return (dtheta, dt) accumulated since the last call, and reset."""
-#         out = (self._dtheta, self._dt)
-#         self._dtheta, self._dt = 0.0, 0.0
-#         return out
-
-#     def fuse(self, inc: MotionIncrement, dtheta_gyro: float, dt: float) -> MotionIncrement:
-#         """Inverse-variance blend of the increment's heading with the gyro heading."""
-#         if dt <= 0.0:
-#             return inc
-#         var_g = (self.gyro_sigma * dt) ** 2
-#         var_i = inc.sigmas[2] ** 2
-#         w_i, w_g = 1.0 / var_i, 1.0 / var_g
-#         dth = (w_i * inc.dth + w_g * dtheta_gyro) / (w_i + w_g)
-#         sig_th = math.sqrt(1.0 / (w_i + w_g))
-#         return MotionIncrement(inc.dx, inc.dy, dth,
-#                                (inc.sigmas[0], inc.sigmas[1], sig_th),
-#                                inc.source + '+gyro')
+        return MotionIncrement(dist, 0.0, dth, sig, 'base')

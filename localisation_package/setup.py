@@ -20,7 +20,8 @@ setup(
     zip_safe=True,
     entry_points={
         'console_scripts': [
-            'localization_node = car_localization.localization_node:main'
+            'localization_node = car_localization.localization_node:main',
+            'sim_car = car_localization.sim_car:main'
         ],
     },
 )
