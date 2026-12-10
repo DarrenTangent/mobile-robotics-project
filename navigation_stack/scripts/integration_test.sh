@@ -79,7 +79,7 @@ prepare() {  # zone file and map for this run
     note "zones: $ZONES_FILE ($(grep -o 'zones [0-9.]* x [0-9.]* m' "$ZONES_FILE"))"
 }
 
-TEST_PROCS="launch navigation_sim integration|$WS/install/navigation_sim/|$WS/install/first_responder_navigation/lib/|$WS/install/mapping_package/lib/|mission_control/mission_controller"
+TEST_PROCS="launch navigation_sim integration|$WS/install/navigation_sim/|$WS/install/first_responder_navigation/lib/|$WS/install/mapping_package/lib/|$WS/install/mission_control/lib/mission_control/mission_controller"   # only ours, not other workspaces
 leftovers() { pgrep -f "$TEST_PROCS" >/dev/null; }
 clean_nodes() { pkill -INT -f "$TEST_PROCS" 2>/dev/null; sleep 3; pkill -KILL -f "$TEST_PROCS" 2>/dev/null; sleep 1; }
 

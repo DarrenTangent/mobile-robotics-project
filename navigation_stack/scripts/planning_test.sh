@@ -110,7 +110,7 @@ stop_sim() {
 
 # Only what the simulator launch starts: the launch itself, the simulator, our navigation nodes
 # and the mission controller. Never the dashboard, rosbridge, or the car's own nodes.
-TEST_PROCS="launch navigation_sim|$WS/install/navigation_sim/|$WS/install/first_responder_navigation/lib/|mission_control/mission_controller"
+TEST_PROCS="launch navigation_sim|$WS/install/navigation_sim/|$WS/install/first_responder_navigation/lib/|$WS/install/mission_control/lib/mission_control/mission_controller"   # only ours, not other workspaces
 leftovers() { pgrep -f "$TEST_PROCS" >/dev/null; }
 clean_nodes() {
     pkill -INT -f "$TEST_PROCS" 2>/dev/null; sleep 3
