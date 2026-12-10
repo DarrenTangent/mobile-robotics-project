@@ -263,6 +263,27 @@ def _parse_corner_zones(value: Any) -> Tuple[str, ...]:
     return tuple(value)
 
 
+def _parse_glass_wall(value: Any) -> Tuple[str, ...]:
+    """
+    Check the glass wall: the two corner zone colours at its ends, or null.
+
+    Input:   the YAML value, e.g. ``[red, yellow]`` or ``null``.
+    Output:  the two colours as a tuple, or an empty tuple for no glass wall.
+    Errors:  ``_Invalid`` unless it is null or two different colours in
+             ``COLOURS`` (that they share a wall is checked with the zones).
+    """
+    if value is None:
+        return ()
+    if isinstance(value, (str, bytes)) or not isinstance(value, (list, tuple)):
+        raise _Invalid(f'must be null or a list of two zone colours, got {_show(value)}')
+    for colour in value:
+        if colour not in COLOURS:
+            raise _Invalid(f'unknown colour {_show(colour)}, must be one of {", ".join(COLOURS)}')
+    if len(value) != 2 or value[0] == value[1]:
+        raise _Invalid(f'must name two different zone colours, got {_show(value)}')
+    return tuple(value)
+
+
 # ------------------------------------------------------------------- schema
 
 @dataclasses.dataclass(frozen=True)
@@ -352,6 +373,7 @@ class WallsConfig:
     scale_warn: float = _f(gt=0.0, le=0.5)
     scale_error: float = _f(gt=0.0, le=0.5)
     angle_tolerance_deg: float = _f(gt=0.0, le=45.0)
+    start_margin_m: float = _f(ge=0.0, le=10.0)
 
     def _cross_check(self) -> list[str]:
         problems = []
@@ -464,6 +486,17 @@ class ArenaConfig:
     corner_zones_ccw: Tuple[str, ...] = _f(parser=_parse_corner_zones)
     premap_start_zone: str = _f(choices=COLOURS)
     first_wall: str = _f(choices=WALL_KINDS)
+    glass_wall: Tuple[str, ...] = _f(parser=_parse_glass_wall)
+
+    def glass_wall_index(self) -> int | None:
+        """Return k of the glass wall (zones[k] to zones[k + 1]), or None if there is none."""
+        if not self.glass_wall:
+            return None
+        zones = self.corner_zones_ccw
+        for k in range(4):
+            if {zones[k], zones[(k + 1) % 4]} == set(self.glass_wall):
+                return k
+        return None
 
     @property
     def zone_diagonal_m(self) -> float:
@@ -480,6 +513,10 @@ class ArenaConfig:
             problems.append(
                 f'zone_length_m ({self.zone_length_m}) must not be below zone_width_m '
                 f'({self.zone_width_m}); the length is the long side')
+        if self.glass_wall and self.glass_wall_index() is None:
+            problems.append(
+                f'glass_wall {list(self.glass_wall)} must be two neighbouring zones in '
+                f'corner_zones_ccw {list(self.corner_zones_ccw)}')
         if self.zone_length_m >= self.court_width_m / 2.0:
             problems.append(
                 f'zone_length_m ({self.zone_length_m}) must be below half of '

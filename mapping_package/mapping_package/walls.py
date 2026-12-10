@@ -234,9 +234,12 @@ def fit_court(
     u_long, u_pick, v_pick = _pick_walls(rot, start_rot, arena, walls)
     u_size = arena.court_length_m if u_long else arena.court_width_m
     v_size = arena.court_width_m if u_long else arena.court_length_m
+    u_pick, v_pick = _drop_glass_wall(arena, u_long, start_rot, (u_pick, v_pick), (u_size, v_size))
     scales = [(pick[1].centre - pick[0].centre) / size
               for pick, size in ((u_pick, u_size), (v_pick, v_size))
               if pick[0] is not None and pick[1] is not None]
+    if not scales:
+        raise WallFitError('no pair of opposite court walls was found', hint=_HINT_DRIVE)
     scale = float(np.mean(scales))
     warnings = _check_scale(scale, walls)
     lines, line_warnings = _build_lines(
@@ -255,7 +258,7 @@ def fit_court(
 
     distances = [float(np.hypot(*(c - start_rot))) for c in corners_rot]
     j = int(np.argmin(distances))
-    limit = arena.zone_diagonal_m * scale + walls.ransac_threshold_m
+    limit = (arena.zone_diagonal_m + walls.start_margin_m) * scale + walls.ransac_threshold_m
     if distances[j] > limit:
         raise WallFitError(
             'the premap start is not in a corner zone of the fitted court',
@@ -453,7 +456,7 @@ def _pick_walls(
 ) -> tuple[bool, tuple, tuple]:
     """Choose which court axis is long and the wall bands on each axis."""
     # Odom scale is not known yet: allow scale_error on the zone size.
-    corner_m = (arena.zone_diagonal_m * (1.0 + walls.scale_error)
+    corner_m = ((arena.zone_diagonal_m + walls.start_margin_m) * (1.0 + walls.scale_error)
                 + walls.ransac_threshold_m)
     options = []
     for u_long in (True, False):
@@ -476,6 +479,33 @@ def _pick_walls(
             f'{len(missing)} court walls not found, at most 1 can be inferred',
             n_missing=len(missing), min_inliers=walls.min_inliers, hint=_HINT_DRIVE)
     return u_long, u_pick, v_pick
+
+
+def _drop_glass_wall(
+    arena: ArenaConfig, u_long: bool, start: np.ndarray, picks: tuple, sizes: tuple
+) -> tuple:
+    """
+    Mark the glass wall as missing, so it is inferred and never searched for.
+
+    The glass wall is zones[k] to zones[k + 1]; wall k is of kind
+    ``first_wall`` for even k.  Short walls lie across the long axis.  It is
+    the wall on the start's side when it ends at the start zone, else the
+    far one.  Errors: WallFitError if another wall on its axis is missing.
+    """
+    k = arena.glass_wall_index()
+    if k is None:
+        return picks
+    kind = arena.first_wall if k % 2 == 0 else ('long' if arena.first_wall == 'short' else 'short')
+    axis = 0 if (kind == 'short') == u_long else 1
+    lo, hi, _ = picks[axis]
+    if lo is None or hi is None:
+        raise WallFitError(
+            'the wall opposite the glass wall was not found', hint=_HINT_DRIVE)
+    near_lo = start[axis] - lo.centre < hi.centre - start[axis]
+    touches_start = arena.premap_start_zone in arena.glass_wall
+    drop_lo = near_lo == touches_start
+    new = (None, hi, None) if drop_lo else (lo, None, None)
+    return (new, picks[1]) if axis == 0 else (picks[0], new)
 
 
 def _build_lines(
@@ -501,6 +531,9 @@ def _build_lines(
 
     threshold = walls.ransac_threshold_m
     lines: list[_Line | None] = []
+    # A wall with too few points (a glass wall gives almost none) is
+    # inferred like a missing one, as long as it is the only wall missing.
+    n_missing = sum(pick is None for axis in (0, 1) for pick in picks[axis][:2])
     for axis in (0, 1):
         other = 1 - axis
         extent_lo = positions[other][0] - threshold
@@ -512,6 +545,10 @@ def _build_lines(
                 continue
             centre = positions[axis][side]
             selected = in_extent & (np.abs(rot[:, axis] - centre) <= threshold)
+            if selected.sum() < walls.min_inliers and n_missing == 0:
+                n_missing = 1
+                lines.append(None)
+                continue
             if selected.sum() < walls.min_inliers:
                 raise WallFitError(
                     'a court wall has too few points between the walls across it',

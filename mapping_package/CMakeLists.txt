@@ -11,6 +11,7 @@ ament_python_install_package(${PROJECT_NAME})
 # Node scripts: add each one here in the step that creates it.
 install(PROGRAMS
   scripts/premap_builder_node.py
+  scripts/premap_process.py
   DESTINATION lib/${PROJECT_NAME}
 )
 

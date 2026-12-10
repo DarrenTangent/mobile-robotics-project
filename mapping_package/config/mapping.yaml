@@ -57,6 +57,7 @@ walls:
   scale_warn: 0.02         # [TUNE] odom distance scale (fitted size / arena.yaml) off 1 by more than this: warning
   scale_error: 0.08        # [TUNE] ... by more than this: error
   angle_tolerance_deg: 3.0 # [TUNE] walls must be parallel or square to each other within this
+  start_margin_m: 1.5      # [TUNE] the premap start may be this much farther from its court corner than the zone diagonal (the camera is not where the zone is; smeared walls); arena run 2026-12-10 needed about 1.3
 
 # ------------------------------------------------------------ landmarks
 landmarks:

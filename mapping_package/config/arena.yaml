@@ -40,3 +40,8 @@ first_wall: short
 # The zone the premap drive starts from.  The car must start inside it: the
 # fitted corner nearest the start is taken to be this zone's corner.
 premap_start_zone: red
+
+# The glass wall, by the corner zones at its ends, or null.  The camera sees
+# almost nothing on glass but does see clutter behind it, so this wall is
+# never searched for: it is placed from the opposite wall and the court size.
+glass_wall: [red, yellow]
