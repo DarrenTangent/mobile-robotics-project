@@ -357,7 +357,9 @@ ensure_car() {
         sleep 5
     elif ! have_pkg zed_wrapper; then fail "zed_wrapper not found: start the ZED yourself or set CAR_WS"; return 1
     else
-        start_car_part zed ros2 launch zed_wrapper zed_camera.launch.py camera_model:="$ZED_MODEL" $ZED_ARGS
+        # No map -> odom from the ZED: its map origin is not the start mark (it came out metres away),
+        # so odom_localisation fixes the start itself.
+        start_car_part zed ros2 launch zed_wrapper zed_camera.launch.py camera_model:="$ZED_MODEL" publish_map_tf:=false $ZED_ARGS
         echo "  waiting up to $ZED_WAIT s for the ZED (object detection makes the start slow) ..."
         wait_topic "$ODOM_TOPIC" "$ZED_WAIT" && pass "ZED started" \
             || { fail "no $ODOM_TOPIC after $ZED_WAIT s (the ZED is left running: run again to keep waiting):"; tail -8 "$OUT/zed.log"; return 1; }
@@ -417,6 +419,24 @@ start_localisation() {
         0) pass "stand-in localisation: the car's current position is the start (0, 0, facing +x)" ;;
         *) fail "odom_localisation did not start:"; tail -5 "$OUT/localisation.log"; return 1 ;;
     esac
+    check_start_pose
+}
+
+check_start_pose() {  # the car must be near (0, 0) now: the ZED's own map frame can be far off
+    local line="" end=$((SECONDS + 12))
+    while [ -z "$line" ] && [ $SECONDS -lt $end ]; do
+        line="$(grep -oE 'pose \(-?[0-9.]+, -?[0-9.]+' "$OUT/localisation.log" | tail -1)"; sleep 1
+    done
+    [ -n "$line" ] || { note "no pose report yet to check the start position"; return 0; }
+    local x y; read -r x y <<< "$(echo "$line" | tr -d 'pose(,')"
+    if awk -v x="$x" -v y="$y" 'BEGIN{ exit !(x * x + y * y > 0.25) }'; then
+        fail "the car is at ($x, $y), not at the start (0, 0): the ZED's map frame is off."
+        echo "    Restart the ZED without its map frame, then run again:"
+        echo "      pkill -INT -f zed_camera.launch.py   (only if it is not Perception's ZED)"
+        echo "      ros2 launch zed_wrapper zed_camera.launch.py camera_model:=$ZED_MODEL publish_map_tf:=false"
+        return 1
+    fi
+    pass "pose at the start: ($x, $y)"
 }
 
 check_robot() {
