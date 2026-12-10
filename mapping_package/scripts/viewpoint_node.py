@@ -17,10 +17,14 @@
 Run node: publish the viewpoints that together see every obstacle face on ``/map``.
 
 Each new ``/map`` is queued; at most ``ros.update_rate_hz`` times a second
-the newest queued map is planned with ``mapping_package.viewpoints`` and the
-result is published, only when the set of poses changed (unchanged poses
-stay bit-identical, so the Mission Controller can tell which it already
-visited).  A map with no obstacles publishes an empty array, which clears the
+the newest queued map is checked.  ``live_map`` republishes ``/map`` as it
+refits boxes, so a map is only replanned when its obstacles changed: one
+appeared or went, or one moved or resized by more than
+``candidates.replan_shift_m`` since the last plan.  A replan keeps every
+earlier pose that still sees a face, so only the poses that must change do,
+and the result is published only when the set of poses changed (unchanged
+poses stay bit-identical, so the Mission Controller can tell which it
+already visited).  A map with no obstacles publishes an empty array, which clears the
 set.  When planning fails (``CoverageError``: too many faces seen from
 nowhere), the error is logged and the last published set stays.
 
@@ -49,7 +53,8 @@ from geometry_msgs.msg import Pose, PoseArray
 from mapping_package.config import load_arena_config, load_mapping_config
 from mapping_package.errors import MappingError
 from mapping_package.geometry import quaternion_from_yaw
-from mapping_package.viewpoints import plan_for_arena
+from mapping_package.viewpoints import (
+    court_size, find_obstacles, MapGrid, obstacles_changed, plan_for_arena)
 from nav_msgs.msg import OccupancyGrid
 import numpy as np
 import rclpy
@@ -83,6 +88,8 @@ class ViewpointNode(Node):
         self._pending: OccupancyGrid | None = None
         self._maps = 0
         self._published: tuple | None = None
+        self._planned_obstacles: list | None = None
+        self._skipped = 0
         self._last_summary = 'no map yet'
         self._last_error = ''
 
@@ -116,12 +123,19 @@ class ViewpointNode(Node):
             self.get_logger().warn('/map origin is rotated; the rotation is ignored',
                                    throttle_duration_sec=30.0)
         start = time.perf_counter()
+        origin = (msg.info.origin.position.x, msg.info.origin.position.y)
         try:
             values = np.array(msg.data, dtype=np.int8).reshape(msg.info.height, msg.info.width)
+            grid = MapGrid(values, float(msg.info.resolution), origin, court_size(self._arena))
+            obstacles = find_obstacles(grid, self._config.landmarks.min_obstacle_area_m2,
+                                       self._config.landmarks.wall_exclusion_band_m)
+            if self._planned_obstacles is not None and not obstacles_changed(
+                    self._planned_obstacles, obstacles, self._config.candidates.replan_shift_m):
+                self._skipped += 1
+                return
             plan = plan_for_arena(
-                values, float(msg.info.resolution),
-                (msg.info.origin.position.x, msg.info.origin.position.y),
-                self._arena, self._config)
+                values, float(msg.info.resolution), origin, self._arena, self._config,
+                keep=self._published or ())
         except (MappingError, ValueError) as exc:
             text = exc.short() if isinstance(exc, MappingError) else str(exc)
             if text != self._last_error:
@@ -129,6 +143,7 @@ class ViewpointNode(Node):
                 self.get_logger().error(f'viewpoints not updated: {exc}')
             return
         self._last_error = ''
+        self._planned_obstacles = plan.obstacles
         elapsed = time.perf_counter() - start
         poses = tuple((vp.x, vp.y, vp.yaw) for vp in plan.viewpoints)
         self._last_summary = f'{plan.summary()}, planned in {1000 * elapsed:.0f} ms'
@@ -157,7 +172,8 @@ class ViewpointNode(Node):
             return
         published = 'none yet' if self._published is None else str(len(self._published))
         self.get_logger().info(
-            f'maps planned {self._maps}, last: {self._last_summary}; published {published}')
+            f'maps {self._maps} ({self._skipped} without obstacle changes, not replanned), '
+            f'last plan: {self._last_summary}; published {published}')
 
 
 def main(args: list[str] | None = None) -> int:

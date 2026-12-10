@@ -445,6 +445,7 @@ class CandidatesConfig:
     n_headings: int = _f(ge=4, le=360)
     face_length_m: float = _f(ge=0.05, le=2.0)
     max_blind_fraction: float = _f(ge=0.0, le=1.0)
+    replan_shift_m: float = _f(ge=0.0, le=2.0)
 
 
 _NAME = (r'\S+', 'text without spaces')

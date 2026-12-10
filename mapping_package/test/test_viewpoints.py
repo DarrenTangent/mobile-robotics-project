@@ -27,7 +27,7 @@ from mapping_package.live_map import Box
 from mapping_package.premap import OCCUPANCY_FREE, OCCUPANCY_OCCUPIED, OCCUPANCY_UNKNOWN
 from mapping_package.viewpoints import (
     candidate_positions, court_size, cut_faces, find_obstacles, greedy_cover, MapGrid,
-    plan_for_arena, plan_viewpoints)
+    obstacles_changed, plan_for_arena, plan_viewpoints)
 import numpy as np
 import pytest
 
@@ -262,3 +262,59 @@ def test_bad_grid_rejected():
         MapGrid(np.zeros((0, 3), dtype=np.int8), RES, (0.0, 0.0), (CX, CY))
     with pytest.raises(ValueError):
         MapGrid(np.zeros((3, 3), dtype=np.int8), 0.0, (0.0, 0.0), (CX, CY))
+
+
+def test_bumps_on_a_wall_are_not_obstacles(config):
+    # A ragged wall: a thin strip and a nub inside the court, against the wall.
+    strip = box(CX - 0.04, 3.0, w=0.08, d=0.6)
+    nub = box(2.0, 0.05, w=0.2, d=0.1)
+    real = box(3.0, 5.0)
+    flush = box(CX - 0.375, 7.0, w=0.75, d=0.75)        # a real box against the wall
+    values, origin = court_map(strip, nub, real, flush)
+    grid = MapGrid(values, RES, origin, (CX, CY))
+    band = config.landmarks.wall_exclusion_band_m
+    found = find_obstacles(grid, config.landmarks.min_obstacle_area_m2, band)
+    centres = sorted(round(b.centre_m[1], 1) for b in found)
+    assert centres == [5.0, 7.0]
+    result = plan(config, strip, nub, real, flush)
+    assert len(result.obstacles) == 2 and result.blind == ()
+
+
+def test_greedy_cover_takes_kept_rows_first():
+    seen = np.array([
+        [1, 1, 0, 0],
+        [0, 1, 1, 1],
+        [1, 0, 0, 0],
+        [0, 0, 0, 1],
+    ], dtype=bool)
+    assert greedy_cover(seen, first=[0]) == [0, 1]
+    # A kept row that adds nothing is dropped.
+    assert greedy_cover(seen, first=[1, 3, 2]) == [1, 2]
+
+
+def test_replan_keeps_poses_that_still_work(config):
+    first = plan(config, box(2.0, 3.0), box(4.5, 7.0))
+    poses = [(vp.x, vp.y, vp.yaw) for vp in first.viewpoints]
+    values, origin = court_map(box(2.0, 3.0), box(4.5, 7.4))     # second box moved 0.4 m
+    again = plan_for_arena(values, RES, origin, ARENA, config, keep=poses)
+    check_plan(again, values, config)
+    kept = [(vp.x, vp.y, vp.yaw) for vp in again.viewpoints]
+    # Every pose for the box that did not move is kept, bit for bit.
+    unmoved = [p for p, vp in zip(poses, first.viewpoints)
+               if all(first.faces[f].obstacle == _index_near(first, 2.0, 3.0) for f in vp.faces)]
+    assert unmoved and all(p in kept for p in unmoved)
+
+
+def _index_near(result, x, y):
+    return min(range(len(result.obstacles)),
+               key=lambda k: math.hypot(result.obstacles[k].centre_m[0] - x,
+                                        result.obstacles[k].centre_m[1] - y))
+
+
+def test_obstacles_changed():
+    a = [box(2.0, 3.0), box(4.0, 6.0)]
+    assert not obstacles_changed(a, [box(2.05, 3.0), box(4.0, 6.1, w=0.65)], 0.15)
+    assert obstacles_changed(a, [box(2.3, 3.0), box(4.0, 6.0)], 0.15)
+    assert obstacles_changed(a, [box(2.0, 3.0), box(4.0, 6.0, w=0.9)], 0.15)
+    assert obstacles_changed(a, a[:1], 0.15)
+    assert not obstacles_changed([], [], 0.15)

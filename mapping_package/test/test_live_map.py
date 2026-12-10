@@ -109,6 +109,16 @@ def test_prior_blobs_become_boxes(config):
     assert all(b.status == UNSEEN for b in live.boxes)
 
 
+def test_bumps_on_a_wall_are_not_boxes(config):
+    strip = box(1, CX - 0.04, 3.0, w=0.08, d=0.6)
+    flush = box(2, CX - 0.375, 7.0, w=0.75, d=0.75)
+    live = LiveMap(prior_with(strip, box(3, 3.0, 4.5), flush), ARENA, config)
+    assert sorted(round(b.prior.centre_m[1], 1) for b in live.boxes) == [4.5, 7.0]
+    # The bump is cleared from the map; the wall itself is untouched.
+    ix, iy = int((CX - 0.04 + MARGIN) / RES), int((3.0 + MARGIN) / RES)
+    assert live.occupancy()[iy, ix] == OCCUPANCY_FREE
+
+
 def test_without_frames_the_map_is_the_prior_map(config):
     prior = prior_with(box(1, 3.0, 4.5))
     live = LiveMap(prior, ARENA, config)

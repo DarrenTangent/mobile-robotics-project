@@ -20,8 +20,10 @@ Input is an occupancy grid in the court (map) frame, as ``/map`` from
 
 1. **Obstacles.**  Every 8-connected blob of occupied cells inside the court
    (the walls lie outside it, so they are never obstacles) of at least
-   ``landmarks.min_obstacle_area_m2`` becomes the smallest rectangle around
-   it (``live_map.smallest_rectangle``), the same model ``live_map`` uses.
+   ``landmarks.min_obstacle_area_m2``, and not wholly within
+   ``landmarks.wall_exclusion_band_m`` of a wall (a bump or smear on the
+   wall), becomes the smallest rectangle around it
+   (``live_map.smallest_rectangle``), the same model ``live_map`` uses.
 2. **Faces.**  Each rectangle side is cut into ``round(length /
    candidates.face_length_m)`` equal faces (at least one), each with its
    outward normal.  A face whose outside is mostly occupied or outside the
@@ -75,6 +77,7 @@ __all__ = [
     'cut_faces',
     'find_obstacles',
     'greedy_cover',
+    'obstacles_changed',
     'plan_for_arena',
     'plan_viewpoints',
     'visibility_matrix',
@@ -204,15 +207,21 @@ def court_size(arena: ArenaConfig) -> tuple[float, float]:
 
 # ------------------------------------------------------------- obstacles
 
-def find_obstacles(grid: MapGrid, min_area_m2: float) -> list[Box]:
-    """Return the smallest rectangle around each occupied blob inside the court."""
-    blobs = grid.occupied & (grid.inset(grid.px, grid.py) >= 0.0)
+def find_obstacles(grid: MapGrid, min_area_m2: float, wall_band_m: float = 0.0) -> list[Box]:
+    """
+    Return the smallest rectangle around each occupied blob inside the court.
+
+    A blob lying wholly within ``wall_band_m`` of a wall is a bump or smear
+    on the wall, not an obstacle, and is left out.
+    """
+    inset = grid.inset(grid.px, grid.py)
+    blobs = grid.occupied & (inset >= 0.0)
     labels, n = ndimage.label(blobs, structure=np.ones((3, 3), dtype=bool))
     min_cells = min_area_m2 / (grid.res * grid.res)
     boxes = []
     for k in range(1, n + 1):
         iy, ix = np.nonzero(labels == k)
-        if len(iy) < min_cells:
+        if len(iy) < min_cells or inset[iy, ix].max() <= wall_band_m:
             continue
         pts = np.stack([grid.px[iy, ix], grid.py[iy, ix]], 1)
         centre, size, rot = smallest_rectangle(pts, grid.res)
@@ -359,16 +368,21 @@ def _clear_lines(grid: MapGrid, cams: np.ndarray, target: np.ndarray) -> np.ndar
 
 # ----------------------------------------------------------------- cover
 
-def greedy_cover(seen: np.ndarray) -> list[int]:
+def greedy_cover(seen: np.ndarray, first: Sequence[int] = ()) -> list[int]:
     """
     Return row indices that together cover every column any row covers.
 
-    Each step takes the row covering the most uncovered columns; ties go to
-    the lowest index.
+    The rows in ``first`` are taken first, in order, each only if it still
+    covers an uncovered column.  Then each step takes the row covering the
+    most uncovered columns; ties go to the lowest index.
     """
     seen = np.asarray(seen, dtype=bool)
     uncovered = seen.any(axis=0)
     chosen = []
+    for row in first:
+        if (seen[row] & uncovered).any():
+            chosen.append(int(row))
+            uncovered &= ~seen[row]
     while uncovered.any():
         gains = seen[:, uncovered].sum(axis=1)
         best = int(np.argmax(gains))
@@ -382,13 +396,17 @@ def greedy_cover(seen: np.ndarray) -> list[int]:
 def plan_viewpoints(
     values: np.ndarray, resolution_m: float, origin_xy: Sequence[float],
     court_m: Sequence[float], config: MappingConfig,
+    keep: Sequence[Sequence[float]] = (),
 ) -> ViewpointPlan:
     """
     Find obstacle faces in the grid and a small set of poses that sees them (module note).
 
     Inputs:  the grid (int8 [iy, ix], 100 / 0 / -1, row 0 at the lowest y),
              cell size, map position of the lower left corner of cell (0, 0),
-             the court extent (x, y) from ``court_size``, mapping.yaml.
+             the court extent (x, y) from ``court_size``, mapping.yaml, and
+             ``keep``: poses (x, y, yaw) of an earlier plan, kept first
+             (unchanged) wherever they are still candidates that see a face
+             not yet covered, so a replan moves as few poses as it can.
     Outputs: a ViewpointPlan.  No obstacles gives no faces and no viewpoints.
     Raises:  CoverageError when faces exist but more than
              ``candidates.max_blind_fraction`` of them are seen from nowhere
@@ -397,7 +415,8 @@ def plan_viewpoints(
     """
     cand = config.candidates
     grid = MapGrid(values, resolution_m, origin_xy, court_m)
-    boxes = find_obstacles(grid, config.landmarks.min_obstacle_area_m2)
+    boxes = find_obstacles(grid, config.landmarks.min_obstacle_area_m2,
+                           config.landmarks.wall_exclusion_band_m)
     faces = cut_faces(grid, boxes, cand.face_length_m)
     clearance = config.robot.radius_m + config.robot.clearance_margin_m
     positions = candidate_positions(grid, cand.spacing_m, clearance)
@@ -415,8 +434,9 @@ def plan_viewpoints(
             step='viewpoints', positions=len(positions),
             max_blind_fraction=cand.max_blind_fraction,
             blind_obstacles=sorted({faces[i].obstacle for i in blind}))
+    first = _rows_of(keep, positions, headings)
     viewpoints = []
-    for row in greedy_cover(seen):
+    for row in greedy_cover(seen, first):
         p, h = divmod(row, cand.n_headings)
         viewpoints.append(Viewpoint(
             x=float(positions[p, 0]), y=float(positions[p, 1]), yaw=float(headings[h]),
@@ -425,9 +445,42 @@ def plan_viewpoints(
                          n_positions=len(positions), n_poses=len(positions) * len(headings))
 
 
+def _rows_of(poses: Sequence[Sequence[float]], positions: np.ndarray,
+             headings: np.ndarray) -> list[int]:
+    """Return the candidate rows equal to each pose (to 1 mm and 0.001 rad); others are skipped."""
+    rows = []
+    for x, y, yaw in poses:
+        p = np.nonzero((np.abs(positions[:, 0] - x) < 1e-3)
+                       & (np.abs(positions[:, 1] - y) < 1e-3))[0]
+        h = np.nonzero(np.abs(wrap_angle(headings - yaw)) < 1e-3)[0]
+        if len(p) and len(h):
+            rows.append(int(p[0]) * len(headings) + int(h[0]))
+    return rows
+
+
+def obstacles_changed(old: Sequence[Box], new: Sequence[Box], shift_m: float) -> bool:
+    """
+    Return True when the obstacle set changed enough to replan.
+
+    Changed means a different number of obstacles, or an obstacle with no
+    counterpart in the other set whose centre and size are both within
+    ``shift_m`` (each centre is matched to the nearest one).
+    """
+    if len(old) != len(new):
+        return True
+    for a in new:
+        match = min(old, key=lambda b: math.hypot(b.centre_m[0] - a.centre_m[0],
+                                                  b.centre_m[1] - a.centre_m[1]))
+        moved = math.hypot(match.centre_m[0] - a.centre_m[0], match.centre_m[1] - a.centre_m[1])
+        resized = max(abs(sorted(match.size_m)[i] - sorted(a.size_m)[i]) for i in (0, 1))
+        if moved > shift_m or resized > shift_m:
+            return True
+    return False
+
+
 def plan_for_arena(
     values: np.ndarray, resolution_m: float, origin_xy: Sequence[float],
-    arena: ArenaConfig, config: MappingConfig,
+    arena: ArenaConfig, config: MappingConfig, keep: Sequence[Sequence[float]] = (),
 ) -> ViewpointPlan:
     """Run ``plan_viewpoints`` with the court extent from arena.yaml."""
-    return plan_viewpoints(values, resolution_m, origin_xy, court_size(arena), config)
+    return plan_viewpoints(values, resolution_m, origin_xy, court_size(arena), config, keep)

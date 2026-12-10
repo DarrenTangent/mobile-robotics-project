@@ -183,6 +183,7 @@ class LiveMap:
         cy = arena.court_width_m if first_long else arena.court_length_m
         inset = np.minimum.reduce([self._px, cx - self._px, self._py, cy - self._py])
         self._court = inset >= 0.0
+        self._inset = inset
         self._search_area = inset > self._live.wall_band_m
         self._in_court = inset > res
         self._prior_values = np.full((n, n), OCCUPANCY_UNKNOWN, dtype=np.int8)
@@ -194,15 +195,21 @@ class LiveMap:
         self._frames = 0
 
     def _boxes_from_prior(self) -> list[Box]:
-        """Return the smallest rectangle around each occupied blob inside the court."""
+        """
+        Return the smallest rectangle around each occupied blob inside the court.
+
+        A blob lying wholly within ``landmarks.wall_exclusion_band_m`` of a
+        wall is a bump or smear on the wall, not an obstacle, and is dropped.
+        """
         res = self._evidence.resolution_m
         blobs = (self._prior_values == OCCUPANCY_OCCUPIED) & self._court
         labels, n = ndimage.label(blobs, structure=np.ones((3, 3), dtype=bool))
         min_cells = self._config.landmarks.min_obstacle_area_m2 / (res * res)
+        band = self._config.landmarks.wall_exclusion_band_m
         boxes = []
         for k in range(1, n + 1):
             iy, ix = np.nonzero(labels == k)
-            if len(iy) < min_cells:
+            if len(iy) < min_cells or self._inset[iy, ix].max() <= band:
                 continue
             pts = np.stack([self._px[iy, ix], self._py[iy, ix]], 1)
             centre, size, rot = smallest_rectangle(pts, res)

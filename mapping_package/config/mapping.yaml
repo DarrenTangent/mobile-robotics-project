@@ -98,6 +98,7 @@ candidates:
   n_headings: 16           # headings tried at each position
   face_length_m: 0.30      # obstacle outlines are cut into faces about this long
   max_blind_fraction: 0.20 # error if more than this fraction of faces cannot be seen from anywhere
+  replan_shift_m: 0.15     # [TUNE] viewpoint_node replans only when an obstacle appears, goes, or moves or resizes by more than this
 
 # ------------------------------------------------------------------ ros
 ros:
