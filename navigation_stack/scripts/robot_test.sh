@@ -47,7 +47,7 @@
 #   DRILL_TIMEOUT=90      s before a drill is cancelled
 #   CAR_DOMAIN=           ROS_DOMAIN_ID of the car (default: unset = 0, as car_control's launch)
 #   CAR_WS=~/ros2_ws      workspace with car_control, zed_wrapper, micro_ros_agent (also /root/ros2_ws, /home/*/ros2_ws)
-#   SERIAL_DEV=/dev/ttyACM0  ZED_MODEL=zed2
+#   SERIAL_DEV=/dev/ttyACM0  ZED_MODEL=zed2  ZED_WAIT=180 (s for the ZED to start)
 #   PLANNING_WS=/opt/team/planning_test_ws   the workspace to use (as planning_test.sh)
 # Results: ~/robot_test_results/<date-time>/
 
@@ -65,6 +65,7 @@ CMD_TOPIC="${CMD_TOPIC:-cmd_vel}"
 DRILL_TIMEOUT="${DRILL_TIMEOUT:-90}"
 SERIAL_DEV="${SERIAL_DEV:-/dev/ttyACM0}"
 ZED_MODEL="${ZED_MODEL:-zed2}"
+ZED_WAIT="${ZED_WAIT:-180}"   # s for the ZED to publish odometry (object detection makes it slow)
 POSE_SOURCE=odom   # "tf" when the ZED publishes map -> odom itself
 
 # The car's domain: car_control.launch.py clears ROS_DOMAIN_ID, so everything must use 0.
@@ -270,12 +271,18 @@ ensure_car() {
     fi
     # 3. ZED: odometry, point cloud, TF
     if has_topic "$ODOM_TOPIC"; then pass "ZED already running ($ODOM_TOPIC)"
+    elif pgrep -f "zed_wrapper|zed_camera.launch.py" >/dev/null; then
+        # Started earlier and still starting (object detection is slow): wait, don't start a second one.
+        echo "  the ZED is running but $ODOM_TOPIC is not there yet: waiting up to $ZED_WAIT s ..."
+        wait_topic "$ODOM_TOPIC" "$ZED_WAIT" && pass "ZED up" \
+            || { fail "ZED running but no $ODOM_TOPIC after $ZED_WAIT s (other name? ODOM_TOPIC=...; or bash $0 down and retry)"; return 1; }
+        sleep 5
     elif ! have_pkg zed_wrapper; then fail "zed_wrapper not found: start the ZED yourself or set CAR_WS"; return 1
     else
         start_car_part zed ros2 launch zed_wrapper zed_camera.launch.py camera_model:="$ZED_MODEL"
-        echo "  waiting up to 90 s for the ZED ..."
-        wait_topic "$ODOM_TOPIC" 90 && pass "ZED started" \
-            || { fail "no $ODOM_TOPIC after 90 s:"; tail -8 "$OUT/zed.log"; return 1; }
+        echo "  waiting up to $ZED_WAIT s for the ZED (object detection makes the start slow) ..."
+        wait_topic "$ODOM_TOPIC" "$ZED_WAIT" && pass "ZED started" \
+            || { fail "no $ODOM_TOPIC after $ZED_WAIT s (the ZED is left running: run again to keep waiting):"; tail -8 "$OUT/zed.log"; return 1; }
         sleep 5   # let the first point clouds and TF arrive
     fi
     has_topic "$CLOUD_TOPIC" && pass "point cloud $CLOUD_TOPIC" \
