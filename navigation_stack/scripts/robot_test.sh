@@ -258,7 +258,7 @@ start_car_part() {  # start_car_part <name> <command...>: own process group, log
 }
 
 odom_child_frame() {  # child_frame_id of one odometry message (the ZED's base frame)
-    timeout 15 python3 - "$ODOM_TOPIC" <<'PY'
+    timeout 20 python3 - "$ODOM_TOPIC" <<'PY'
 import sys, rclpy
 from nav_msgs.msg import Odometry
 from rclpy.qos import qos_profile_sensor_data
@@ -273,13 +273,17 @@ PY
 }
 
 tf_exists() {  # tf_exists <parent> <child>
-    timeout 6 ros2 run tf2_ros tf2_echo "$1" "$2" 2>/dev/null | grep -q "Translation"
+    timeout 10 ros2 run tf2_ros tf2_echo "$1" "$2" 2>/dev/null | grep -q "Translation"   # ros2 run is slow on the Jetson
 }
 
 ensure_base_link() {  # navigation needs base_link; the ZED's base frame may be zed_camera_link
+    # The ZED advertises its topics before tracking runs: wait for real odometry first.
+    local cam="" end=$((SECONDS + ZED_WAIT))
+    echo "  waiting for odometry messages on $ODOM_TOPIC (up to $ZED_WAIT s) ..."
+    while [ -z "$cam" ] && [ $SECONDS -lt $end ]; do cam="$(odom_child_frame)"; done
+    [ -n "$cam" ] || { fail "no message on $ODOM_TOPIC after $ZED_WAIT s: ZED tracking not running (check: ros2 topic hz $ODOM_TOPIC)"; return 1; }
+    pass "odometry is arriving (ZED frame: $cam)"
     if tf_exists odom base_link; then pass "TF odom -> base_link"; return 0; fi
-    local cam; cam="$(odom_child_frame)"
-    [ -n "$cam" ] || { fail "no message on $ODOM_TOPIC to read the ZED's frame from"; return 1; }
     if [ "$cam" = base_link ]; then fail "odometry says base_link but TF has no odom -> base_link (ZED publish_tf off?)"; return 1; fi
     # base_link is CAMERA_X behind and CAMERA_Z below the camera (camera level, facing forward).
     setsid ros2 run tf2_ros static_transform_publisher "-$CAMERA_X" 0 "-$CAMERA_Z" 0 0 0 "$cam" base_link \
@@ -488,7 +492,7 @@ summary() {
 }
 
 odom_pose() {  # one odometry message -> "x y yaw" (Foxy's "ros2 topic echo" has no --once)
-    timeout 15 python3 - "$ODOM_TOPIC" <<'PY'
+    timeout 20 python3 - "$ODOM_TOPIC" <<'PY'
 import math, sys, rclpy
 from nav_msgs.msg import Odometry
 from rclpy.qos import qos_profile_sensor_data
