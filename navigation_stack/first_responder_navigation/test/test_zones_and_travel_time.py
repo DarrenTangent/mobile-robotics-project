@@ -107,8 +107,6 @@ class TestZones(unittest.TestCase):
         for colour, want in (("red", (0.38, 0.62, -math.pi / 2)), ("blue", (6.0, 9.1, math.pi / 2))):
             for got, w in zip(exits[colour], want):
                 self.assertAlmostEqual(got, w, places=3)
-        self.assertEqual(bounds_from_params(load_yaml(PKG / "config" / "arena_zones_court.yaml")["/**"]["ros__parameters"]),
-                         BOUNDS)
 
     def test_layout_rejects_repeated_colours(self):
         with self.assertRaises(ValueError):

@@ -160,3 +160,23 @@ class TestPlannerCrashGuard(unittest.TestCase):
         # Foxy's Smac smoother (Ceres) crashed planner_server (exit -11) in the integration test.
         foxy = load_yaml(PKG / "config" / "nav2_params_foxy.yaml")
         self.assertIs(foxy["planner_server"]["ros__parameters"]["GridBased"]["smooth_path"], False)
+
+
+class TestBothTreesHardened(unittest.TestCase):
+    """The car runs navigate_no_spin_foxy.xml: fixes made only to navigate_no_spin.xml
+    (Humble) never reached it once (2026-12-10). Both must carry them."""
+
+    def test_request_timeout_and_backup_limit_in_both_trees(self):
+        import re
+        for name in ("navigate_no_spin_foxy.xml", "navigate_no_spin.xml"):
+            xml = (PKG / "behavior_trees" / name).read_text(encoding="utf-8")
+            body = xml[xml.index("<root"):]
+            actions = re.findall(r"<(ComputePathToPose|FollowPath|ClearEntireCostmap|Wait|BackUp)\b[^>]*>", body)
+            self.assertTrue(actions, name)
+            for tag in re.findall(r"<(?:ComputePathToPose|FollowPath|ClearEntireCostmap|Wait|BackUp)\b[^>]*>", body):
+                self.assertIn('server_timeout="1000"', tag, f"{name}: {tag}")
+            self.assertRegex(body, r"<Timeout msec=\"\d+\">\s*<BackUp", name)
+
+    def test_foxy_tree_passes_the_launch_rules(self):
+        check_bt_xml(PKG / "behavior_trees" / "navigate_no_spin_foxy.xml", load_yaml(PKG / "config" / "robot.yaml"),
+                     distro="foxy")

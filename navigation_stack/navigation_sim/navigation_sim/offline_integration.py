@@ -176,7 +176,7 @@ def main(argv=None) -> int:
     src = ap.add_mutually_exclusive_group(required=True)
     src.add_argument("--map", help="Mapping prior map YAML")
     src.add_argument("--test-map-seed", type=int, help="a simulated arena as the map")
-    ap.add_argument("--zones", default=str(NAV_PKG / "config" / "arena_zones_court.yaml"))
+    ap.add_argument("--zones", default=str(NAV_PKG / "config" / "arena_zones.yaml"))
     ap.add_argument("--start", default="all", help="start zone, or 'all'")
     a = ap.parse_args(argv)
     zones_file = Path(a.zones)

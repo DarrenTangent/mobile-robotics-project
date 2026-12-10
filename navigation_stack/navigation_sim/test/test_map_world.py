@@ -17,7 +17,7 @@ from navigation_sim.map_world import (  # noqa: E402
     start_pose_in, write_map, zones_from_file)
 from navigation_sim.sim_core import Vehicle, collides, generate_arena, rect_distance  # noqa: E402
 
-ZONES_FILE = REPO / "navigation_stack" / "first_responder_navigation" / "config" / "arena_zones_court.yaml"
+ZONES_FILE = REPO / "navigation_stack" / "first_responder_navigation" / "config" / "arena_zones.yaml"
 
 
 def court_zones():

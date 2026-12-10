@@ -85,7 +85,7 @@ def generate_launch_description():
     nav_share = Path(get_package_share_directory(NAV))
     return LaunchDescription([
         DeclareLaunchArgument("map", description="Mapping prior map YAML (premap_process.py or make_test_map)"),
-        DeclareLaunchArgument("arena_zones", default_value=str(nav_share / "config" / "arena_zones_court.yaml"),
+        DeclareLaunchArgument("arena_zones", default_value=str(nav_share / "config" / "arena_zones.yaml"),
                               description="zone file in Mapping's court frame"),
         DeclareLaunchArgument("start_zone", default_value="red"),
         DeclareLaunchArgument("seed", default_value="1", description="standee placement and exit"),

@@ -5,10 +5,13 @@
 
   - Replans at 1 Hz.
   - No Spin anywhere.
-  - On failure: clear costmaps, wait, back up 0.4 m slowly (0.15 m/s) and straight
+  - On failure: clear costmaps, wait, back up 0.5 m slowly (0.15 m/s) and straight
     (BackUp stops early if the local costmap, which includes /map, shows a
     collision behind), replan, retry ONCE, then fail the goal back to the
     Mission Controller. Planned routes stay forward-only.
+  - server_timeout="1000" on every action/service node: Foxy's default gives each request
+    10 ms to be accepted; on the busy Jetson that failed ("send_goal failed") and the next
+    goal then crashed or hung bt_navigator. THIS file is the one Foxy (the car) uses.
 -->
 <root main_tree_to_execute="MainTree">
   <BehaviorTree ID="MainTree">
@@ -19,20 +22,24 @@
                (segfault, -11) when the 1 Hz replanning interrupted it, and a ClearEntireCostmap
                made the retry fail ("Starting point in lethal space"). A failed plan goes to
                the main recovery below instead. -->
-          <ComputePathToPose goal="{goal}" path="{path}" planner_id="GridBased"/>
+          <ComputePathToPose server_timeout="1000" goal="{goal}" path="{path}" planner_id="GridBased"/>
         </RateController>
         <RecoveryNode number_of_retries="1" name="FollowPath">
-          <FollowPath path="{path}" controller_id="FollowPath"/>
-          <ClearEntireCostmap name="ClearLocalCostmap-Context" service_name="local_costmap/clear_entirely_local_costmap"/>
+          <FollowPath server_timeout="1000" path="{path}" controller_id="FollowPath"/>
+          <ClearEntireCostmap server_timeout="1000" name="ClearLocalCostmap-Context" service_name="local_costmap/clear_entirely_local_costmap"/>
         </RecoveryNode>
       </PipelineSequence>
       <ReactiveFallback name="RecoveryFallback">
         <GoalUpdated/>
         <Sequence name="RecoveryActions">
-          <ClearEntireCostmap name="ClearLocalCostmap-Subtree" service_name="local_costmap/clear_entirely_local_costmap"/>
-          <ClearEntireCostmap name="ClearGlobalCostmap-Subtree" service_name="global_costmap/clear_entirely_global_costmap"/>
-          <Wait wait_duration="2"/>
-          <BackUp backup_dist="-0.4" backup_speed="0.15"/>
+          <ClearEntireCostmap server_timeout="1000" name="ClearLocalCostmap-Subtree" service_name="local_costmap/clear_entirely_local_costmap"/>
+          <ClearEntireCostmap server_timeout="1000" name="ClearGlobalCostmap-Subtree" service_name="global_costmap/clear_entirely_global_costmap"/>
+          <Wait server_timeout="1000" wait_duration="2"/>
+          <!-- Foxy's BackUp has no time limit: if the car cannot move back it would run forever.
+               0.5 m at 0.15 m/s takes ~3.5 s; give up after 8 s. -->
+          <Timeout msec="8000">
+            <BackUp server_timeout="1000" backup_dist="-0.5" backup_speed="0.15"/>
+          </Timeout>
         </Sequence>
       </ReactiveFallback>
     </RecoveryNode>

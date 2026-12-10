@@ -355,7 +355,7 @@ def zones_from_file(path) -> dict:
 def main(argv=None) -> int:
     """make_test_map: a prior map in Mapping's format from a random simulated arena.
 
-        ros2 run navigation_sim make_test_map --zones arena_zones_court.yaml --seed 1 -o ~/itest_map
+        ros2 run navigation_sim make_test_map --zones arena_zones.yaml --seed 1 -o ~/itest_map
     """
     import argparse
     from .sim_core import generate_arena

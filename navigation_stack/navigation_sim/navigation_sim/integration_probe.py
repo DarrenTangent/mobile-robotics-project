@@ -1,6 +1,6 @@
 """Integration probe: do Mapping's outputs fit what Mission Control and Navigation expect?
 
-    ros2 run navigation_sim integration_probe --zones arena_zones_court.yaml --start red
+    ros2 run navigation_sim integration_probe --zones arena_zones.yaml --start red
 
 Listens for /map, exploration/viewpoints and localization/pose (up to --timeout s),
 then prints one line per check, PASS / FAIL / NOTE, for integration_test.sh:
