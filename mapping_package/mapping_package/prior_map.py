@@ -168,8 +168,10 @@ def fit_report(fit: CourtFit, arena: ArenaConfig, prior: PriorMap) -> dict:
             'inliers': w.n_inliers,
             'rms_m': round(w.rms_m, 4),
         } for k, w in enumerate(fit.walls)],
-        'corners_map_m': {c: [round(x, 4), round(y, 4)] for c, (x, y) in fit.corners_map().items()},
-        'corners_premap_m': {c: [round(x, 4), round(y, 4)] for c, (x, y) in fit.corners_odom.items()},
+        'corners_map_m': {c: [round(x, 4), round(y, 4)]
+                          for c, (x, y) in fit.corners_map().items()},
+        'corners_premap_m': {c: [round(x, 4), round(y, 4)]
+                             for c, (x, y) in fit.corners_odom.items()},
         't_premap_map': {'x': round(t.tx, 4), 'y': round(t.ty, 4),
                          'yaw_deg': round(math.degrees(t.yaw), 3)},
         'warnings': list(fit.warnings),

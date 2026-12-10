@@ -498,11 +498,20 @@ def _drop_glass_wall(
     kind = arena.first_wall if k % 2 == 0 else ('long' if arena.first_wall == 'short' else 'short')
     axis = 0 if (kind == 'short') == u_long else 1
     lo, hi, _ = picks[axis]
-    if lo is None or hi is None:
+    if lo is None and hi is None:
         raise WallFitError(
             'the wall opposite the glass wall was not found', hint=_HINT_DRIVE)
-    near_lo = start[axis] - lo.centre < hi.centre - start[axis]
     touches_start = arena.premap_start_zone in arena.glass_wall
+    if lo is None or hi is None:
+        # Only one wall on this axis: the glass wall gave no band.  It is the
+        # opposite wall if it lies on the side the glass wall is not.
+        found = lo if lo is not None else hi
+        near_found = abs(start[axis] - found.centre) < sizes[axis] / 2.0
+        if near_found == touches_start:
+            raise WallFitError(
+                'the wall opposite the glass wall was not found', hint=_HINT_DRIVE)
+        return picks
+    near_lo = start[axis] - lo.centre < hi.centre - start[axis]
     drop_lo = near_lo == touches_start
     new = (None, hi, None) if drop_lo else (lo, None, None)
     return (new, picks[1]) if axis == 0 else (picks[0], new)

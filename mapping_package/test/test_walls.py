@@ -28,7 +28,10 @@ import numpy as np
 import pytest
 
 CONFIG_DIR = Path(__file__).resolve().parent.parent / 'config'
-ARENA = load_arena_config(CONFIG_DIR / 'arena.yaml')
+# The shipped arena has a glass wall (red to yellow), which is never fitted.
+# Most tests check the fit itself, so they use the arena without it.
+ARENA_GLASS = load_arena_config(CONFIG_DIR / 'arena.yaml')
+ARENA = dataclasses.replace(ARENA_GLASS, glass_wall=())
 CFG = load_mapping_config(CONFIG_DIR / 'mapping.yaml')
 WALLS = CFG.walls
 L = ARENA.court_length_m
@@ -407,8 +410,30 @@ def test_clutter_behind_the_glass_wall_is_not_taken_for_it():
     points = _wall_points(skip=(0,))
     s = np.arange(0.2, X - 0.2, STEP)
     clutter = np.stack([s, np.full_like(s, -2.0)], 1)
-    fit = fit_court(np.concatenate([points, clutter]), ARENA, WALLS,
+    fit = fit_court(np.concatenate([points, clutter]), ARENA_GLASS, WALLS,
                     start_xy=_start_map('red'))
     assert fit.walls[0].inferred
     for k, colour in enumerate(ARENA.corner_zones_ccw):
         np.testing.assert_allclose(fit.corners_odom[colour], _map_corners()[k], atol=0.05)
+
+
+def test_glass_wall_with_no_points_is_inferred():
+    # The glass wall gives no band at all: the opposite wall alone places it.
+    assert ARENA_GLASS.glass_wall == ('red', 'yellow')
+    fit = fit_court(_wall_points(skip=(0,)), ARENA_GLASS, WALLS, start_xy=_start_map('red'))
+    assert fit.walls[0].inferred
+    assert not any(w.inferred for w in fit.walls[1:])
+    for k, colour in enumerate(ARENA_GLASS.corner_zones_ccw):
+        np.testing.assert_allclose(fit.corners_odom[colour], _map_corners()[k], atol=0.05)
+
+
+def test_glass_wall_is_never_fitted_even_when_seen():
+    fit = fit_court(_wall_points(), ARENA_GLASS, WALLS, start_xy=_start_map('red'))
+    assert fit.walls[0].inferred
+    _assert_corners(fit)
+
+
+def test_missing_wall_opposite_the_glass_raises():
+    with pytest.raises(WallFitError, match='opposite the glass wall'):
+        # The glass wall happens to give a band, but the far wall is missing.
+        fit_court(_wall_points(skip=(2,)), ARENA_GLASS, WALLS, start_xy=_start_map('red'))
