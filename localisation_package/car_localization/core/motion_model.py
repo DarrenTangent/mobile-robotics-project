@@ -1,9 +1,6 @@
 import numpy as np
-# from math import pi, log, exp, sqrt, cos, sin, pi, atan2
 import math
 from dataclasses import dataclass
-from scipy.optimize import least_squares
-import sys
 
 
 @dataclass
