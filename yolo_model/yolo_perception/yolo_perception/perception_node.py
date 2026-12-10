@@ -11,11 +11,12 @@ Subscribes
 Publishes (shared contracts, reliable, volatile, keep last 10)
   perception/standee_detections  StandeeDetection: header (capture stamp, frame 'map'), x, y, target_class
   perception/exit_clue           ExitClue: stamp (capture time of the deciding frame), color; once per run
-  perception/sheet_detections    SheetDetection (proposed contract, for Mapping): header (capture stamp,
-                                 frame 'odom'), x, y, color (ExitClue numbering), confidence; one per sheet
-                                 colour seen in a frame. Only if the message exists in first_responder_interfaces.
-  sensor/landmark_observations   std_msgs/Float32MultiArray for Localisation's EKF: flat
-                                 [id, range_m, bearing_rad, ...] from base_link, id = colour code 1..4
+  perception/sheet_detections    SheetDetection (for Mapping): header (capture stamp, frame sheet_frame,
+                                 default 'odom'), x, y, color (ExitClue numbering), confidence; one per sheet
+                                 colour seen in a frame. Skipped with a warning if the installed
+                                 first_responder_interfaces predates SheetDetection.
+  sensor/landmark_observations   std_msgs/Float32MultiArray for Localisation's EKF (reliable, volatile, keep
+                                 last 5): flat [id, range_m, bearing_rad, ...] from base_link, id = colour code 1..4
   perception/debug_image         sensor_msgs/Image with boxes, only if publish_debug_image is true
 
 All the decisions live in core.py (plain Python, unit tested); this file only moves messages.
@@ -50,7 +51,7 @@ try:                                            # Mission Control's contract (on
     from first_responder_interfaces.msg import MissionStatus
 except ImportError:
     MissionStatus = None
-try:                                            # added to the shared contracts for Mapping (contracts PR)
+try:                                            # shared contract for Mapping; absent in older interface builds
     from first_responder_interfaces.msg import SheetDetection
 except ImportError:
     SheetDetection = None
@@ -133,8 +134,8 @@ class PerceptionNode(Node):
         self.pub_sheet = (self.create_publisher(SheetDetection, 'perception/sheet_detections', CONTRACT_QOS)
                           if SheetDetection is not None else None)
         if self.pub_sheet is None:
-            self.get_logger().warn('SheetDetection is not in first_responder_interfaces yet: floor sheets go to '
-                                   'Localisation only, not to Mapping (needs the SheetDetection contracts PR)')
+            self.get_logger().warn('SheetDetection is not in the installed first_responder_interfaces: floor '
+                                   'sheets go to Localisation only, not to Mapping (rebuild the interfaces)')
         # Localisation subscribes best effort, depth 5; a reliable publisher is compatible with it.
         self.pub_landmark = (self.create_publisher(Float32MultiArray, g['landmark_topic'], 5)
                              if g['landmark_topic'] else None)
