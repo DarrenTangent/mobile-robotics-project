@@ -31,8 +31,12 @@ Per frame
     4. Heading correction (``heading.HeadingCorrector``): turn the frame
        about the camera so its wall points line up with the court axes, and
        fold the turn into the running correction, so the next frame starts
-       from it.
-    5. Group the obstacle points by grid cell and integrate: each hit cell
+       from it.  It uses points up to ``cloud.max_range_m``, because it
+       needs far walls.
+    5. Keep the points within ``cloud.grid_max_range_m`` of the camera
+       (far stereo depth is noisy: on the real court far hits overwrote
+       cells already seen clear from close up).  Group them by grid cell
+       and integrate: each hit cell
        is marked once, and free space is carved along one ray from the
        camera to the centre of each hit cell.
 
@@ -94,13 +98,17 @@ class FrameStats:
         n_input:      points in the frame as given.
         n_used:       points left after stride, finite check and range limits.
         n_obstacle:   points at or above the obstacle height.
-        n_hit_cells:  grid cells those points fall in (each marked once).
+        n_hit_cells:  grid cells marked: those holding an obstacle point
+                      within ``cloud.grid_max_range_m`` (each marked once).
         turned:       True if the heading correction turned this frame.
         turn_deg:     that turn, degrees (0 if not turned).
         correction:   the running correction after this frame: odom
                       (x, y, yaw) to grid, metres and radians.
         contrast:     the heading peak contrast of this frame (0 when it
                       was not measured).
+        heading_event: '' or a ``heading.EVENT_*`` name: the court axis was
+                      set (locked) or dropped (unlocked) on this frame, or
+                      a large heading error was turned out (recovered).
     """
 
     n_input: int
@@ -111,6 +119,7 @@ class FrameStats:
     turn_deg: float = 0.0
     correction: tuple[float, float, float] = (0.0, 0.0, 0.0)
     contrast: float = 0.0
+    heading_event: str = ''
 
 
 @dataclasses.dataclass(frozen=True)
@@ -233,12 +242,15 @@ class PremapRecorder:
         # Step 4: heading correction from the court axes.
         hits, camera, step = self._heading.correct(hits, camera)
         self._n_turned += int(step.turned)
-        # Step 5: one ray per hit cell, integrate.
+        # Step 5: keep the points within grid_max_range_m of the camera, one
+        # ray per hit cell, integrate.
         camera_xy = (float(camera[0]), float(camera[1]))
-        ends, n_hit_cells = self._ray_ends(hits)
+        grid_range = self._config.cloud.grid_max_range_m
+        near = np.hypot(hits[:, 0] - camera_xy[0], hits[:, 1] - camera_xy[1]) <= grid_range
+        ends, n_hit_cells = self._ray_ends(hits[near])
         # Points already passed the range limit; a cell centre can sit up to
         # half a cell diagonal farther out, so widen the limit by that much.
-        reach = self._config.cloud.max_range_m + self._grid.resolution_m * math.sqrt(0.5)
+        reach = grid_range + self._grid.resolution_m * math.sqrt(0.5)
         self._grid.integrate_scan(camera_xy, ends, max_range_m=reach)
 
         self._frames += 1
@@ -253,6 +265,7 @@ class PremapRecorder:
             turn_deg=step.turn_deg,
             correction=self.correction(),
             contrast=step.contrast,
+            heading_event=step.event,
         )
 
     @property

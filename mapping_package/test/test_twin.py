@@ -226,8 +226,14 @@ def test_same_seed_same_frames():
 
 # ---------------------------------------------------------- end to end
 
-def _record(drift, rate=2.0):
-    """Record one twin lap with the shipped config (160x90 camera, stride 1)."""
+def _record(drift, rate=2.0, bad_first_frame=False):
+    """
+    Record one twin lap with the shipped config (160x90 camera, stride 1).
+
+    ``bad_first_frame`` adds, before the lap, a sparse copy of the first
+    frame turned 26 degrees, like the early frame that set the court axis
+    wrong on the real court.
+    """
     cfg = dataclasses.replace(
         SHIPPED,
         robot=dataclasses.replace(SHIPPED.robot, camera_height_m=SMALL.height_m),
@@ -237,6 +243,13 @@ def _record(drift, rate=2.0):
     t_map_odom, frames = simulate(
         world, cam, lap_path(ARENA, rate_hz=rate), drift, rate_hz=rate)
     recorder = PremapRecorder(cfg)
+    if bad_first_frame:
+        frames = list(frames)
+        c, s_ = math.cos(math.radians(26.0)), math.sin(math.radians(26.0))
+        turn = np.array([[c, -s_, 0.0], [s_, c, 0.0], [0.0, 0.0, 1.0]])
+        first = frames[0]
+        recorder.add_frame(first.xyz_camera[::6] @ turn.T, first.odom_translation,
+                           first.odom_quaternion)
     for frame in frames:
         recorder.add_frame(frame.xyz_camera, frame.odom_translation, frame.odom_quaternion)
     return cfg, recorder, t_map_odom
@@ -272,6 +285,15 @@ def test_heading_drift_is_removed_and_scale_measured():
     assert len(errors) > 100
     assert np.median(errors) < 0.15
     assert np.percentile(errors, 90) < 0.3
+
+
+def test_one_bad_early_frame_does_not_stop_the_heading_correction():
+    # With the axis set from one frame (before lock_frames), this left every
+    # frame unturned and the wall fit failed, as on the real court.
+    cfg, recorder, _ = _record(DriftModel.run3_like(), bad_first_frame=True)
+    assert recorder.totals().n_turned > 50
+    fit = fit_court_in_grid(recorder.grid, ARENA, cfg)
+    assert 1.02 < fit.scale < 1.06
 
 
 def test_true_odometry_gives_a_map_the_wall_fit_accepts():

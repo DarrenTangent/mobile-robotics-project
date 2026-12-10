@@ -27,8 +27,12 @@ Sharpness
     which gives many points at the same x, y, counts once per place.
 
 Per frame (``HeadingCorrector``)
-    1. The first frame with a clear peak sets the court axis (searched over
-       the whole 90 degrees).
+    1. Lock: the points of the last ``lock_frames`` frames are pooled and
+       searched over the whole 90 degrees.  The axis is set when the pooled
+       peak is clear and agrees with the previous pooled estimate within
+       ``search_yaw_deg``.  (Setting it from one frame was tried first: on
+       the real court one sparse early frame set it 26 degrees off, and no
+       frame was ever turned after that.)
     2. Each later frame, already moved by the running correction, is
        searched within ``search_yaw_deg`` of the axis.  The frame is turned
        about the camera by ``gain`` times the difference; a fraction, so the
@@ -42,6 +46,16 @@ error does not build up.  A frame is left as it is when its peak is no more
 than ``min_contrast`` above the sharpness ``search_yaw_deg`` either side of
 it (few walls in view, or seen edge on) or the peak is on the window edge.
 
+Re-lock: after ``relock_frames`` frames whose peak is on the window edge,
+with no frame turned in between, either
+    - no frame has been turned since the lock: the lock was probably wrong,
+      and the grid is still plain odom, so the axis is dropped and found
+      again from step 1; or
+    - the heading error has probably grown past the window: the pooled
+      recent frames are searched over the whole 90 degrees around the axis,
+      and an error found outside the window is turned out in one step
+      (gain 1).  One inside the window is left to the ordinary tracking.
+
 Distance (scale) error is not corrected here; ``walls.py`` measures it
 from the court size.
 
@@ -50,6 +64,7 @@ Pure Python and numpy, no ROS.
 
 from __future__ import annotations
 
+from collections import deque
 import dataclasses
 import math
 
@@ -58,6 +73,9 @@ from mapping_package.geometry import Rigid2D
 import numpy as np
 
 __all__ = [
+    'EVENT_LOCKED',
+    'EVENT_RECOVERED',
+    'EVENT_UNLOCKED',
     'HeadingCorrector',
     'HeadingStep',
     'axis_sharpness',
@@ -76,12 +94,22 @@ class HeadingStep:
 
     ``turned`` is True if the frame was turned, by ``turn_deg`` degrees
     about the camera.  ``contrast`` is the peak contrast of the frame (0
-    when it was not measured).
+    when it was not measured).  ``event`` is '' for an ordinary frame, or
+    one of ``EVENT_LOCKED`` (the court axis was set on this frame),
+    ``EVENT_UNLOCKED`` (the axis was dropped to be found again) or
+    ``EVENT_RECOVERED`` (a heading error outside the window was found and
+    turned out).
     """
 
     turned: bool
     turn_deg: float
     contrast: float
+    event: str = ''
+
+
+EVENT_LOCKED = 'locked'
+EVENT_UNLOCKED = 'unlocked'
+EVENT_RECOVERED = 'recovered'
 
 
 class HeadingCorrector:
@@ -92,6 +120,10 @@ class HeadingCorrector:
         self._config = config
         self._bin_m = bin_m
         self._axis: float | None = None
+        self._pool: deque = deque(maxlen=config.lock_frames)
+        self._last_estimate: float | None = None
+        self._skipped = 0
+        self._turned_since_lock = 0
         self.correction = Rigid2D.identity()
 
     @property
@@ -113,20 +145,81 @@ class HeadingCorrector:
         window = math.radians(config.search_yaw_deg)
         if window == 0.0 or len(hits_xy) < config.min_points:
             return hits_xy, camera_xy, HeadingStep(False, 0.0, 0.0)
+        self._pool.append(np.asarray(hits_xy, dtype=np.float64))
         if self._axis is None:
-            axis, contrast = court_axis(hits_xy, self._bin_m)
-            if contrast >= config.min_contrast:
-                self._axis = axis
-            return hits_xy, camera_xy, HeadingStep(False, 0.0, contrast)
+            return hits_xy, camera_xy, self._try_lock(window)
         estimate, contrast = court_axis(
             hits_xy, self._bin_m, centre=self._axis, half_window=window)
         error = self._axis - estimate
-        if contrast < config.min_contrast or abs(error) >= window - FINE_STEP:
+        at_edge = abs(error) >= window - FINE_STEP
+        if contrast >= config.min_contrast and not at_edge:
+            self._skipped = 0
+            self._turned_since_lock += 1
+            return self._turn(hits_xy, camera_xy, config.gain * error, contrast, '')
+        # Only a peak on the window edge hints that the error has left the
+        # window; a frame with little wall in view says nothing either way.
+        self._skipped += int(at_edge)
+        if config.relock_frames == 0 or self._skipped < config.relock_frames:
             return hits_xy, camera_xy, HeadingStep(False, 0.0, contrast)
-        turn = _about(config.gain * error, camera_xy)
+        # Too many frames in a row could not be matched to the axis.
+        self._skipped = 0
+        if self._turned_since_lock == 0:
+            # No frame was ever turned: the lock itself was probably wrong,
+            # and the grid is still plain odom, so it is safe to start over.
+            self._axis = None
+            self._last_estimate = None
+            return hits_xy, camera_xy, HeadingStep(False, 0.0, contrast, EVENT_UNLOCKED)
+        # The heading error has probably grown past the window: search the
+        # whole 90 degrees on the recent frames and turn the error out.
+        estimate, contrast = court_axis(
+            self._pooled(), self._bin_m, centre=self._axis, half_window=math.pi / 4)
+        error = self._axis - estimate
+        # An error inside the window is the ordinary tracker's job: frames
+        # are usually skipped because little wall is in view, and a peak
+        # found then in the pooled frames is more likely clutter than drift
+        # (seen in the twin: a 2.5 degree false turn).
+        if (contrast < config.min_contrast or abs(error) < window
+                or abs(error) >= math.pi / 4 - COARSE_STEP):
+            return hits_xy, camera_xy, HeadingStep(False, 0.0, contrast)
+        self._pool.clear()
+        return self._turn(hits_xy, camera_xy, error, contrast, EVENT_RECOVERED)
+
+    def _try_lock(self, window: float) -> HeadingStep:
+        """
+        Look for the court axis in the pooled recent frames.
+
+        The axis is set once ``lock_frames`` frames are pooled, the pooled
+        peak has at least ``min_contrast``, and the previous pooled estimate
+        agrees with it within the search window.  Pooling several frames
+        sees more walls than one frame, and the agreement check stops one
+        bad view from setting the axis.
+        """
+        config = self._config
+        if len(self._pool) < config.lock_frames:
+            return HeadingStep(False, 0.0, 0.0)
+        estimate, contrast = court_axis(self._pooled(), self._bin_m)
+        previous, self._last_estimate = self._last_estimate, None
+        if contrast < config.min_contrast:
+            return HeadingStep(False, 0.0, contrast)
+        self._last_estimate = estimate
+        if previous is None or abs(_wrap_quarter(estimate - previous)) > window:
+            return HeadingStep(False, 0.0, contrast)
+        self._axis = estimate
+        self._skipped = 0
+        self._turned_since_lock = 0
+        return HeadingStep(False, 0.0, contrast, EVENT_LOCKED)
+
+    def _turn(self, hits_xy: np.ndarray, camera_xy: np.ndarray, yaw: float,
+              contrast: float, event: str) -> tuple[np.ndarray, np.ndarray, HeadingStep]:
+        """Turn the frame by ``yaw`` about the camera and fold it into ``correction``."""
+        turn = _about(yaw, camera_xy)
         self.correction = turn @ self.correction
         return (turn.apply(hits_xy), turn.apply(camera_xy),
-                HeadingStep(True, math.degrees(turn.yaw), contrast))
+                HeadingStep(True, math.degrees(turn.yaw), contrast, event))
+
+    def _pooled(self) -> np.ndarray:
+        """Return the points of the pooled recent frames as one array."""
+        return np.concatenate(list(self._pool), axis=0)
 
 
 def axis_sharpness(points_xy: np.ndarray, yaws: np.ndarray, bin_m: float) -> np.ndarray:
@@ -198,6 +291,11 @@ def _about(yaw: float, pivot: np.ndarray) -> Rigid2D:
     c, s = math.cos(yaw), math.sin(yaw)
     px, py = float(pivot[0]), float(pivot[1])
     return Rigid2D(cos=c, sin=s, tx=px - (c * px - s * py), ty=py - (s * px + c * py))
+
+
+def _wrap_quarter(angle: float) -> float:
+    """Return ``angle`` wrapped to [-45, 45) degrees, in radians (the axes repeat every 90)."""
+    return (angle + math.pi / 4) % (math.pi / 2) - math.pi / 4
 
 
 def _thin(points: np.ndarray, cell_m: float) -> np.ndarray:

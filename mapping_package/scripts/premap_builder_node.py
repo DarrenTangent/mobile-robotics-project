@@ -70,6 +70,7 @@ from mapping_package.cloud_msg import xyz_from_cloud_fields
 from mapping_package.config import load_mapping_config
 from mapping_package.errors import MappingError
 from mapping_package.geometry import quaternion_from_yaw, Rigid2D
+from mapping_package.heading import EVENT_LOCKED, EVENT_UNLOCKED
 from mapping_package.premap import PremapRecorder
 from nav_msgs.msg import OccupancyGrid
 import rclpy
@@ -119,7 +120,6 @@ class PremapBuilder(Node):
         self._previewed_frames = -1
         self._proc_times: list = []
         self._published_correction = None
-        self._axis_logged = False
 
         # TF on its own node and thread (see module note).
         self._tf_buffer = tf2_ros.Buffer()
@@ -209,14 +209,22 @@ class PremapBuilder(Node):
             self._skipped_bad += 1
             self.get_logger().error(f'bad cloud skipped: {exc}', throttle_duration_sec=5.0)
             return
-        axis = self._recorder.axis_deg
-        if axis is not None and not self._axis_logged:
-            self._axis_logged = True
-            self.get_logger().info(
-                f'court axis set at frame {self._recorder.totals().frames}: '
-                f'{axis:.1f} deg in {self._ros.premap_frame} (contrast {stats.contrast:.2f})')
+        if stats.heading_event:
+            self._log_heading_event(stats)
         if stats.correction != self._published_correction:
             self._publish_correction()
+
+    def _log_heading_event(self, stats) -> None:
+        """Log one line when the heading correction locks, unlocks or recovers."""
+        frame = self._recorder.totals().frames
+        axis = self._recorder.axis_deg
+        if stats.heading_event == EVENT_LOCKED:
+            text = f'court axis set: {axis:.1f} deg in {self._ros.premap_frame}'
+        elif stats.heading_event == EVENT_UNLOCKED:
+            text = 'court axis dropped (no frame matched it), searching again'
+        else:
+            text = f'heading error past the window turned out: {stats.turn_deg:+.1f} deg'
+        self.get_logger().info(f'{text} (frame {frame}, contrast {stats.contrast:.2f})')
 
     def _publish_correction(self) -> None:
         """

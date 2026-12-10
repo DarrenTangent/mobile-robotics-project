@@ -172,6 +172,8 @@ def test_from_dict_does_not_change_its_input(mapping_data):
     ('heading.min_points', 0, '>= 1'),
     ('heading.gain', 0.0, '> 0.0'),
     ('heading.search_yaw_deg', 20.0, '<= 10.0'),
+    ('heading.lock_frames', 0, '>= 1'),
+    ('heading.relock_frames', -1, '>= 0'),
     ('walls.scale_error', 0.0, '> 0.0'),
     # text
     ('ros.map_frame', 5, 'must be text'),
@@ -308,11 +310,19 @@ def test_error_names_the_file_and_has_a_hint():
     ('walls.scale_warn', 0.1, 'scale_warn (0.1) must be below scale_error'),
     ('visibility.fov_margin_deg', 60.0, 'fov_margin_deg (60.0) must be below half of hfov_deg'),
     ('ros.premap_frame', 'odom', "premap_frame ('odom') must differ from odom_frame"),
+    ('cloud.grid_max_range_m', 9.0, 'grid_max_range_m (9.0) must not be above max_range_m'),
     ('ros.premap_frame', 'map', "premap_frame ('map') must differ from map_frame"),
 ])
 def test_mapping_cross_checks(mapping_data, dotted, value, expected):
     err = problems_of(mapping_config_from_dict, set_path(mapping_data, dotted, value))
     assert expected in err.message
+
+
+def test_grid_max_range_must_be_above_min_range(mapping_data):
+    data = set_path(mapping_data, 'cloud.min_range_m', 1.0)
+    data = set_path(data, 'cloud.grid_max_range_m', 0.8)
+    err = problems_of(mapping_config_from_dict, data)
+    assert 'grid_max_range_m (0.8) must be above min_range_m (1.0)' in err.message
 
 
 def test_min_range_must_be_below_max_range(mapping_data):

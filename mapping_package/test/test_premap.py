@@ -31,8 +31,10 @@ import pytest
 
 MAPPING_YAML = Path(__file__).resolve().parent.parent / 'config' / 'mapping.yaml'
 SHIPPED = load_mapping_config(MAPPING_YAML)
-# stride 1 so the tests control exactly which points are used.
-CFG = dataclasses.replace(SHIPPED, cloud=dataclasses.replace(SHIPPED.cloud, stride=1))
+# stride 1 so the tests control exactly which points are used; the grid
+# range equal to the cloud range unless a test says otherwise.
+CFG = dataclasses.replace(SHIPPED, cloud=dataclasses.replace(
+    SHIPPED.cloud, stride=1, grid_max_range_m=SHIPPED.cloud.max_range_m))
 CAM_H = CFG.robot.camera_height_m
 P_OCC = CFG.grid.p_occupied
 IDENTITY_Q = (0.0, 0.0, 0.0, 1.0)
@@ -161,7 +163,11 @@ def test_court_axis_is_reported_once_set():
     rec = PremapRecorder(CFG)
     assert rec.axis_deg is None
     assert rec.totals().axis_deg is None
+    for _ in range(CFG.heading.lock_frames):
+        stats = rec.add_frame(room(7.0), (0.0, 0.0, 0.0), IDENTITY_Q)
+        assert rec.axis_deg is None
     stats = rec.add_frame(room(7.0), (0.0, 0.0, 0.0), IDENTITY_Q)
+    assert stats.heading_event == 'locked'
     assert not stats.turned
     assert stats.contrast >= CFG.heading.min_contrast
     assert rec.axis_deg == pytest.approx(7.0, abs=0.2)
@@ -170,7 +176,9 @@ def test_court_axis_is_reported_once_set():
 
 def test_heading_error_after_the_axis_is_set_is_turned():
     rec = PremapRecorder(CFG)
-    rec.add_frame(room(0.0), (0.0, 0.0, 0.0), IDENTITY_Q)
+    for _ in range(CFG.heading.lock_frames + 1):
+        rec.add_frame(room(0.0), (0.0, 0.0, 0.0), IDENTITY_Q)
+    assert rec.axis_deg is not None
     # odom drifts: it says the camera turned 1 degree, but the camera did not
     # move, so the walls appear turned by 1 degree.
     stats = rec.add_frame(room(0.0), (0.0, 0.0, 0.0), quaternion_from_yaw(math.radians(1.0)))
@@ -179,6 +187,16 @@ def test_heading_error_after_the_axis_is_set_is_turned():
     totals = rec.totals()
     assert totals.n_turned == 1
     assert math.degrees(totals.correction[2]) == pytest.approx(stats.turn_deg)
+
+
+def test_points_past_grid_max_range_are_not_marked():
+    cfg = dataclasses.replace(CFG, cloud=dataclasses.replace(CFG.cloud, grid_max_range_m=3.0))
+    rec = PremapRecorder(cfg)
+    stats = rec.add_frame(np.array(wall_at(2.0) + wall_at(5.0)), (0.0, 0.0, 0.0), IDENTITY_Q)
+    assert stats.n_obstacle == 18
+    assert prob_at(rec, 2.0, 0.0) > 0.5
+    ix, iy, _ = rec.grid.world_to_cell(np.array([[4.0, 0.0], [5.0, 0.0]]))
+    assert not rec.grid.observed_mask()[iy, ix].any()
 
 
 def test_empty_frame_is_counted():
@@ -405,7 +423,9 @@ def test_full_zed_frame_time_is_reported():
     dist = np.where(near, rng.uniform(0.3, 3.0, n), 6.0 / np.maximum(np.cos(ang), 0.6))
     z = np.where(near, -CAM_H, rng.uniform(0.0, 1.0, n))
     pts = np.stack([dist * np.cos(ang), dist * np.sin(ang), z], axis=1)
-    rec = PremapRecorder(SHIPPED)
+    # Grid range as the cloud range, so the 6 m wall is marked too.
+    rec = PremapRecorder(dataclasses.replace(SHIPPED, cloud=dataclasses.replace(
+        SHIPPED.cloud, grid_max_range_m=SHIPPED.cloud.max_range_m)))
     start = time.perf_counter()
     stats = rec.add_frame(pts, (0.0, 0.0, 0.0), IDENTITY_Q)
     elapsed = time.perf_counter() - start

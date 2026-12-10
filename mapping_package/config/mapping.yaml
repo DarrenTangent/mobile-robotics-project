@@ -32,7 +32,8 @@ grid:
 cloud:
   stride: 4                # [TUNE] keep every Nth point; the ZED cloud is only 320x180, so 1 may suit better
   min_range_m: 0.3         # [CHECK] ignore points closer than this; 0.3 m is from memory, confirm the ZED 2i minimum depth
-  max_range_m: 8.0         # [TUNE] ignore points farther than this (stereo depth gets noisy)
+  max_range_m: 8.0         # [TUNE] ignore points farther than this; the heading correction uses points up to here (it needs far walls)
+  grid_max_range_m: 4.0    # [TUNE] only points this close are marked in the grid (stereo depth is noisy far away; far hits overwrote clear cells)
   obstacle_z_min_m: 0.05   # [TUNE] points this high above the floor or more are obstacles (no upper limit: the map is 2D); keep above floor noise
 
 # -------------------------------------------------------------- heading
@@ -43,6 +44,8 @@ heading:
   min_points: 30           # frames with fewer obstacle points are not turned
   gain: 0.6                # [TUNE] fraction of each frame's heading error corrected (averages out noise)
   min_contrast: 0.25       # [TUNE] frames whose axis peak is this little above the sharpness search_yaw_deg either side are not turned
+  lock_frames: 5           # [TUNE] recent frames pooled to find the court axis (and to recover a large error)
+  relock_frames: 30        # [TUNE] after this many frames with the peak on the window edge and none turned, re-lock or recover (0 turns this off)
 
 # ---------------------------------------------------------------- walls
 walls:

@@ -305,14 +305,23 @@ class CloudConfig:
     stride: int = _f(ge=1, le=50)
     min_range_m: float = _f(ge=0.0, le=5.0)
     max_range_m: float = _f(gt=0.5, le=40.0)
+    grid_max_range_m: float = _f(gt=0.5, le=40.0)
     obstacle_z_min_m: float = _f(ge=0.0, le=2.0)
 
     def _cross_check(self) -> list[str]:
+        problems = []
         if self.min_range_m >= self.max_range_m:
-            return [
-                f'min_range_m ({self.min_range_m}) must be below max_range_m ({self.max_range_m})'
-            ]
-        return []
+            problems.append(
+                f'min_range_m ({self.min_range_m}) must be below max_range_m ({self.max_range_m})')
+        if self.grid_max_range_m > self.max_range_m:
+            problems.append(
+                f'grid_max_range_m ({self.grid_max_range_m}) must not be above '
+                f'max_range_m ({self.max_range_m})')
+        if self.grid_max_range_m <= self.min_range_m:
+            problems.append(
+                f'grid_max_range_m ({self.grid_max_range_m}) must be above '
+                f'min_range_m ({self.min_range_m})')
+        return problems
 
 
 @dataclasses.dataclass(frozen=True)
@@ -327,6 +336,8 @@ class HeadingConfig:
     min_points: int = _f(ge=1, le=1_000_000)
     gain: float = _f(gt=0.0, le=1.0)
     min_contrast: float = _f(ge=0.0, le=10.0)
+    lock_frames: int = _f(ge=1, le=100)
+    relock_frames: int = _f(ge=0, le=10_000)
 
 
 @dataclasses.dataclass(frozen=True)
