@@ -70,7 +70,7 @@ CMD_TOPIC="${CMD_TOPIC:-cmd_vel}"
 DRILL_TIMEOUT="${DRILL_TIMEOUT:-90}"
 SERIAL_DEV="${SERIAL_DEV:-/dev/ttyACM0}"
 ZED_MODEL="${ZED_MODEL:-zed2i}"   # the car has a ZED 2i
-CAMERA_X="${CAMERA_X:-0.30}"; CAMERA_Z="${CAMERA_Z:-0.10}"
+CAMERA_X="${CAMERA_X:-0.27}"; CAMERA_Z="${CAMERA_Z:-0.115}"   # measured 2026-12-11 (see scripts/bench_stack.sh)
 ZED_WAIT="${ZED_WAIT:-180}"   # s for the ZED to publish odometry (object detection makes it slow)
 ZED_ARGS="${ZED_ARGS:-}"      # extra launch arguments for the ZED, e.g. a config file without object detection
 POSE_SOURCE=odom   # "tf" when the ZED publishes map -> odom itself

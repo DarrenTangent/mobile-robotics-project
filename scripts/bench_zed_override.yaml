@@ -1,0 +1,7 @@
+# Overrides for the ZED wrapper's common.yaml, for the bench stack.
+# Our stack finds targets with its own YOLO model, so the ZED SDK's object detection
+# (on in common.yaml) only costs CPU and GPU.
+/**:
+  ros__parameters:
+    object_detection:
+      od_enabled: false
