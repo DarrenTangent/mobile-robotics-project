@@ -48,6 +48,7 @@
 #   CAR_DOMAIN=           ROS_DOMAIN_ID of the car (default: unset = 0, as car_control's launch)
 #   CAR_WS=~/ros2_ws      workspace with car_control, zed_wrapper, micro_ros_agent (also /root/ros2_ws, /home/*/ros2_ws)
 #   SERIAL_DEV=/dev/ttyACM0  ZED_MODEL=zed2i  ZED_WAIT=180 (s for the ZED to start)
+#   ALLOW_NO_ZED=1        accept stand-in odometry/cloud topics without a ZED (wheels test on blocks only)
 #   ZED_ARGS="..."        extra zed_camera.launch.py arguments (see: ros2 launch zed_wrapper zed_camera.launch.py --show-args)
 #   CAMERA_X=0.30 CAMERA_Z=0.10   where the ZED sits from base_link (rear axle centre), m: ahead, up.
 #                         Used only if nothing links the ZED's frame to base_link (MEASURE them).
@@ -322,7 +323,12 @@ ensure_car() {
             || { fail "car_control exited:"; tail -5 "$OUT/car_control.log"; return 1; }
     fi
     # 3. ZED: odometry, point cloud, TF
-    if has_topic "$ODOM_TOPIC"; then pass "ZED already running ($ODOM_TOPIC)"
+    if has_topic "$ODOM_TOPIC" && ! pgrep -f "zed_wrapper" >/dev/null; then
+        # A stand-in (ros2 topic pub) or a stale topic, not the camera: navigation needs the real ZED.
+        note "$ODOM_TOPIC exists but no zed_wrapper runs (stand-in left over? pkill -f 'ros2 topic pub')"
+        if [ "${ALLOW_NO_ZED:-0}" = 1 ]; then pass "ALLOW_NO_ZED=1: using the stand-in topics (car on blocks only)"
+        else fail "no real ZED: stop the stand-ins, or ALLOW_NO_ZED=1 for the wheels test on blocks"; return 1; fi
+    elif has_topic "$ODOM_TOPIC"; then pass "ZED already running ($ODOM_TOPIC)"
     elif pgrep -f "zed_wrapper|zed_camera.launch.py" >/dev/null; then
         # Started earlier and still starting (object detection is slow): wait, don't start a second one.
         echo "  the ZED is running but $ODOM_TOPIC is not there yet: waiting up to $ZED_WAIT s ..."
