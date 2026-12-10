@@ -22,3 +22,6 @@ reports/class_coverage.csv
 reports/star_colour/clips_readings*.jsonl
 data/target_images/
 data/synthetic*/
+# Model first guesses not yet checked by a person (scripts/import_videos.py)
+data/labels_pending/
+reports/sheet_colour/
