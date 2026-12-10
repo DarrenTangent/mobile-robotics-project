@@ -28,7 +28,7 @@ from typing import Iterable, List, Optional, Sequence, Tuple
 import numpy as np
 import yaml
 
-from .sim_core import CLASSES, COLOURS, Arena, Rect, _standee_on_face, rect_distance
+from .sim_core import CLASSES, COLOURS, Arena, Rect, rect_distance
 
 OCCUPIED, FREE, UNKNOWN = 100, 0, -1
 PGM_OCCUPIED, PGM_FREE, PGM_UNKNOWN = 0, 254, 205   # trinary, negate 0 (as mapping's prior_map.py)
@@ -127,11 +127,25 @@ def _cells_occupied(values, resolution, origin, rect: Rect) -> bool:
     return bool((values[r0:r1 + 1, c0:c1 + 1] == OCCUPIED).any())
 
 
+def _standee_inside_face(o: Rect, face: int, width: float = 0.4, depth: float = 0.1) -> Rect:
+    """A standee lying flush INSIDE obstacle o along one face (0 +x, 1 -x, 2 +y, 3 -y), no wider
+    than the face: standees stand in the arena during the premap drive, so the prior map
+    already contains them as part of the occupied blob."""
+    x0, y0, x1, y1 = o
+    cx, cy = (x0 + x1) / 2, (y0 + y1) / 2
+    if face in (0, 1):
+        w, d = min(width, y1 - y0), min(depth, (x1 - x0) / 2)
+        return (x1 - d, cy - w / 2, x1, cy + w / 2) if face == 0 else (x0, cy - w / 2, x0 + d, cy + w / 2)
+    w, d = min(width, x1 - x0), min(depth, (y1 - y0) / 2)
+    return (cx - w / 2, y1 - d, cx + w / 2, y1) if face == 2 else (cx - w / 2, y0, cx + w / 2, y0 + d)
+
+
 def arena_from_map(values: np.ndarray, resolution: float, origin: Tuple[float, float], zones: dict,
                    start_zone: str, seed: Optional[int] = None, n_standees: int = 12,
                    zone_clearance: float = 0.5, wall_band: float = 0.15) -> Arena:
-    """A sim Arena whose obstacles are the map's: standees on obstacle faces (not touching other
-    occupied cells, inside the court, `zone_clearance` from every zone), a random star and exit."""
+    """A sim Arena whose obstacles are the map's, with standees lying flush inside obstacle faces
+    (they are in the premap, so Navigation's map already holds them; the camera and Perception
+    still see them), inside the court, `zone_clearance` from every zone; a random star and exit."""
     rng = np.random.default_rng(seed)
     b = np.array(list(zones.values()))
     court = (float(b[:, 0].min()), float(b[:, 1].min()), float(b[:, 2].max()), float(b[:, 3].max()))
@@ -145,16 +159,14 @@ def arena_from_map(values: np.ndarray, resolution: float, origin: Tuple[float, f
     for i, face in candidates:
         if len(standees) >= n_standees:
             break
-        s = _standee_on_face(obstacles[i], face)
+        s = _standee_inside_face(obstacles[i], face)
+        if (s[2] - s[0]) * (s[3] - s[1]) < 0.01:      # face too small to hold a standee
+            continue
         if not (court[0] + 0.05 <= s[0] and s[2] <= court[2] - 0.05 and court[1] + 0.05 <= s[1] and s[3] <= court[3] - 0.05):
-            continue
-        if _cells_occupied(values, resolution, origin, s):
-            continue
-        if any(rect_distance(s, o) < 0.005 for j, o in enumerate(obstacles) if j != i):
             continue
         if any(rect_distance(s, z) < zone_clearance for z in zones.values()):
             continue
-        if any(rect_distance(s, t) < 0.05 for t in standees):
+        if any(rect_distance(s, t) < 0.02 for t in standees):
             continue
         standees.append(s)
         groups[i].append(s)

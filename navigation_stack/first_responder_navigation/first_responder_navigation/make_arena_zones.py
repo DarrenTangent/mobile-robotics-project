@@ -79,11 +79,20 @@ def court_zone_file(args, command) -> str:
     c = a["corner_zones_ccw"]
     how = (f"exit pose: the CAR centre on the sheet centre ({args.base_offset} m ahead of base_link), "
            "facing along the sheet into the end wall" if sheet else "exit poses are zone centres facing the corner")
-    return zones_param_file(bounds, exits, frame=(
+    text = zones_param_file(bounds, exits, frame=(
         f"Mapping's court frame: origin {c[0]} corner, +x to {c[1]}, +y to {c[3]}"), comment=(
         f"Court {first} x {other} m, zones {zone_x} x {zone_y} m ({'measured sheets' if sheet else 'squares'}); "
         f"same file for every start zone.\n"
         f"Generated: make_arena_zones {command}\n{how}."))
+    if sheet:
+        # Mission Control: exit along the sheet only, and count the exit when the WHOLE car is
+        # inside (Nav2's goal tolerance cannot guarantee it on a 0.76 x 1.07 m sheet).
+        length, width, offset = args.car
+        text += ("    # Mission Control (other nodes ignore these):\n"
+                 "    exit_headings: reference\n"
+                 "    exit_require_containment: true\n"
+                 f"    car_length: {length}\n    car_width: {width}\n    car_base_link_to_center: {offset}\n")
+    return text
 
 
 def sheet_exits(bounds: dict, extent_y: float, along_y: bool, base_offset: float) -> dict:
@@ -127,6 +136,8 @@ def main(argv=None):
     ap.add_argument("--sheet", action="store_true", help=argparse.SUPPRESS)   # the default now; kept for old commands
     ap.add_argument("--base-offset", type=float, default=0.085,
                     help="car centre ahead of base_link, m (robot.yaml vehicle.base_link_to_center)")
+    ap.add_argument("--car", type=lambda t: tuple(float(v) for v in t.split(",")), default=(0.40, 0.30, 0.085),
+                    help="length,width,base_link_to_center for Mission Control's footprint check (robot.yaml)")
     ap.add_argument("-o", "--output", default="-", help="output file (default: stdout)")
     args = ap.parse_args(argv)
     command = " ".join(sys.argv[1:] if argv is None else argv)

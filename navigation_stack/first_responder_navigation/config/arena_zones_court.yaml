@@ -15,3 +15,9 @@
     blue_exit_pose: [6.000, 9.100, 1.571]
     green_exit_pose: [0.380, 9.100, 1.571]
     yellow_exit_pose: [6.000, 0.620, -1.571]
+    # Mission Control (other nodes ignore these):
+    exit_headings: reference
+    exit_require_containment: true
+    car_length: 0.4
+    car_width: 0.3
+    car_base_link_to_center: 0.085

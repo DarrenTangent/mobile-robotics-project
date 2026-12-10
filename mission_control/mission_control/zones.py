@@ -48,9 +48,27 @@ def exit_approach_headings(
     return diagonal - half_quadrant, interior, diagonal + half_quadrant
 
 
+def footprint_inside(zone: ZoneBounds, x: float, y: float, yaw: float, length: float, width: float,
+                     base_to_center: float, margin: float = 0.0) -> bool:
+    """Whether the whole car rectangle (base_link at x, y; centre base_to_center ahead of it)
+    lies inside zone, at least margin from every edge."""
+    c, s = cos(yaw), sin(yaw)
+    front, rear, half = base_to_center + length / 2, base_to_center - length / 2, width / 2
+    for u, v in ((front, half), (front, -half), (rear, -half), (rear, half)):
+        px, py = x + c * u - s * v, y + s * u + c * v
+        if not (zone.min_x + margin <= px <= zone.max_x - margin and zone.min_y + margin <= py <= zone.max_y - margin):
+            return False
+    return True
+
+
 def load_zones(node: Node) -> tuple[dict[int, ZoneBounds], dict[int, list[PoseStamped]]]:
     """Declare the zone parameters on node and return all four zone bounds and the
-    exit goals, or two empty dicts if any zone is invalid."""
+    exit goals, or two empty dicts if any zone is invalid.
+
+    exit_headings: "quadrant" (default) offers the quadrant edges and an interior heading;
+    "reference" offers only the zone file's exit heading (the real sheets, where the car
+    fits best lying along the sheet)."""
+    headings_mode = node.declare_parameter("exit_headings", "quadrant").value
     zone_bounds: dict[int, ZoneBounds] = {}
     exit_poses: dict[int, Sequence[float]] = {}
     for color, name in ZONE_NAMES.items():
@@ -72,7 +90,10 @@ def load_zones(node: Node) -> tuple[dict[int, ZoneBounds], dict[int, list[PoseSt
     center_y = (min(zone.min_y for zone in zones) + max(zone.max_y for zone in zones)) / 2
     exit_goals: dict[int, list[PoseStamped]] = {}
     for color, (x, y, reference_heading) in exit_poses.items():
-        headings = exit_approach_headings(x - center_x, y - center_y, reference_heading)
+        if headings_mode == "reference":
+            headings = (reference_heading,)
+        else:
+            headings = exit_approach_headings(x - center_x, y - center_y, reference_heading)
         exit_goals[color] = [map_pose(x, y, heading) for heading in headings]
     return zone_bounds, exit_goals
 
