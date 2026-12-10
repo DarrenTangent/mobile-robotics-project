@@ -77,6 +77,7 @@ class FrameResult:
     standees: List[Standee] = field(default_factory=list)
     sheets: List[Sheet] = field(default_factory=list)
     star_colours: List[str] = field(default_factory=list)   # this frame's per-star readings
+    star_boxes: List[tuple] = field(default_factory=list)   # the box of each reading, same order
     exit_colour: Optional[str] = None           # set only on the frame the voter decides
     dropped: Counter = field(default_factory=Counter)        # why boxes were not published
 
@@ -174,6 +175,7 @@ class PerceptionCore:
             elif d.name == STAR and d.conf >= self.p.star_conf:
                 colour = read_star_in_frame(bgr, d.box, self.star_params).colour
                 res.star_colours.append(colour)
+                res.star_boxes.append(tuple(d.box))
                 decided = self.voter.add(colour, t)
                 if decided:
                     res.exit_colour = decided

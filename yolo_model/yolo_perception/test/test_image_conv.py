@@ -41,3 +41,15 @@ def test_round_trip_debug_image():
     bgr = np.random.default_rng(1).integers(0, 255, (3, 4, 3), dtype=np.uint8)
     f = bgr_to_image_fields(bgr)
     np.testing.assert_array_equal(image_to_bgr(SimpleNamespace(**f)), bgr)
+
+
+def test_overlay_labels_each_star_with_its_colour_reading(monkeypatch):
+    from yolo_perception import image_conv
+    from yolo_perception.core import FrameResult
+    labels = []
+    monkeypatch.setattr(image_conv.cv2, 'putText', lambda img, text, *a, **k: labels.append(text))
+    star = SimpleNamespace(name='star', conf=0.9, box=(10, 10, 40, 40))
+    faint = SimpleNamespace(name='star', conf=0.1, box=(50, 10, 60, 20))   # below star_conf: not read
+    result = FrameResult(star_colours=['BLUE'], star_boxes=[(10, 10, 40, 40)])
+    image_conv.draw_overlay(np.zeros((64, 64, 3), np.uint8), [star, faint], result)
+    assert labels == ['star 0.90 BLUE', 'star 0.10']
