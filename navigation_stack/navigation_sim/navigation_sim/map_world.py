@@ -116,6 +116,58 @@ def obstacles_from_grid(values: np.ndarray, resolution: float, origin: Tuple[flo
     return rects
 
 
+def cell_rects(values: np.ndarray, resolution: float, origin: Tuple[float, float], court: Rect,
+               wall_band: float = 0.15) -> List[Rect]:
+    """The occupied cells inside the court (less `wall_band`) as rectangles: runs of cells along
+    each row, merged with identical runs in the rows above. Follows the map's real shapes, so
+    the simulated world matches /map exactly (bounding boxes of irregular blobs do not)."""
+    ny, nx = values.shape
+    xs = origin[0] + (np.arange(nx) + 0.5) * resolution
+    ys = origin[1] + (np.arange(ny) + 0.5) * resolution
+    x0, y0, x1, y1 = court
+    occ = (values == OCCUPIED) & ((ys > y0 + wall_band) & (ys < y1 - wall_band))[:, None] \
+        & ((xs > x0 + wall_band) & (xs < x1 - wall_band))[None, :]
+    open_runs: dict = {}   # (c0, c1) -> [r0, r1]
+    rects: List[Rect] = []
+
+    def close(key, rows):
+        c0, c1 = key
+        rects.append((float(origin[0] + c0 * resolution), float(origin[1] + rows[0] * resolution),
+                      float(origin[0] + (c1 + 1) * resolution), float(origin[1] + (rows[1] + 1) * resolution)))
+
+    for r in range(ny):
+        runs, c = [], 0
+        row = occ[r]
+        while c < nx:
+            if row[c]:
+                s = c
+                while c + 1 < nx and row[c + 1]:
+                    c += 1
+                runs.append((s, c))
+            c += 1
+        nxt = {}
+        for key in runs:
+            nxt[key] = [open_runs[key][0], r] if key in open_runs else [r, r]
+        for key, rows in open_runs.items():
+            if key not in nxt:
+                close(key, rows)
+        open_runs = nxt
+    for key, rows in open_runs.items():
+        close(key, rows)
+    return rects
+
+
+def _occupied_fraction(values, resolution, origin, rect: Rect) -> float:
+    ny, nx = values.shape
+    c0 = max(0, int(math.floor((rect[0] - origin[0]) / resolution)))
+    c1 = min(nx - 1, int(math.ceil((rect[2] - origin[0]) / resolution)) - 1)
+    r0 = max(0, int(math.floor((rect[1] - origin[1]) / resolution)))
+    r1 = min(ny - 1, int(math.ceil((rect[3] - origin[1]) / resolution)) - 1)
+    if c0 > c1 or r0 > r1:
+        return 0.0
+    return float((values[r0:r1 + 1, c0:c1 + 1] == OCCUPIED).mean())
+
+
 def _cells_occupied(values, resolution, origin, rect: Rect) -> bool:
     ny, nx = values.shape
     c0 = max(0, int(math.floor((rect[0] - origin[0]) / resolution)))
@@ -149,19 +201,24 @@ def arena_from_map(values: np.ndarray, resolution: float, origin: Tuple[float, f
     rng = np.random.default_rng(seed)
     b = np.array(list(zones.values()))
     court = (float(b[:, 0].min()), float(b[:, 1].min()), float(b[:, 2].max()), float(b[:, 3].max()))
-    obstacles = obstacles_from_grid(values, resolution, origin, court, wall_band=wall_band)
-    if not obstacles:
+    blobs = obstacles_from_grid(values, resolution, origin, court, wall_band=wall_band)
+    if not blobs:
         raise ValueError("the map has no obstacles inside the court")
-    candidates = [(i, f) for i in range(len(obstacles)) for f in range(4)]
+    # What the car can hit and the camera sees: the map's occupied cells themselves, so the
+    # world matches /map exactly (a blob's bounding box is bigger than an irregular blob).
+    obstacles = cell_rects(values, resolution, origin, court, wall_band=wall_band)
+    candidates = [(i, f) for i in range(len(blobs)) for f in range(4)]
     rng.shuffle(candidates)
-    groups: List[List[Rect]] = [[o] for o in obstacles]
+    groups: List[List[Rect]] = [[o] for o in blobs]
     standees: List[Rect] = []
     for i, face in candidates:
         if len(standees) >= n_standees:
             break
-        s = _standee_inside_face(obstacles[i], face)
+        s = _standee_inside_face(blobs[i], face)
         if (s[2] - s[0]) * (s[3] - s[1]) < 0.01:      # face too small to hold a standee
             continue
+        if _occupied_fraction(values, resolution, origin, s) < 0.6:
+            continue                                   # the bounding box edge, not the real blob
         if not (court[0] + 0.05 <= s[0] and s[2] <= court[2] - 0.05 and court[1] + 0.05 <= s[1] and s[3] <= court[3] - 0.05):
             continue
         if any(rect_distance(s, z) < zone_clearance for z in zones.values()):
