@@ -15,12 +15,14 @@ from rclpy.context import Context
 from rclpy.executors import SingleThreadedExecutor
 from rclpy.node import Node
 from rclpy.parameter import Parameter
+from nav_msgs.msg import OccupancyGrid, Odometry
 from sensor_msgs.msg import Joy
 from std_msgs.msg import Int32
 from std_srvs.srv import Trigger
 
 from mission_control import dashboard as dashboard_module
 from mission_control.controller import STATUS_QOS
+from mission_control.dashboard import GRID_QOS
 from mission_control.dashboard import (
     Hub, MissionDashboard, button_changes, drive_json, gamepad_json, logger_name, resolve_host,
     status_json,
@@ -154,6 +156,16 @@ def test_hub_sends_only_the_newest_value_of_a_channel():
     assert hub.get("drive") is None
 
 
+def test_hub_channels_can_share_an_event_name():
+    hub = Hub()
+    hub.set("map /map", {"topic": "/map"}, "map")
+    hub.set("map premap", {"topic": "premap"}, "map")
+    hub.set("map /map", {"topic": "/map", "v": 2}, "map")
+    updates, _ = hub.wait(0, timeout=0.01)
+    assert updates == [("map", {"topic": "premap"}), ("map", {"topic": "/map", "v": 2})]
+    assert hub.get("map premap") == {"topic": "premap"}
+
+
 def test_hub_feeds_keep_their_length():
     hub = Hub()
     for index in range(30):
@@ -207,6 +219,8 @@ class StandIn(Node):
         self.rosout = self.create_publisher(Log, "/rosout", 10)
         self.joy = self.create_publisher(Joy, "joy", 10)
         self.drive = self.create_publisher(Int32, "micro_ros_arduino_subscriber", 10)
+        self.grid = self.create_publisher(OccupancyGrid, "mapping/premap_grid", GRID_QOS)
+        self.odom = self.create_publisher(Odometry, "odom_test", 10)
         self.requests = []
         self.create_service(Trigger, "mission/start", self.on_start)
 
@@ -220,7 +234,7 @@ class StandIn(Node):
 def served(monkeypatch, request):
     monkeypatch.setenv("ROS_LOCALHOST_ONLY", "1")
     monkeypatch.setenv("ROS_DOMAIN_ID", "179")
-    allow_commands = getattr(request, "param", True)
+    options = getattr(request, "param", {})
     context = Context()
     rclpy.init(context=context)
     namespace = f"/dashboard_test_{uuid.uuid4().hex}"
@@ -231,8 +245,14 @@ def served(monkeypatch, request):
         parameter_overrides=[
             Parameter("host", value="127.0.0.1"),
             Parameter("port", value=0),
-            Parameter("allow_commands", value=allow_commands),
+            Parameter("allow_commands", value=options.get("allow_commands", True)),
             Parameter("controller_name", value="stand_in"),
+            # Off unless a test asks: the timer would add hub updates the ordering tests count.
+            Parameter("machine_stats_period", value=options.get("machine_stats_period", 0.0)),
+            Parameter("map_topics", value=["mapping/premap_grid"]),
+            Parameter("map_period", value=0.05),
+            Parameter("odom_topic", value="odom_test"),
+            Parameter("pose_period", value=0.0),
         ],
     )
     executor = SingleThreadedExecutor(context=context)
@@ -304,7 +324,8 @@ def test_page_is_served_without_external_resources(served):
     assert status == 200
     assert headers["Content-Type"].startswith("text/html")
     page = body.decode()
-    assert "<title>Mission dashboard</title>" in page
+    assert "<title>First Responder Mission Control</title>" in page
+    assert "<h1>First Responder Mission Control</h1>" in page
     assert "http://" not in page and "https://" not in page
 
 
@@ -376,9 +397,48 @@ def test_unknown_paths(served):
     assert error.value.code == 404
 
 
-@pytest.mark.parametrize("served", [False], indirect=True)
+@pytest.mark.parametrize("served", [{"allow_commands": False}], indirect=True)
 def test_commands_can_be_disabled(served):
     status, body = post(served.url + "/mission/start", {"X-Mission-Dashboard": "1"})
     assert status == 403
     assert served.stand_in.requests == []
     assert read_events(served.url, 1) == [("config", {"commands": False})]
+
+
+@pytest.mark.parametrize("served", [{"machine_stats_period": 0.05}], indirect=True)
+def test_machine_stats_are_streamed(served):
+    wait_for(lambda: served.dashboard.hub.get("machine") is not None, "machine stats")
+    _, _, body = get(served.url + "/status")
+    machine = json.loads(body)["machine"]
+    assert machine["ram_total_mib"] > 0
+    assert 0 <= machine["ram_used_mib"] <= machine["ram_total_mib"]
+    assert len(machine["cpu_cores"]) >= 1
+    events = dict(read_events(served.url, 2))
+    assert set(events["machine"]) >= {"cpu_percent", "gpu_percent", "temperatures"}
+
+
+def test_machine_stats_are_off_when_the_period_is_zero(served):
+    time.sleep(0.2)
+    assert served.dashboard.hub.get("machine") is None
+
+
+def test_grid_and_pose_are_streamed(served):
+    stand_in, hub = served.stand_in, served.dashboard.hub
+    grid = OccupancyGrid()
+    grid.header.frame_id = "odom"
+    grid.info.width, grid.info.height, grid.info.resolution = 2, 2, 0.05
+    grid.info.origin.orientation.w = 1.0
+    grid.data = [-1, 0, 100, 0]
+    stand_in.grid.publish(grid)
+    wait_for(lambda: hub.get("map mapping/premap_grid") is not None, "the grid")
+    odom = Odometry()
+    odom.header.frame_id = "odom"
+    odom.pose.pose.position.x = 0.5
+    odom.pose.pose.orientation.w = 1.0
+    wait_for(lambda: stand_in.odom.publish(odom) or hub.get("pose odom_test") is not None, "the pose")
+
+    events = [event for event in read_events(served.url, 3)]
+    by_name = {name: body for name, body in events}
+    assert by_name["map"]["topic"] == "mapping/premap_grid"
+    assert by_name["map"]["counts"] == {"occupied": 1, "free": 2, "unknown": 1}
+    assert by_name["pose"] == {"topic": "odom_test", "frame": "odom", "x": 0.5, "y": 0.0, "yaw": 0.0}
