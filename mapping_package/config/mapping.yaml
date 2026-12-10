@@ -65,6 +65,26 @@ landmarks:
   min_obstacle_area_m2: 0.01       # smaller blobs are noise, not obstacles
   cone_max_size_m: 0.45            # [CHECK] measure the real cones and boxes; obstacles no wider than this are labelled cones, others boxes
 
+# ------------------------------------------------------------- live_map
+# During the run, live_map_node starts from the prior map (/prior_map) and corrects it
+# from the camera: each obstacle blob in it becomes a rectangle, which is moved and resized
+# to the faces the camera sees, dropped when seen as free floor; solid blobs the prior map
+# lacks are added as rectangles.  The walls and everything outside the court never change.
+live_map:
+  max_range_m: 3.0         # [TUNE] only points this close are used (pose error grows with range)
+  wall_band_m: 0.30        # [TUNE] new obstacles are not looked for this close inside a wall (smeared wall points)
+  box_search_m: 0.40       # [TUNE] farthest a box may be moved from where the prior map has it
+  box_search_deg: 15.0     # [TUNE] largest turn of a box from how the prior map has it
+  box_step_deg: 5.0        # turn step of the box search
+  box_keep_m: 0.10         # [TUNE] a box found this close to where the prior map has it ...
+  box_keep_deg: 5.0        # [TUNE] ... and turned no more than this is not moved by the pose search (pose noise)
+  box_min_cells: 6         # occupied camera cells a box needs before it is moved
+  box_switch_cells: 3      # a new box pose must score this many cells better than the current one (stops jitter)
+  missing_free_fraction: 0.7  # [TUNE] a box is dropped when this fraction of its cells is seen free and it is not found nearby
+  new_min_area_m2: 0.02    # [TUNE] smaller unmatched blobs are noise, not new obstacles
+  new_clearance_m: 0.15    # blobs this close to a box are part of that box, not new
+  publish_period_s: 1.0    # how often /map is rebuilt and published
+
 # ----------------------------------------------------------- visibility
 visibility:
   yolo_range_m: 3.0        # [CHECK] farthest a standee can be classified; measure once YOLO is trained

@@ -12,6 +12,7 @@ ament_python_install_package(${PROJECT_NAME})
 install(PROGRAMS
   scripts/premap_builder_node.py
   scripts/premap_process.py
+  scripts/live_map_node.py
   DESTINATION lib/${PROJECT_NAME}
 )
 

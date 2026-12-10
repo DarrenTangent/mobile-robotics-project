@@ -218,13 +218,16 @@ class LogOddsGrid:
         hits_xy: np.ndarray,
         *,
         max_range_m: float,
+        free_only_xy: np.ndarray | None = None,
     ) -> int:
         """
         Integrate one scan: carve free space along each ray, mark the hits.
 
         sensor_xy and hits_xy must already be in the grid frame. Points that
         are non-finite or farther than max_range_m from the sensor are
-        ignored. Returns the number of points used.
+        ignored. free_only_xy, if given, are ray ends that only carve free
+        space (rays cut at max_range_m whose hit lies beyond it); they are
+        not range checked. Returns the number of hit points used.
         """
         max_range_m = float(max_range_m)
         if not math.isfinite(max_range_m) or max_range_m <= 0.0:
@@ -233,7 +236,7 @@ class LogOddsGrid:
         if not (math.isfinite(sx) and math.isfinite(sy)):
             raise ValueError('sensor_xy must be finite')
         pts = _as_points(hits_xy)
-        if pts.shape[0] == 0:
+        if pts.shape[0] == 0 and free_only_xy is None:
             return 0
         d = pts - np.array([sx, sy])
         dist = np.hypot(d[:, 0], d[:, 1])
@@ -242,10 +245,17 @@ class LogOddsGrid:
         with np.errstate(invalid='ignore'):
             keep = np.isfinite(dist) & (dist <= max_range_m)
         pts, dist = pts[keep], dist[keep]
-        if pts.shape[0] == 0:
+        if free_only_xy is not None:
+            extra = _as_points(free_only_xy)
+            extra = extra[np.isfinite(extra).all(axis=1)]
+            free_pts = np.vstack([pts, extra])
+            free_dist = np.hypot(free_pts[:, 0] - sx, free_pts[:, 1] - sy)
+        else:
+            free_pts, free_dist = pts, dist
+        if free_pts.shape[0] == 0:
             return 0
 
-        free_flat = self._free_cells((sx, sy), pts, dist)
+        free_flat = self._free_cells((sx, sy), free_pts, free_dist)
         ix, iy, inside = self.world_to_cell(pts)
         hit_flat = np.unique(iy[inside] * self._n + ix[inside])
         free_flat = np.setdiff1d(free_flat, hit_flat, assume_unique=True)

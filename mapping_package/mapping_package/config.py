@@ -60,6 +60,7 @@ __all__ = [
     'GridConfig',
     'HeadingConfig',
     'LandmarksConfig',
+    'LiveMapConfig',
     'MappingConfig',
     'RobotConfig',
     'RosConfig',
@@ -398,6 +399,25 @@ class LandmarksConfig:
 
 
 @dataclasses.dataclass(frozen=True)
+class LiveMapConfig:
+    """Updating the prior map from the camera during the run (``live_map.py``)."""
+
+    max_range_m: float = _f(gt=0.3, le=10.0)
+    wall_band_m: float = _f(ge=0.0, le=1.0)
+    box_search_m: float = _f(ge=0.0, le=2.0)
+    box_search_deg: float = _f(ge=0.0, le=45.0)
+    box_step_deg: float = _f(gt=0.0, le=45.0)
+    box_keep_m: float = _f(ge=0.0, le=1.0)
+    box_keep_deg: float = _f(ge=0.0, le=45.0)
+    box_min_cells: int = _f(ge=1, le=10000)
+    box_switch_cells: int = _f(ge=0, le=10000)
+    missing_free_fraction: float = _f(gt=0.0, le=1.0)
+    new_min_area_m2: float = _f(gt=0.0, le=10.0)
+    new_clearance_m: float = _f(ge=0.0, le=2.0)
+    publish_period_s: float = _f(gt=0.0, le=60.0)
+
+
+@dataclasses.dataclass(frozen=True)
 class VisibilityConfig:
     """When an obstacle face counts as seen."""
 
@@ -463,6 +483,7 @@ class MappingConfig:
     heading: HeadingConfig
     walls: WallsConfig
     landmarks: LandmarksConfig
+    live_map: LiveMapConfig
     visibility: VisibilityConfig
     candidates: CandidatesConfig
     ros: RosConfig

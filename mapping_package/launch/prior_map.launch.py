@@ -13,13 +13,14 @@
 # limitations under the License.
 
 """
-Phase 2: publish the prior map as ``/map`` (transient local) for Nav2 and Localisation.
+Phase 2: publish the prior map as ``/prior_map`` (transient local).
 
     ros2 launch mapping_package prior_map.launch.py map:=~/premap/run2/prior_map.yaml
 
 Make the map first with ``ros2 run mapping_package premap_process.py
 <raw_grid.npz>``.  Starts nav2_map_server and a lifecycle manager that
-activates it.
+activates it.  ``live_map_node.py`` republishes it as ``/map`` for Nav2,
+corrected during the run; ``live_map.launch.py`` starts both.
 """
 
 import os
@@ -38,7 +39,8 @@ def _nodes(context):
         Node(
             package='nav2_map_server', executable='map_server', name='map_server',
             output='screen',
-            parameters=[{'yaml_filename': map_yaml, 'frame_id': frame, 'topic_name': '/map'}],
+            parameters=[{'yaml_filename': map_yaml, 'frame_id': frame,
+                         'topic_name': '/prior_map'}],
         ),
         Node(
             package='nav2_lifecycle_manager', executable='lifecycle_manager',
