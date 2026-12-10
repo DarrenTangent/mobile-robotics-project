@@ -5,14 +5,14 @@ A stand-in world, so the navigation stack and Ryan's Mission Controller can run 
 | Stands in for | Provides |
 | --- | --- |
 | Mapping (Kiran) | `/map` (transient local) and `exploration/viewpoints`: poses 1 m from each obstacle group, facing it |
-| Localisation (Maryse) | TF `map → odom → base_link`, `localization/pose` with covariance, and `odom` |
+| Localisation (Maryse) | TF `map → odom → base_link`, `localization/pose` with covariance, and odometry on `topics.odom` (`/zed/zed_node/odom`) |
 | ZED camera | A point cloud in `base_link`: forward only, 110° field of view, 0.3–3 m (blind behind, like the real camera) |
 | Perception (Koko) | `perception/standee_detections` for standees in view, and `perception/exit_clue` once the star standee is within 2 m and in view |
 | Car and driver | Reads the command topic. Speed follows the command within the accel and brake limits, and turns are clamped to the minimum turning radius. It can't turn on the spot, and holds the last command like the real driver. |
 | Referee | Counts bumps (`sim/bumps`, and an `ERROR` line per bump). Logs `RUN ENDS` when the whole car stops inside a zone, saying whether it's the correct exit. |
 
 Arenas follow the scoring sheet:
-- the four 1.5 m corner zones from the shared zone file;
+- the four 0.76 × 1.07 m corner zones from the shared zone file, in Mapping's court frame (origin at the red corner, +x towards yellow, +y towards green);
 - 3–5 obstacles;
 - 12 standees leaning on obstacle faces, at least 1 m from every zone;
 - groups (an obstacle plus its leaning standees) at least 0.8 m apart;
@@ -29,6 +29,7 @@ source install/setup.bash
 ros2 launch navigation_sim sim.launch.py               # random arena, full mission
 ros2 launch navigation_sim sim.launch.py seed:=7       # same arena every time
 ros2 launch navigation_sim sim.launch.py with_mission:=false   # navigation only
+ros2 launch navigation_sim sim.launch.py start_zone:=blue      # start in another zone (default red), at its centre
 
 rviz2   # Fixed Frame: map. Add /map, /global_costmap/costmap, /plan, /local_costmap/costmap,
         # the point cloud, polygon_stop / polygon_slowdown. "2D Goal Pose" sends a goal.

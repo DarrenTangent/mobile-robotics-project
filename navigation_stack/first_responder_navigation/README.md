@@ -77,32 +77,33 @@ The car reverses **only to recover**. Planned routes stay forward-only (Dubins),
 
 ### Zone file for the day
 
-The car can start in any of the four zones. (0,0) is always the centre of the start zone, where the car starts. The room is fixed (6.38 × 9.72 m, seen from above):
+The zones are in **Mapping's map frame**, which is fixed to the court whatever zone the car starts in (`mapping_package/config/arena.yaml`; the judges' report node uses the same frame): (0,0) is the court corner inside the red zone, +x runs along the short wall from red to yellow (6.38 m), +y along the long wall from red to green (9.72 m). Seen from above:
 
 ```
-  green +-----------+ blue
-        |           |      9.72 m
-    red +-----------+ yellow
-             6.38 m
+  y
+  ^ green +-----------+ blue
+  |       |           |      9.72 m
+  | red   +-----------+ yellow
+  +--------> x   6.38 m
 ```
 
-From the start zone, +x points along the short wall to the neighbouring zone, and +y points to the left. There is one ready file per start zone in [config/](config/):
+Each zone sheet is 0.76 × 1.07 m. **Assumed:** the 0.76 m side runs along x (the short wall) and the 1.07 m side along y (Mapping's `arena.yaml` does not need to know which). The shipped [config/arena_zones.yaml](config/arena_zones.yaml):
 
-| Start zone | File | +x towards (Mapping's `heading_towards`) |
+| Zone | `<colour>_zone_bounds` [x_min, y_min, x_max, y_max] | `<colour>_exit_pose` [x, y, yaw] |
 | --- | --- | --- |
-| red | `arena_zones_red.yaml` (also the default `arena_zones.yaml`) | yellow |
-| yellow | `arena_zones_yellow.yaml` | red |
-| green | `arena_zones_green.yaml` | blue |
-| blue | `arena_zones_blue.yaml` | green |
+| red | [0.00, 0.00, 0.76, 1.07] | [0.380, 0.535, -2.147] |
+| yellow | [5.62, 0.00, 6.38, 1.07] | [6.000, 0.535, -0.995] |
+| blue | [5.62, 8.65, 6.38, 9.72] | [6.000, 9.185, 0.995] |
+| green | [0.00, 8.65, 0.76, 9.72] | [0.380, 9.185, 2.147] |
 
-After the draw, pass the start zone's file to navigation (`arena_zones:=` and `start_zone:=`) and to the Mission Controller (`--params-file`). The test scripts take `START_ZONE=blue` and do this for you. To regenerate after measuring the room:
+One file serves every start zone. The start zone is a separate choice: navigation's `start_zone:=` (or inferred from the first pose inside a zone, the same rule as the Mission Controller), and the exit is one of the other three. Every zone has an exit pose (its centre, reference yaw from the court centre into the corner); the start zone's is never used. Pass the same file to navigation (`arena_zones:=`) and to the Mission Controller (`--params-file`). The test scripts take `START_ZONE=blue` and pass the start zone for you. To regenerate after measuring the court:
 
 ```bash
-ros2 run first_responder_navigation make_arena_zones --all-starts config/ --width 6.38 --length 9.72
-ros2 run first_responder_navigation make_arena_zones --start blue -o ~/arena_zones.yaml   # just one
+ros2 run first_responder_navigation make_arena_zones -o config/arena_zones.yaml \
+    --width 6.38 --length 9.72 --zone-x 0.76 --zone-y 1.07
 ```
 
-`--facing long` makes +x run along the long wall instead. To give the axes yourself: `--start red --ahead yellow --left green --ahead-wall short`.
+Localisation must publish its pose in this frame: a car starting in the red zone's centre is at (0.38, 0.535), not (0, 0).
 
 ### Rule checks at launch
 
@@ -195,7 +196,9 @@ bash robot_test.sh stop                   # stop navigation, send zero velocity
 bash robot_test.sh down                   # also stop car_control, the ZED and the micro-ROS agent
 ```
 
-If the ZED already publishes `map → odom` (the wrapper's default `publish_map_tf`), the stand-in uses the ZED's pose instead, and resets the ZED's tracking so the start mark is (0, 0).
+The open and detour courses use their own frame: the start mark is (0, 0) facing +x. The arena course uses the court frame and the shared zone file: the car starts at the `START_ZONE` centre facing along the short wall (red and green: +x, yaw 0; yellow and blue: -x, yaw 180°; `START_YAW=` in degrees to change it). `odom_localisation` on its own defaults to the red zone centre, (0.38, 0.535), yaw 0.
+
+If the ZED already publishes `map → odom` (the wrapper's default `publish_map_tf`), the stand-in uses the ZED's pose instead, and resets the ZED's tracking so the start mark is (0, 0). That is fine for the open and detour courses; the arena course refuses to run then, because the ZED's origin is not the court frame's (launch the ZED with `publish_map_tf:=false`).
 
 Ctrl+C is the stop button: it cancels the goal, stops navigation and sends zero velocity, because `car_control` holds the last command it received. Results go to `~/robot_test_results/<date-time>/`: a summary, logs, and `drives.csv` with the estimate, actual time and plan deviation for each goal.
 
@@ -215,11 +218,13 @@ The nodes and launch file have **not been run under ROS yet**; they were checked
 | --- | --- | --- |
 | Footprint, turning radius, speeds, accel/decel | robot.yaml `vehicle`, `speeds` | Measure, then fit with [../math_model](../math_model/) |
 | How commands reach the car | `topics.cmd_vel_out: cmd_vel`, `geometry_msgs/Twist`. Ryan's notes say the reference driver reads `cmd_vel` and holds the last command. Steering and throttle conversion is not built. | Car driver |
-| ZED point cloud and odometry topics | `/zed/zed_node/point_cloud/cloud_registered` (Mapping uses the same), `odom` | ZED launch |
+| ZED point cloud and odometry topics | `/zed/zed_node/point_cloud/cloud_registered` (Mapping uses the same), `/zed/zed_node/odom` | ZED launch |
 | Zone file | Generated by `make_arena_zones`. The Mission Controller must load the same file. | Ryan |
-| Map origin | **The organisers fix (0,0)**, e.g. the green mat. `make_arena_zones --origin green` puts (0,0) at that zone's centre. Still unknown: the mat's centre or a corner, and which way +x and +y point. | Organisers; then Kiran (map frame) and Maryse (localisation) |
-| Exit success | Nav2 needs the goal pose within 0.30 m and 1.0 rad (0.30 m is the most that keeps the whole car inside a 1.5 m zone at any heading). Scoring only needs the whole car inside the zone, so mission control could count that as the exit reached even if Nav2 is still settling. | Ryan |
-| Corner zone size | 1.5 m (scoring sheet §4.4). Mapping's `arena.yaml` has `sheet_size_m: 1.0` ("rules say about 1 m"), from the older brief. | Kiran |
+| Map origin | Mapping's court frame: the court corner inside red, +x towards yellow, +y towards green (the judges' frame too). Localisation must use it. | Kiran (map frame) and Maryse (localisation) |
+| Zone sheet orientation | 0.76 m along x (short wall), 1.07 m along y (long wall): **assumed**. If the sheets lie the other way, regenerate with `--zone-x 1.07 --zone-y 0.76`. | Kiran |
+| Start heading | Default yaw 0 in the red zone (facing yellow, along the short wall) in `odom_localisation` and the test scripts. The organisers give the real heading on the day. | Organisers; then Maryse (localisation) |
+| Exit success | Nav2 accepts a goal within 0.30 m and 1.0 rad. In a 0.76 × 1.07 m zone that can leave the car partly outside (the launch warns): stopped exactly on the zone centre, this car has only 0.058 m to spare over the Mission Controller's exit headings, so `arena.exit_margin` is 0.05 m. Scoring needs the whole car inside the zone, so mission control has to check that before it counts the exit reached. | Ryan |
+| Corner zone size | 0.76 × 1.07 m, measured 2026-12-09 (Mapping's `arena.yaml`). The scoring sheet §4.4 still says 1.5 m. | Kiran |
 | Viewpoints the car can't reach | In simulated arenas, about 1 in 3 viewpoints 1 m from an obstacle were hard or impossible for a forward-only car with a 0.9 m turning radius, mostly close to a wall and facing away from it. The Cost Service reports the clear cases as `UNREACHABLE`. It would be better if Mapping's viewpoint chooser kept only poses with clear space behind them (one turning radius of arc). | Kiran |
 | `/map` QoS | `map_subscribe_transient_local: true`, matching Mapping's README (transient local) | Kiran |
 | Watchdog thresholds | `max_xy_std 0.15 m`, `max_yaw_std 0.20 rad` | Maryse |
