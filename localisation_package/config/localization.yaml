@@ -19,8 +19,8 @@ localization_node:
     init_std: [0.2, 0.2, 0.2]
 
     #  dynamics
-    wheelbase: 0.27            # TODO measure on the car (m)
-    max_steer: 0.6
+    wheelbase: 0.27            # measure on the car (m)
+    max_steer: 0.5
     process_noise_std: 0.05       # position noise, fraction of distance travelled
     process_noise_yaw: 0.15       # heading noise, rad per metre
 

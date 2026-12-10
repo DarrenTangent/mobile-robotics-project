@@ -16,7 +16,6 @@ from std_msgs.msg import Float32MultiArray
 from car_localization.core.motion_model import BaseMotionModel, IMUMotionModel, VOMotionModel, propagate
 from car_localization.core.sensor_model import LandmarkObservation, LandmarkSensorModel, VOSensorModel, VOObservation, WallSensorModel, se2_mul, se2_inv
 
-
 def quat_to_yaw(q):
     return math.atan2(2.0 * (q.w * q.z + q.x * q.y), 1.0 - 2.0 * (q.y * q.y + q.z * q.z))
 
@@ -164,17 +163,17 @@ class EKFilterNode(Node):
         self.declare_parameter('tf_mode', 'map_to_odom')
 
         # topics
-        self.declare_parameter('landmark_topic', 'sensor/landmark_observations')   # TODO decide -> might not have a node specifically for landmark recognition
+        self.declare_parameter('landmark_topic', 'sensor/landmark_observations') 
         self.declare_parameter('cmd_vel_topic', 'cmd_vel')
         self.declare_parameter('odom_topic', '/zed/zed_node/odom')
         self.declare_parameter('imu_topic', '/zed/zed_node/imu/data')
-        self.declare_parameter('map_topic', '/map')                          # TODO decide
+        self.declare_parameter('map_topic', '/map')                         
 
         # filter parameters
         self.declare_parameter('init_pose', [0.5, 0.5, 0.0])
         self.declare_parameter('init_std', [0.2, 0.2, 0.2])
-        self.declare_parameter('wheelbase', 0.27)                           # TODO measure (m)
-        self.declare_parameter('max_steer', 0.6)                            # rad
+        self.declare_parameter('wheelbase', 0.27)                           # measure (m)
+        self.declare_parameter('max_steer', 0.5)                            # rad
         self.declare_parameter('process_noise_std', 0.05)    # position noise, fraction of distance
         self.declare_parameter('process_noise_yaw', 0.15)    # heading noise, rad per metre
         self.declare_parameter('use_imu', False)
@@ -288,7 +287,7 @@ class EKFilterNode(Node):
         )
 
         # ---- Subscribers ----
-        # Landmark observations: flat [id, range_m, bearing_rad, ...]. TODO: swap for your real msg.
+        # Landmark observations: flat [id, range_m, bearing_rad, ...].
         self.create_subscription(Float32MultiArray, gp('landmark_topic').value,
                                  self._on_measurement, self.sensor_qos)
         self.create_subscription(Twist, gp('cmd_vel_topic').value,
