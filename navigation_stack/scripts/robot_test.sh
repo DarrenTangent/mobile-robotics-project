@@ -233,8 +233,8 @@ preflight_env() {
         fail "mission_controller is running: stop it (it would send goals and set manual_control)"; exit 1
     fi
     ensure_car || exit 1
-    ZONES_FILE="$WS/install/first_responder_navigation/share/first_responder_navigation/config/arena_zones_$START_ZONE.yaml"
-    [ -f "$ZONES_FILE" ] || { echo "no zone file for START_ZONE=$START_ZONE: $ZONES_FILE (red, yellow, green, blue)"; exit 1; }
+    ZONES_FILE="$WS/install/first_responder_navigation/share/first_responder_navigation/config/arena_zones.yaml"
+    case "$START_ZONE" in red|yellow|green|blue) ;; *) echo "START_ZONE must be red, yellow, green or blue"; exit 1 ;; esac
     write_config
 }
 

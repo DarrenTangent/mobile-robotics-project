@@ -53,4 +53,6 @@ collision_monitor:
 # Corner zones come from the shared zone file (config/arena_zones.yaml, the
 # `arena_zones` launch argument), the same file the Mission Controller loads.
 arena:
-  exit_margin: 0.10             # m kept between the car and the zone edge at the exit goal (checked)
+  exit_margin: 0.05             # m kept between the car and the zone edge, stopped on the exit goal (checked).
+                                # 0.76 x 1.07 m zones leave at most 0.058 m for this car at the zone centre over
+                                # the Mission Controller's quadrant of exit headings: 0.10 cannot be met.

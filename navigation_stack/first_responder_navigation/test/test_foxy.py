@@ -140,15 +140,15 @@ class TestBackUpDirection(unittest.TestCase):
 class TestMaskOnMapGrid(unittest.TestCase):
     def test_geometry_and_unknown_fill(self):
         bounds = bounds_from_params(ZONES["/**"]["ros__parameters"])
-        grid = keepout_mask_on_grid(bounds, ["yellow"], width=220, height=160, resolution=0.05,
-                                    origin_x=-1.0, origin_y=-6.5, free=-1)
-        self.assertEqual(grid.shape, (160, 220))
+        grid = keepout_mask_on_grid(bounds, ["yellow"], width=160, height=240, resolution=0.05,
+                                    origin_x=-1.0, origin_y=-1.0, free=-1)
+        self.assertEqual(grid.shape, (240, 160))
         self.assertEqual(set(np.unique(grid)), {-1, KEEPOUT})
         x0, y0, x1, y1 = bounds["yellow"]
         col = int(((x0 + x1) / 2 + 1.0) / 0.05)
-        row = int(((y0 + y1) / 2 + 6.5) / 0.05)
+        row = int(((y0 + y1) / 2 + 1.0) / 0.05)
         self.assertEqual(grid[row, col], KEEPOUT)
-        self.assertEqual(grid[int(6.5 / 0.05), int(1.0 / 0.05)], -1)  # start zone centre
+        self.assertEqual(grid[int((0.535 + 1.0) / 0.05), int((0.38 + 1.0) / 0.05)], -1)  # red (start) zone centre
 
 
 if __name__ == "__main__":

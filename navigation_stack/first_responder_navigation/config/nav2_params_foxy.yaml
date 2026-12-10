@@ -67,9 +67,9 @@ controller_server:
     general_goal_checker:
       plugin: "nav2_controller::SimpleGoalChecker"
       stateful: true
-      # Whole car inside a zone needs xy <= (zone_size - length)/2 - exit_margin (checked).
-      xy_goal_tolerance: 0.30                     # max that keeps the whole car in a 1.5 m zone at ANY heading (checked);
-                                                  # accepts the goal before pure pursuit's final approach pins the steering
+      # Too loose to keep the whole car inside a 0.76 x 1.07 m exit zone (launch warns): the
+      # Mission Controller must check the whole car is inside before counting the exit.
+      xy_goal_tolerance: 0.30                     # accepts the goal before pure pursuit's final approach pins the steering
       yaw_goal_tolerance: 1.0                     # 57 deg. Exits don't need heading; viewpoints do (camera +-55 deg).
                                                   # Foxy has one goal checker for both, so this is the compromise.
     FollowPath:

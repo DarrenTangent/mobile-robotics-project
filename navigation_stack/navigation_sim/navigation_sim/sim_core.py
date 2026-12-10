@@ -10,8 +10,9 @@
   and which standees are visible (Perception).
 - Referee checks: bumps, and whether the whole car is inside a zone.
 
-Coordinates are the map frame of the shared zone file: origin at the start
-zone centre.
+Coordinates are the map frame of the shared zone file (Mapping's frame, fixed
+to the court): origin at the court corner inside the red zone, +x towards
+yellow, +y towards green.
 """
 
 from __future__ import annotations

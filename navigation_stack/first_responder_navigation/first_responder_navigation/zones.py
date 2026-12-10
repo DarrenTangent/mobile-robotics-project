@@ -6,10 +6,13 @@ both packages:
     <colour>_zone_bounds: [min_x, min_y, max_x, max_y]   # axis-aligned, metres, map frame
     <colour>_exit_pose:   [x, y, reference_yaw]          # optional exit goal point
 
-The map frame comes from Mapping: origin at the start-zone centre, x axis
-towards the `ahead` zone. Nothing about the exit is hardcoded: before the exit
-is known every non-start zone is keep-out; once it is known only that zone is
-lifted.
+The map frame comes from Mapping (mapping_package/config/arena.yaml) and is
+fixed to the court, whichever zone the car starts in: origin at the court
+corner inside the red zone, +x along the short wall from red to yellow, +y
+along the long wall from red to green. The start zone is a separate choice
+(drawn on the day); the exit is one of the other three. Nothing about the exit
+is hardcoded: before the exit is known every non-start zone is keep-out; once
+it is known only that zone is lifted.
 """
 
 from __future__ import annotations
@@ -113,58 +116,60 @@ def keepout_mask_on_grid(bounds: dict, keepout: list[str], width: int, height: i
 
 
 # --------------------------------------------------------------------------- generating zones
-def layout_zones(court_width: float, court_length: float, zone_size: float, start: str,
-                 ahead: str, side: str, side_is_left: bool, ahead_along_long_wall: bool):
-    """Zone bounds and exit poses in Mapping's map frame.
+# The court seen from above in Mapping's map frame: red at the origin corner, yellow
+# along the short wall (+x), green along the long wall (+y), blue the far corner.
+# Corner of each colour as (x side, y side), 0 = at the origin's wall, 1 = opposite.
+ROOM_CORNERS = {"red": (0, 0), "yellow": (1, 0), "green": (0, 1), "blue": (1, 1)}
+COURT_X, COURT_Y = 6.38, 9.72   # m: short wall (red -> yellow), long wall (red -> green)
+ZONE_X, ZONE_Y = 0.76, 1.07     # m: zone sheet along x and along y (ASSUMED: long side along the long wall)
 
-    Origin at the start-zone centre, x towards the `ahead` zone (on the same wall),
-    `side` is the zone on the other wall next to the start, to the left (+y) or right.
-    The fourth colour takes the diagonal corner.
+
+def court_zones(court_x: float = COURT_X, court_y: float = COURT_Y, zone_x: float = ZONE_X,
+                zone_y: float = ZONE_Y, corners: dict = ROOM_CORNERS):
+    """Zone bounds and exit poses in Mapping's map frame (fixed to the court).
+
+    Each zone is a zone_x by zone_y rectangle in its corner of the court_x by court_y
+    court. Every zone gets an exit pose at its centre, with the reference yaw pointing
+    from the court centre to it (into the corner); the start zone, chosen separately,
+    is never used as an exit.
     """
-    colours = {start, ahead, side}
-    if len(colours) != 3 or not colours <= set(ZONE_COLOURS):
-        raise ValueError(f"start, ahead and side must be three different colours from {ZONE_COLOURS}")
-    diagonal = next(c for c in ZONE_COLOURS if c not in colours)
-    along, across = (court_length, court_width) if ahead_along_long_wall else (court_width, court_length)
-    dx, dy = along - zone_size, (across - zone_size) * (1 if side_is_left else -1)
-    centres = {start: (0.0, 0.0), ahead: (dx, 0.0), side: (0.0, dy), diagonal: (dx, dy)}
-    h = zone_size / 2
-    bounds = {c: (round(x - h, 4), round(y - h, 4), round(x + h, 4), round(y + h, 4)) for c, (x, y) in centres.items()}
-    cx, cy = dx / 2, dy / 2
-    exits = {c: (x, y, round(math.atan2(y - cy, x - cx), 4)) for c, (x, y) in centres.items() if c != start}
+    if not (0 < 2 * zone_x <= court_x and 0 < 2 * zone_y <= court_y):
+        raise ValueError("zones must be positive and two of them must fit along each wall")
+    bounds = {}
+    for c, (i, j) in corners.items():
+        x0 = 0.0 if i == 0 else court_x - zone_x
+        y0 = 0.0 if j == 0 else court_y - zone_y
+        bounds[c] = (round(x0, 4), round(y0, 4), round(x0 + zone_x, 4), round(y0 + zone_y, 4))
+    cx, cy = court_x / 2, court_y / 2
+    exits = {}
+    for c, (x0, y0, x1, y1) in bounds.items():
+        x, y = round((x0 + x1) / 2, 4), round((y0 + y1) / 2, 4)
+        exits[c] = (x, y, round(math.atan2(y - cy, x - cx), 3))  # as written to the file
     return bounds, exits
 
 
-# The room (organisers' layout, seen from above): red bottom-left, yellow along the
-# short wall (6.38 m) from red, green along the long wall (9.72 m), blue the far corner.
-# Corner of each colour as (along the short wall, along the long wall), 0 or 1.
-ROOM_CORNERS = {"red": (0, 0), "yellow": (1, 0), "green": (0, 1), "blue": (1, 1)}
-
-
-def room_axes(start: str, facing: str = "short", corners: dict = ROOM_CORNERS):
-    """layout_zones arguments for a start in any corner of the room.
-
-    The car starts at `start`'s centre, which is (0,0), and +x points along the
-    `facing` wall ("short" or "long") to the neighbouring zone. Returns
-    (ahead, side, side_is_left, ahead_along_long_wall).
-    """
-    if start not in corners:
-        raise ValueError(f"start must be one of {sorted(corners)}")
+def start_pose(bounds: dict, colour: str, facing: str = "short") -> tuple[float, float, float]:
+    """Default start pose for a car in `colour`'s zone: the zone centre, facing along the
+    `facing` wall ("short": +-x, "long": +-y) towards the neighbouring zone. For red that
+    is (0.38, 0.535, 0.0): facing +x, towards yellow. The organisers give the real start
+    heading on the day."""
     if facing not in ("short", "long"):
         raise ValueError("facing must be 'short' or 'long'")
-    sx, sy = corners[start]
-    by_corner = {v: c for c, v in corners.items()}
-    short_nb, long_nb = by_corner[(1 - sx, sy)], by_corner[(sx, 1 - sy)]
-    ahead, side = (short_nb, long_nb) if facing == "short" else (long_nb, short_nb)
-    u = [a - b for a, b in zip(corners[ahead], corners[start])]   # +x in room axes
-    v = [a - b for a, b in zip(corners[side], corners[start])]    # towards the side zone
-    side_is_left = u[0] * v[1] - u[1] * v[0] > 0                  # side lies at +90 deg from +x
-    return ahead, side, side_is_left, facing == "long"
+    x0, y0, x1, y1 = bounds[colour]
+    x, y = (x0 + x1) / 2, (y0 + y1) / 2
+    cx, cy = arena_center(bounds)
+    if facing == "short":
+        yaw = 0.0 if x < cx else math.pi
+    else:
+        yaw = math.pi / 2 if y < cy else -math.pi / 2
+    return round(x, 4), round(y, 4), yaw
 
 
 def zones_param_file(bounds: dict, exits: dict, comment: str = "") -> str:
     """A ROS 2 parameter file any node can load (wildcard node name)."""
-    lines = ["# Corner zones in the map frame (origin: start-zone centre, x towards the ahead zone).",
+    lines = ["# Corner zones in Mapping's map frame, fixed to the court whatever the start zone:",
+             "# origin at the court corner inside red, +x along the short wall to yellow,",
+             "# +y along the long wall to green.",
              "# Same keys as mission_control; load this file into both packages."]
     if comment:
         lines += [f"# {line}" for line in comment.splitlines()]

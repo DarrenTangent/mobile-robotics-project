@@ -15,8 +15,8 @@ from first_responder_navigation.travel_time import (  # noqa: E402
     INSCRIBED, LETHAL, MAX_NON_OBSTACLE, NOT_READY, OK, UNKNOWN, UNREACHABLE, SpeedModel,
     TravelTimeEstimator, speed_field)
 from first_responder_navigation.zones import (  # noqa: E402
-    KEEPOUT, bounds_from_params, keepout_colours, keepout_mask, layout_zones, zone_containing,
-    zones_param_file)
+    KEEPOUT, ZONE_COLOURS, bounds_from_params, court_zones, exit_poses_from_params, keepout_colours,
+    keepout_mask, start_pose, zone_containing, zones_param_file)
 
 ZONES = load_yaml(PKG / "config" / "arena_zones.yaml")["/**"]["ros__parameters"]
 BOUNDS = bounds_from_params(ZONES)
@@ -54,54 +54,55 @@ def centre(b):
 
 
 class TestZones(unittest.TestCase):
-    def test_layout_matches_mapping_frame(self):
-        bounds, exits = layout_zones(7.0, 10.0, 1.5, "red", "yellow", "green", side_is_left=False,
-                                     ahead_along_long_wall=True)
-        self.assertEqual(centre(bounds["red"]), (0.0, 0.0))            # origin at the start-zone centre
-        self.assertEqual(centre(bounds["yellow"]), (8.5, 0.0))         # +x towards the ahead zone
-        self.assertEqual(centre(bounds["green"]), (0.0, -5.5))         # right = -y
-        self.assertEqual(centre(bounds["blue"]), (8.5, -5.5))          # the leftover colour is diagonal
-        self.assertNotIn("red", exits)                                 # the start is never an exit
+    def test_zones_in_mapping_frame(self):
+        # Mapping's frame: origin at the court corner inside red, +x red -> yellow (short wall),
+        # +y red -> green (long wall). Zone sheets 0.76 m along x, 1.07 m along y.
+        bounds, exits = court_zones()
+        self.assertEqual(bounds["red"], (0.0, 0.0, 0.76, 1.07))
+        self.assertEqual(bounds["yellow"], (5.62, 0.0, 6.38, 1.07))
+        self.assertEqual(bounds["blue"], (5.62, 8.65, 6.38, 9.72))
+        self.assertEqual(bounds["green"], (0.0, 8.65, 0.76, 9.72))
+        for colour, (x, y, yaw) in exits.items():
+            self.assertEqual((x, y), centre(bounds[colour]))           # exit goal at the zone centre
+            # reference yaw points from the court centre into the zone's corner
+            self.assertAlmostEqual(yaw, math.atan2(y - 9.72 / 2, x - 6.38 / 2), places=3)
         # Round trip through the parameter file format the Mission Controller reads.
         import yaml
-        text = zones_param_file(bounds, exits)
-        self.assertEqual(bounds_from_params(yaml.safe_load(text)["/**"]["ros__parameters"]), bounds)
+        params = yaml.safe_load(zones_param_file(bounds, exits))["/**"]["ros__parameters"]
+        self.assertEqual(bounds_from_params(params), bounds)
+        self.assertEqual(exit_poses_from_params(params), exits)
 
-    def test_any_start_zone_in_the_room(self):
-        from first_responder_navigation.zones import ROOM_CORNERS, room_axes
-        # Zone centres in the room seen from above (red bottom-left, x along the 6.38 m wall).
-        room = {c: (0.75 + x * 4.88, 0.75 + y * 8.22) for c, (x, y) in ROOM_CORNERS.items()}
+    def test_frame_does_not_depend_on_start_zone(self):
+        # One file for every start: every zone has an exit pose, and the keep-out rule
+        # (not the file) leaves out the start zone.
+        self.assertEqual(sorted(exit_poses_from_params(ZONES)), sorted(ZONE_COLOURS))
+        for start in ZONE_COLOURS:
+            self.assertEqual(zone_containing(BOUNDS, *start_pose(BOUNDS, start)[:2]), start)
+            self.assertNotIn(start, keepout_colours(start, None))
 
-        def turn(p, q, r):
-            return (q[0] - p[0]) * (r[1] - p[1]) - (q[1] - p[1]) * (r[0] - p[0])
+    def test_shipped_file_is_the_court_layout(self):
+        self.assertEqual(BOUNDS, court_zones()[0])
+        self.assertEqual(exit_poses_from_params(ZONES), court_zones()[1])
+        self.assertFalse(list(PKG.glob("config/arena_zones_*.yaml")), "per-start zone files are gone: one file")
 
-        for start in ROOM_CORNERS:
-            for facing in ("short", "long"):
-                bounds, _ = layout_zones(6.38, 9.72, 1.5, start, *room_axes(start, facing))
-                m = {c: centre(b) for c, b in bounds.items()}
-                self.assertEqual(m[start], (0.0, 0.0))                 # the car starts at (0,0)
-                # The map is the room turned and shifted, never mirrored.
-                for a in ROOM_CORNERS:
-                    for b in ROOM_CORNERS:
-                        self.assertAlmostEqual(math.dist(m[a], m[b]), math.dist(room[a], room[b]), places=3)
-                self.assertGreater(turn(m["red"], m["yellow"], m["blue"]), 0, (start, facing))
-        self.assertEqual(room_axes("red"), ("yellow", "green", True, False))
-        # The shipped files are these layouts.
-        for start in ROOM_CORNERS:
-            f = load_yaml(PKG / "config" / f"arena_zones_{start}.yaml")["/**"]["ros__parameters"]
-            self.assertEqual(bounds_from_params(f), layout_zones(6.38, 9.72, 1.5, start, *room_axes(start))[0])
-        self.assertEqual(BOUNDS, bounds_from_params(
-            load_yaml(PKG / "config" / "arena_zones_red.yaml")["/**"]["ros__parameters"]))
-
-    def test_layout_rejects_repeated_colours(self):
+    def test_measured_court(self):
+        bounds, _ = court_zones(6.25, 10.2, 0.76, 1.07)
+        self.assertEqual(bounds["blue"], (5.49, 9.13, 6.25, 10.2))
         with self.assertRaises(ValueError):
-            layout_zones(7, 10, 1.5, "red", "red", "blue", True, True)
+            court_zones(1.0, 9.72, 0.76, 1.07)                         # two zones don't fit on the wall
+
+    def test_default_start_pose(self):
+        self.assertEqual(start_pose(BOUNDS, "red"), (0.38, 0.535, 0.0))       # facing +x, towards yellow
+        self.assertEqual(start_pose(BOUNDS, "yellow"), (6.0, 0.535, math.pi))  # facing -x, towards red
+        self.assertEqual(start_pose(BOUNDS, "green"), (0.38, 9.185, 0.0))      # towards blue
+        self.assertEqual(start_pose(BOUNDS, "red", "long"), (0.38, 0.535, math.pi / 2))  # towards green
+        self.assertEqual(start_pose(BOUNDS, "blue", "long")[2], -math.pi / 2)
 
     def test_start_zone_inference_matches_mission_controller(self):
-        self.assertEqual(zone_containing(BOUNDS, 0.0, 0.0), "red")
-        self.assertIsNone(zone_containing(BOUNDS, 3.0, -2.0))         # between zones: wait
+        self.assertEqual(zone_containing(BOUNDS, 0.38, 0.535), "red")
+        self.assertIsNone(zone_containing(BOUNDS, 3.0, 2.0))          # between zones: wait
         overlapping = {**BOUNDS, "blue": BOUNDS["red"]}
-        self.assertIsNone(zone_containing(overlapping, 0.0, 0.0))     # ambiguous: wait
+        self.assertIsNone(zone_containing(overlapping, 0.38, 0.535))  # ambiguous: wait
 
     def test_bad_bounds_rejected(self):
         with self.assertRaises(ValueError):
@@ -125,7 +126,7 @@ class TestZones(unittest.TestCase):
         for colour in ("red", "blue"):
             self.assertEqual(value_at(*centre(BOUNDS[colour])), 0, colour)
         area = (grid == KEEPOUT).sum() * RES * RES
-        self.assertAlmostEqual(area, 2 * 1.5 ** 2, delta=0.2)
+        self.assertAlmostEqual(area, 2 * 0.76 * 1.07, delta=0.1)
 
 
 class TestTravelTime(unittest.TestCase):

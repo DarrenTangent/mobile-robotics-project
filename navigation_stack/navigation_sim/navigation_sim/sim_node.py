@@ -55,7 +55,7 @@ class SimWorld(Node):
         super().__init__("sim_world")
         p = {name: self.declare_parameter(name, default).value for name, default in (
             ("seed", -1),
-            ("start_pose", [0.0, 0.0, 0.0]),
+            ("start_pose", [0.38, 0.535, 0.0]),   # red zone centre facing +x (Mapping's frame)
             ("map_frame", "map"), ("odom_frame", "odom"), ("base_frame", "base_link"),
             ("cmd_topic", "cmd_vel"), ("odom_topic", "odom"), ("pose_topic", "localization/pose"),
             ("cloud_topic", "/zed/zed_node/point_cloud/cloud_registered"), ("map_topic", "/map"),
