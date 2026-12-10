@@ -135,7 +135,7 @@ def test_node_publishes_contract_messages(graph):
 
 def test_node_publishes_sheet_detections(graph):
     if SheetDetection is None:
-        pytest.skip('SheetDetection is not in first_responder_interfaces yet (contracts PR pending)')
+        pytest.skip('SheetDetection is not in the installed first_responder_interfaces (rebuild it)')
     zed, node = graph
     deadline = time.time() + 10
     while time.time() < deadline and not zed.received['sheet']:

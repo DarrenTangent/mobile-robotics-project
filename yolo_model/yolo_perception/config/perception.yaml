@@ -1,7 +1,9 @@
 # Parameters of yolo_perception/perception_node. [TUNE] = set from the test recording.
 yolo_perception:
   ros__parameters:
-    weights: models/v2_synth_best.pt   # absolute path on the car; the launch file can override it
+    weights: models/v2_synth_best.pt   # absolute path on the car; the launch file can override it.
+                                       # .engine = TensorRT (no torch needed on the Jetson), .onnx, or .pt
+    class_names: SAFE,INJURED,HOSTAGE,THREAT,star,floor_square   # model class order (configs/data.yaml)
     imgsz: 640
     device: ""                         # "" = GPU if available
     half: false                        # true on the Jetson with a GPU (faster, same boxes)
@@ -30,3 +32,23 @@ yolo_perception:
     max_rate_hz: 0.0                   # 0 = no limit; the star vote needs >= 2 Hz
     mission_status_topic: mission/status
     publish_debug_image: false
+
+# Parameters of yolo_perception/report_node: the judges' target file.
+target_report:
+  ros__parameters:
+    report_path: ~/sar_report/targets.csv
+    write_period_s: 5.0
+    merge_radius_m: 0.5                # sightings this close are one target (judges allow 0.75 m)
+    min_votes: 3                       # known-class sightings before a target is written
+    unknown_as: ""                     # "" = leave out targets only ever seen as UNKNOWN
+    # map frame -> judges' frame (origin red corner, +x short edge 638 cm, +y long edge 972 cm).
+    # [TEAM] set once the map origin is agreed; the defaults assume map = judges' frame in metres.
+    origin_x_m: 0.0                    # map origin's position in the judges' frame
+    origin_y_m: 0.0
+    yaw_deg: 0.0                       # map +x axis angle from the judges' +x axis
+    flip_y: false
+    court_x_cm: 638.0
+    court_y_cm: 972.0
+    court_margin_cm: 50.0              # further off the court than this = dropped
+    detections_topic: perception/standee_detections
+    mission_status_topic: mission/status

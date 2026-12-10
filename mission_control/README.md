@@ -11,6 +11,7 @@ The Mission Controller runs the search-and-rescue mission. It picks which viewpo
 | Subscriber | `localization/pose` | `geometry_msgs/msg/PoseWithCovarianceStamped` |
 | Subscriber | `exploration/viewpoints` | `geometry_msgs/msg/PoseArray` |
 | Subscriber | `perception/standee_detections` | `first_responder_interfaces/msg/StandeeDetection` |
+| Subscriber | `perception/reported_targets` | `first_responder_interfaces/msg/ReportedTargets` |
 | Subscriber | `perception/exit_clue` | `first_responder_interfaces/msg/ExitClue` |
 | Service client | `navigation/estimate_travel_time` | `first_responder_interfaces/srv/EstimateTravelTime` |
 | Action client | `navigate_to_pose` | `nav2_msgs/action/NavigateToPose` |
@@ -71,9 +72,16 @@ leg wins if its expected target points plus exit points beat exiting now, and
 if it reaches the exit by the deadline in at least `min_arrival_probability`
 (default 0.9) of the `drive_time_ratios` samples. Each ratio is one observed
 actual-to-estimated drive time; `.inf` is a failed drive. The default `[1.0]`
-trusts the estimates. A leg's expected target points come from
-`MissionController.target_gain`, which returns 0 until perception supplies a
-report set, so for now the controller always exits after the star.
+trusts the estimates. To estimate how many targets remain, the controller uses
+the report node's current-run count. It counts distinct standee detections until
+a report arrives. The dashboard shows each reported class and position and marks
+the targets on a map in the same frame.
+
+## Practice with remote control
+
+Use the [RC test instructions](rc-test.md) to drive the real car through a mission
+with a gamepad. The controller picks a mock search viewpoint, reads live perception
+and selects an exit. The operator drives each leg and confirms arrival.
 
 ## Run with mocks
 
@@ -101,7 +109,7 @@ To run only the dashboard next to a controller in the `robot` namespace:
 ros2 launch mission_control dashboard.launch.py namespace:=robot
 ```
 
-This first version ranks reachable viewpoints by driving time, keeps the latest standee observation, and heads for the configured exit after finding the clue. The mock reports action success at the selected pose. Standee reports and their target value, report persistence, and full-footprint exit verification are planned for later iterations.
+The mock reports action success at the selected pose.
 
 To run the integration test:
 

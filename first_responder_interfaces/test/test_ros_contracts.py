@@ -14,7 +14,7 @@ from rclpy.node import Node
 from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy
 from std_msgs.msg import Header
 
-from first_responder_interfaces.msg import ExitClue, MissionStatus, StandeeDetection
+from first_responder_interfaces.msg import ExitClue, MissionStatus, SheetDetection, StandeeDetection
 from first_responder_interfaces.srv import EstimateTravelTime
 
 
@@ -76,6 +76,16 @@ def standee_detection():
     )
 
 
+def sheet_detection():
+    return SheetDetection(
+        header=Header(frame_id="odom", stamp=Time(sec=10, nanosec=100)),
+        x=3.0,
+        y=1.84,
+        color=SheetDetection.BLUE,
+        confidence=0.75,
+    )
+
+
 def exit_clue():
     return ExitClue(stamp=Time(sec=10, nanosec=100), color=ExitClue.BLUE)
 
@@ -86,6 +96,7 @@ def exit_clue():
         ("localization/pose", PoseWithCovarianceStamped, localization_pose),
         ("perception/standee_detections", StandeeDetection, standee_detection),
         ("perception/exit_clue", ExitClue, exit_clue),
+        ("perception/sheet_detections", SheetDetection, sheet_detection),
     ],
 )
 def test_controller_receives_topic_message(ros_nodes, topic, message_type, message_factory):

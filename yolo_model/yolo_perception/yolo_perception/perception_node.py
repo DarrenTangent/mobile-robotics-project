@@ -11,11 +11,12 @@ Subscribes
 Publishes (shared contracts, reliable, volatile, keep last 10)
   perception/standee_detections  StandeeDetection: header (capture stamp, frame 'map'), x, y, target_class
   perception/exit_clue           ExitClue: stamp (capture time of the deciding frame), color; once per run
-  perception/sheet_detections    SheetDetection (proposed contract, for Mapping): header (capture stamp,
-                                 frame 'odom'), x, y, color (ExitClue numbering), confidence; one per sheet
-                                 colour seen in a frame. Only if the message exists in first_responder_interfaces.
-  sensor/landmark_observations   std_msgs/Float32MultiArray for Localisation's EKF: flat
-                                 [id, range_m, bearing_rad, ...] from base_link, id = colour code 1..4
+  perception/sheet_detections    SheetDetection (for Mapping): header (capture stamp, frame sheet_frame,
+                                 default 'odom'), x, y, color (ExitClue numbering), confidence; one per sheet
+                                 colour seen in a frame. Skipped with a warning if the installed
+                                 first_responder_interfaces predates SheetDetection.
+  sensor/landmark_observations   std_msgs/Float32MultiArray for Localisation's EKF (reliable, volatile, keep
+                                 last 5): flat [id, range_m, bearing_rad, ...] from base_link, id = colour code 1..4
   perception/debug_image         sensor_msgs/Image with boxes, only if publish_debug_image is true
 
 All the decisions live in core.py (plain Python, unit tested); this file only moves messages.
@@ -50,7 +51,7 @@ try:                                            # Mission Control's contract (on
     from first_responder_interfaces.msg import MissionStatus
 except ImportError:
     MissionStatus = None
-try:                                            # added to the shared contracts for Mapping (contracts PR)
+try:                                            # shared contract for Mapping; absent in older interface builds
     from first_responder_interfaces.msg import SheetDetection
 except ImportError:
     SheetDetection = None
@@ -61,7 +62,8 @@ STATUS_QOS = QoSProfile(depth=1, reliability=ReliabilityPolicy.RELIABLE, durabil
 SENSOR_QOS = QoSProfile(depth=1, reliability=ReliabilityPolicy.BEST_EFFORT, durability=DurabilityPolicy.VOLATILE)
 
 PARAMS = {
-    'weights': 'models/v2_synth_best.pt',      # .pt, .onnx or TensorRT .engine
+    'weights': 'models/v2_synth_best.pt',      # .engine (TensorRT, no torch), .onnx, or .pt (needs ultralytics)
+    'class_names': 'SAFE,INJURED,HOSTAGE,THREAT,star,floor_square',   # model class order, for .engine/.onnx
     'imgsz': 640,
     'device': '',                               # '' = automatic (GPU if available), or 'cpu', '0'
     'half': False,
@@ -108,10 +110,11 @@ class PerceptionNode(Node):
             voter_window_s=g['voter_window_s'],
             voter_min_votes=g['voter_min_votes'], voter_min_agree=g['voter_min_agree']))
         if detector is None:
-            from .detector import YoloDetector
-            detector = YoloDetector(g['weights'], g['imgsz'], g['min_conf'], g['iou'], g['device'], g['half'])
+            from .detector import load_detector
+            detector = load_detector(g['weights'], g['imgsz'], g['min_conf'], g['iou'], g['device'], g['half'],
+                                     [n.strip() for n in g['class_names'].split(',') if n.strip()])
             detector(np.zeros((384, 640, 3), np.uint8))          # warm-up: first call is slow
-            self.get_logger().info(f"Loaded {g['weights']}: classes {list(detector.names.values())}")
+            self.get_logger().info(f"Loaded {g['weights']} with {detector.backend}: classes {list(detector.names.values())}")
         self.detector = detector
 
         self.lock = threading.Lock()            # core state is shared with the mission-status callback
@@ -131,8 +134,8 @@ class PerceptionNode(Node):
         self.pub_sheet = (self.create_publisher(SheetDetection, 'perception/sheet_detections', CONTRACT_QOS)
                           if SheetDetection is not None else None)
         if self.pub_sheet is None:
-            self.get_logger().warn('SheetDetection is not in first_responder_interfaces yet: floor sheets go to '
-                                   'Localisation only, not to Mapping (needs the SheetDetection contracts PR)')
+            self.get_logger().warn('SheetDetection is not in the installed first_responder_interfaces: floor '
+                                   'sheets go to Localisation only, not to Mapping (rebuild the interfaces)')
         # Localisation subscribes best effort, depth 5; a reliable publisher is compatible with it.
         self.pub_landmark = (self.create_publisher(Float32MultiArray, g['landmark_topic'], 5)
                              if g['landmark_topic'] else None)

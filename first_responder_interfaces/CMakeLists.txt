@@ -9,8 +9,11 @@ find_package(std_msgs REQUIRED)
 
 rosidl_generate_interfaces(${PROJECT_NAME}
   "msg/StandeeDetection.msg"
+  "msg/ReportedTarget.msg"
+  "msg/ReportedTargets.msg"
   "msg/ExitClue.msg"
   "msg/MissionStatus.msg"
+  "msg/SheetDetection.msg"
   "srv/EstimateTravelTime.srv"
   DEPENDENCIES builtin_interfaces geometry_msgs std_msgs
 )
@@ -25,4 +28,3 @@ endif()
 
 ament_export_dependencies(rosidl_default_runtime)
 ament_package()
->>>>>>> c73b9d527e0662547c0d8f95e79d5302f126f423

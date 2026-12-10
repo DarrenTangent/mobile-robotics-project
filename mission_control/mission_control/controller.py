@@ -7,7 +7,7 @@ from typing import Any, List, Optional, Tuple
 import rclpy
 from action_msgs.msg import GoalStatus
 from builtin_interfaces.msg import Duration
-from first_responder_interfaces.msg import ExitClue, MissionStatus, StandeeDetection
+from first_responder_interfaces.msg import ExitClue, MissionStatus, ReportedTargets, StandeeDetection
 from first_responder_interfaces.srv import EstimateTravelTime
 from geometry_msgs.msg import Pose, PoseArray, PoseStamped, PoseWithCovarianceStamped
 from nav2_msgs.action import NavigateToPose
@@ -18,7 +18,7 @@ from rclpy.task import Future
 from std_msgs.msg import Bool
 from std_srvs.srv import Trigger
 
-from .scoring import ExitPolicy, SearchLeg, best_search_leg
+from .scoring import ExitPolicy, Report, SearchLeg, best_search_leg, flat_target_gain
 from .state import (
     FINISHED, PREMAPPING, READY, RUNNING, STATE_NAMES, STOPPED, STOPPING, Detour, Done,
     Dwelling, Estimating, Kind, Navigating, Outcome, Phase, Premapping, Requests, Stopped,
@@ -98,6 +98,14 @@ class MissionController(Node):
         self.scan_seconds = self.declare_parameter("scan_seconds", 0.5).value
         self.pose_timeout = self.declare_parameter("pose_timeout_seconds", 1.0).value
         self.exit_policy = load_exit_policy(self)
+        # Expected chance a found standee scores its class and its position points; the
+        # flat search gain multiplies the unfound standees by this report's value.
+        self.likely_report = Report(
+            self.declare_parameter("report_class_probability", 0.5).value,
+            self.declare_parameter("report_position_probability", 0.5).value,
+        )
+        # Detections closer than this to a known standee count as the same standee.
+        self.standee_match_radius = self.declare_parameter("standee_match_radius", 0.75).value
 
         self.run_id = 1
         self._phase: Phase = WaitingForStart()
@@ -110,7 +118,8 @@ class MissionController(Node):
         self.pose_received_at: Optional[float] = None
         self.viewpoints: List[PoseStamped] = []
         self.attempted_viewpoints: List[Pose] = []
-        self.latest_detection: Optional[StandeeDetection] = None
+        self.standees: List[Tuple[float, float]] = []  # one (x, y) per distinct standee seen
+        self.reported_targets: Optional[ReportedTargets] = None
         self.observed_clues: List[int] = []
         self.exit_color: Optional[int] = None
 
@@ -126,6 +135,9 @@ class MissionController(Node):
         )
         self.create_subscription(
             StandeeDetection, "perception/standee_detections", self.on_detection, 10
+        )
+        self.create_subscription(
+            ReportedTargets, "perception/reported_targets", self.on_reported_targets, STATUS_QOS
         )
         self.create_subscription(ExitClue, "perception/exit_clue", self.on_clue, 10)
         self.cost = self.create_client(EstimateTravelTime, "navigation/estimate_travel_time")
@@ -229,7 +241,8 @@ class MissionController(Node):
         self.started_at = self.ended_at = None
         self.start_zone = None
         self.attempted_viewpoints = []
-        self.latest_detection = None
+        self.standees = []
+        self.reported_targets = None
         self.observed_clues = []
         self.exit_color = None
         self.phase = WaitingForStart()
@@ -344,8 +357,21 @@ class MissionController(Node):
             self.get_logger().debug(f"Received {len(self.viewpoints)} viewpoints")
 
     def on_detection(self, message: StandeeDetection) -> None:
-        if message.header.frame_id == "map" and self.current(message.header.stamp):
-            self.latest_detection = message
+        if message.header.frame_id != "map" or not self.current(message.header.stamp):
+            return
+        radius_sq = self.standee_match_radius ** 2
+        if all(
+            (message.x - x) ** 2 + (message.y - y) ** 2 > radius_sq for x, y in self.standees
+        ):
+            self.standees.append((message.x, message.y))
+            self.get_logger().info(
+                f"New standee at ({message.x:.2f}, {message.y:.2f}); {len(self.standees)} found"
+            )
+
+    def on_reported_targets(self, message: ReportedTargets) -> None:
+        if (message.run_id == self.run_id and message.header.frame_id == "map"
+                and self.current(message.header.stamp)):
+            self.reported_targets = message
 
     def on_clue(self, message: ExitClue) -> None:
         if not self.current(message.stamp):
@@ -389,9 +415,11 @@ class MissionController(Node):
         return (now if self.ended_at is None else self.ended_at) - self.started_at
 
     def target_gain(self, viewpoint: PoseStamped) -> float:
-        """E[V(reports after searching viewpoint) - V(reports)], the hook for perception's
-        report set. While it is 0, no search leg can beat exiting now."""
-        return 0.0
+        """E[V(reports after searching viewpoint) - V(reports)], estimated flat: the unfound
+        standees are shared equally among the unvisited viewpoints."""
+        unvisited = sum(vp.pose not in self.attempted_viewpoints for vp in self.viewpoints)
+        found = self.standees if self.reported_targets is None else self.reported_targets.targets
+        return flat_target_gain(len(found), unvisited, self.likely_report)
 
     # Status
 

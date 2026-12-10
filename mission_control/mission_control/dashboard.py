@@ -1,13 +1,15 @@
 """Web dashboard for the Mission Controller.
 
-Serves one page plus a Server-Sent Events stream of `mission/status` and the controller's
-log lines. Optional POST endpoints call the `mission/start`, `mission/stop`, `mission/reset`,
+Serves one page plus a Server-Sent Events stream of `mission/status`, the controller's
+log lines, the load, memory and temperatures of the computer the dashboard runs on, and
+the occupancy grids and robot poses for the map view. Optional POST endpoints call the `mission/start`, `mission/stop`, `mission/reset`,
 `mission/premap_start` and `mission/premap_stop` services. HTTP runs on its own threads;
 every ROS call happens on the executor thread.
 """
 from __future__ import annotations
 
 import json
+import math
 import queue
 import subprocess
 import threading
@@ -18,15 +20,19 @@ from pathlib import Path
 from typing import Any, Deque, Dict, List, Optional, Tuple
 
 import rclpy
-from first_responder_interfaces.msg import MissionStatus
+from first_responder_interfaces.msg import MissionStatus, ReportedTargets, StandeeDetection
+from geometry_msgs.msg import PoseWithCovarianceStamped
+from nav_msgs.msg import OccupancyGrid, Odometry
 from rcl_interfaces.msg import Log
 from rclpy.node import Node
-from rclpy.qos import QoSProfile, ReliabilityPolicy
+from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy, qos_profile_sensor_data
 from sensor_msgs.msg import Joy
 from std_msgs.msg import Int32
 from std_srvs.srv import Trigger
 
 from .controller import STATUS_QOS, shutdown
+from .machine_stats import GPU_LOAD_PATH, MachineStats
+from .map_view import grid_json, pose_json
 from .state import STATE_NAMES
 from .zones import ZONE_NAMES
 
@@ -36,8 +42,19 @@ COMMAND_HEADER = "X-Mission-Dashboard"  # forces a CORS preflight, which we neve
 COMMAND_TIMEOUT_SECONDS = 3.0
 STREAM_PING_SECONDS = 1.0
 FEED_LENGTHS = {"log": 50, "gamepad_event": 20}
+# Grid publishers (map_server, premap_builder) are transient local, so a late page still
+# gets the last grid. A transient-local subscription cannot match a volatile publisher.
+GRID_QOS = QoSProfile(
+    depth=1, reliability=ReliabilityPolicy.RELIABLE, durability=DurabilityPolicy.TRANSIENT_LOCAL
+)
 INFO_LEVEL = 20  # Log.INFO is a bytes constant on Foxy
 LEVEL_NAMES = {10: "DEBUG", 20: "INFO", 30: "WARN", 40: "ERROR", 50: "FATAL"}
+TARGET_CLASSES = {
+    StandeeDetection.SAFE: "SAFE",
+    StandeeDetection.INJURED: "INJURED",
+    StandeeDetection.HOSTAGE: "HOSTAGE",
+    StandeeDetection.THREAT: "THREAT",
+}
 
 
 def seconds(duration) -> float:
@@ -78,6 +95,17 @@ def log_json(message: Log) -> Dict[str, Any]:
         "stamp": message.stamp.sec + message.stamp.nanosec / 1e9,
         "level": LEVEL_NAMES.get(message.level, str(message.level)),
         "text": message.msg,
+    }
+
+
+def targets_json(message: ReportedTargets) -> Dict[str, Any]:
+    return {
+        "run_id": message.run_id,
+        "frame": message.header.frame_id,
+        "targets": [
+            {"x": target.x, "y": target.y, "class": TARGET_CLASSES.get(target.target_class, "UNKNOWN")}
+            for target in message.targets
+        ],
     }
 
 
@@ -140,22 +168,24 @@ class Hub:
     def __init__(self) -> None:
         self.condition = threading.Condition()
         self.seq = 0
-        self.latest: Dict[str, Tuple[int, Any]] = {}
+        self.latest: Dict[str, Tuple[int, str, Any]] = {}
         self.feeds: Dict[str, Deque[Tuple[int, Any]]] = {
             name: deque(maxlen=length) for name, length in FEED_LENGTHS.items()
         }
         self.closed = False
 
-    def set(self, channel: str, value: Any) -> None:
+    def set(self, channel: str, value: Any, event: Optional[str] = None) -> None:
+        """Replace the channel's value. `event` names the SSE event, the channel by default,
+        so several channels (one per map topic) can share one event name."""
         with self.condition:
             self.seq += 1
-            self.latest[channel] = (self.seq, value)
+            self.latest[channel] = (self.seq, event or channel, value)
             self.condition.notify_all()
 
     def get(self, channel: str) -> Any:
         with self.condition:
             entry = self.latest.get(channel)
-            return None if entry is None else entry[1]
+            return None if entry is None else entry[2]
 
     def add(self, feed: str, entry: Any) -> None:
         with self.condition:
@@ -174,8 +204,8 @@ class Hub:
         with self.condition:
             self.condition.wait_for(lambda: self.closed or self.seq != seen, timeout)
             updates = [
-                (seq, channel, value)
-                for channel, (seq, value) in self.latest.items()
+                (seq, event, value)
+                for seq, event, value in self.latest.values()
                 if seq > seen
             ]
             for feed, entries in self.feeds.items():
@@ -209,15 +239,52 @@ class MissionDashboard(Node):
         # For debugging the gamepad path: car_control's input and its output to the Arduino.
         joy_topic = self.declare_parameter("joy_topic", "joy").value
         drive_topic = self.declare_parameter("drive_topic", "micro_ros_arduino_subscriber").value
+        # CPU, GPU, RAM and temperatures of this machine. 0 turns the sampling off.
+        machine_period = self.declare_parameter("machine_stats_period", 1.0).value
+        gpu_load_path = self.declare_parameter("gpu_load_path", GPU_LOAD_PATH).value
+        # Map view: occupancy grids, and poses drawn on the grid in the same frame.
+        map_topics = self.declare_parameter("map_topics", ["/map", "mapping/premap_grid"]).value
+        self.map_max_cells = self.declare_parameter("map_max_cells", 400).value
+        map_period = self.declare_parameter("map_period", 1.0).value
+        pose_topic = self.declare_parameter("pose_topic", "localization/pose").value
+        odom_topic = self.declare_parameter("odom_topic", "/zed/zed_node/odom").value
+        self.pose_period = self.declare_parameter("pose_period", 0.2).value
 
         self.hub = Hub()
         self.buttons: Optional[List[int]] = None
         self.create_subscription(MissionStatus, "mission/status", self.on_status, STATUS_QOS)
         self.create_subscription(
+            ReportedTargets, "perception/reported_targets", self.on_reported_targets, STATUS_QOS
+        )
+        self.create_subscription(
             Log, "/rosout", self.on_log, QoSProfile(depth=100, reliability=ReliabilityPolicy.RELIABLE)
         )
         self.create_subscription(Joy, joy_topic, self.on_joy, 10)
         self.create_subscription(Int32, drive_topic, self.on_drive, 10)
+        if machine_period > 0:
+            self.machine = MachineStats(gpu_load_path=gpu_load_path)
+            self.create_timer(machine_period, self.on_machine_timer)
+        self.pending_grids: Dict[str, OccupancyGrid] = {}
+        self.pose_sent: Dict[str, float] = {}
+        for topic in [topic for topic in map_topics if topic]:
+            self.create_subscription(
+                OccupancyGrid, topic, lambda message, topic=topic: self.on_grid(message, topic),
+                GRID_QOS,
+            )
+        if map_topics and any(map_topics):
+            self.create_timer(map_period, self.send_grids)
+        if pose_topic:
+            self.create_subscription(
+                PoseWithCovarianceStamped, pose_topic,
+                lambda message: self.on_pose(message.header, message.pose.pose, pose_topic),
+                qos_profile_sensor_data,
+            )
+        if odom_topic:
+            self.create_subscription(
+                Odometry, odom_topic,
+                lambda message: self.on_pose(message.header, message.pose.pose, odom_topic),
+                qos_profile_sensor_data,
+            )
         self.command_clients = {
             command: self.create_client(Trigger, f"mission/{command}") for command in COMMANDS
         }
@@ -229,6 +296,9 @@ class MissionDashboard(Node):
 
     def on_status(self, message: MissionStatus) -> None:
         self.hub.set("status", status_json(message))
+
+    def on_reported_targets(self, message: ReportedTargets) -> None:
+        self.hub.set("reported_targets", targets_json(message))
 
     def on_log(self, message: Log) -> None:
         if message.name == self.controller_logger and message.level >= INFO_LEVEL:
@@ -244,6 +314,36 @@ class MissionDashboard(Node):
 
     def on_drive(self, message: Int32) -> None:
         self.hub.set("drive", drive_json(message.data))
+
+    def on_machine_timer(self) -> None:
+        try:
+            self.hub.set("machine", self.machine.sample())
+        except (OSError, ValueError, KeyError) as error:
+            self.get_logger().warn(f"Cannot read machine stats: {error}", throttle_duration_sec=30.0)
+
+    def on_grid(self, message: OccupancyGrid, topic: str) -> None:
+        """Keep only the newest grid; send_grids packs it at most once per map_period."""
+        first = topic not in self.pending_grids and self.hub.get(f"map {topic}") is None
+        self.pending_grids[topic] = message
+        if first:
+            self.send_grids()
+
+    def send_grids(self) -> None:
+        while self.pending_grids:
+            topic, message = self.pending_grids.popitem()
+            try:
+                self.hub.set(f"map {topic}", grid_json(message, topic, self.map_max_cells), "map")
+            except ValueError as error:  # data does not match width x height
+                self.get_logger().warn(
+                    f"Bad occupancy grid on {topic}: {error}", throttle_duration_sec=30.0
+                )
+
+    def on_pose(self, header, pose, topic: str) -> None:
+        now = self.get_clock().now().nanoseconds / 1e9
+        if now - self.pose_sent.get(topic, -math.inf) < self.pose_period:
+            return
+        self.pose_sent[topic] = now
+        self.hub.set(f"pose {topic}", pose_json(header, pose, topic), "pose")
 
     def send_pending_commands(self) -> None:
         while True:
@@ -306,12 +406,16 @@ class DashboardHandler(BaseHTTPRequestHandler):
             self.send_bytes(HTTPStatus.OK, PAGE.read_bytes(), "text/html; charset=utf-8")
         elif self.path == "/status":
             hub = self.dashboard.hub
+            status = hub.get("status")
+            report = hub.get("reported_targets")
             self.send_json(
                 HTTPStatus.OK,
                 {
-                    "status": hub.get("status"),
+                    "status": status,
+                    "reported_targets": report if status and report and report["run_id"] == status["run_id"] else None,
                     "gamepad": hub.get("gamepad"),
                     "drive": hub.get("drive"),
+                    "machine": hub.get("machine"),
                     "commands": self.dashboard.allow_commands,
                 },
             )

@@ -1,0 +1,184 @@
+#!/usr/bin/env python3
+# Copyright 2026 Kiran
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+"""
+Run node: publish the viewpoints that together see every obstacle face on ``/map``.
+
+Each new ``/map`` is queued; at most ``ros.update_rate_hz`` times a second
+the newest queued map is planned with ``mapping_package.viewpoints`` and the
+result is published, only when the set of poses changed (unchanged poses
+stay bit-identical, so the Mission Controller can tell which it already
+visited).  A map with no obstacles publishes an empty array, which clears the
+set.  When planning fails (``CoverageError``: too many faces seen from
+nowhere), the error is logged and the last published set stays.
+
+Subscribes
+    ``/map`` (nav_msgs/OccupancyGrid, reliable, transient local, depth 1),
+    in ``ros.map_frame``: 100 occupied, 0 free, -1 unknown.
+Publishes
+    ``exploration/viewpoints`` (geometry_msgs/PoseArray, reliable, transient
+    local, depth 1), in ``ros.map_frame``.  Each pose is a stopping position
+    of ``base_link`` and the camera heading as a yaw quaternion; the array
+    is the full snapshot.
+ROS parameters
+    ``mapping_config``: mapping.yaml (default: the installed one).
+    ``arena_config``:   arena.yaml (default: the installed one).
+"""
+
+from __future__ import annotations
+
+import os
+import sys
+import time
+
+from ament_index_python.packages import get_package_share_directory
+from ament_index_python.packages import PackageNotFoundError
+from geometry_msgs.msg import Pose, PoseArray
+from mapping_package.config import load_arena_config, load_mapping_config
+from mapping_package.errors import MappingError
+from mapping_package.geometry import quaternion_from_yaw
+from mapping_package.viewpoints import plan_for_arena
+from nav_msgs.msg import OccupancyGrid
+import numpy as np
+import rclpy
+from rclpy.node import Node
+from rclpy.qos import QoSDurabilityPolicy, QoSProfile, QoSReliabilityPolicy
+
+VIEWPOINTS_TOPIC = 'exploration/viewpoints'
+
+
+def _default_config(name: str) -> str:
+    try:
+        share = get_package_share_directory('mapping_package')
+    except PackageNotFoundError:
+        return ''
+    return os.path.join(share, 'config', name)
+
+
+class ViewpointNode(Node):
+    """Plans viewpoints from /map and publishes them on exploration/viewpoints."""
+
+    def __init__(self) -> None:
+        """Load the configs and set up ROS; planning starts when /map arrives."""
+        super().__init__('viewpoints')
+        mapping_path = self.declare_parameter(
+            'mapping_config', _default_config('mapping.yaml')).value
+        arena_path = self.declare_parameter(
+            'arena_config', _default_config('arena.yaml')).value
+        self._config = load_mapping_config(mapping_path)
+        self._arena = load_arena_config(arena_path)
+        self._ros = self._config.ros
+        self._pending: OccupancyGrid | None = None
+        self._maps = 0
+        self._published: tuple | None = None
+        self._last_summary = 'no map yet'
+        self._last_error = ''
+
+        latched = QoSProfile(
+            depth=1, reliability=QoSReliabilityPolicy.RELIABLE,
+            durability=QoSDurabilityPolicy.TRANSIENT_LOCAL)
+        self._pub = self.create_publisher(PoseArray, VIEWPOINTS_TOPIC, latched)
+        self.create_subscription(OccupancyGrid, '/map', self._on_map, latched)
+        self.create_timer(1.0 / self._ros.update_rate_hz, self._plan)
+        self.create_timer(self._ros.status_period_s, self._log_status)
+        self.get_logger().info(
+            f'viewpoints: waiting for /map, publishing {VIEWPOINTS_TOPIC} in '
+            f'{self._ros.map_frame}, at most {self._ros.update_rate_hz:g} plans/s')
+
+    def _on_map(self, msg: OccupancyGrid) -> None:
+        if msg.header.frame_id and msg.header.frame_id != self._ros.map_frame:
+            self.get_logger().error(
+                f'/map is in {msg.header.frame_id!r}, expected {self._ros.map_frame!r}; ignored',
+                throttle_duration_sec=5.0)
+            return
+        self._pending = msg
+
+    def _plan(self) -> None:
+        """Plan the newest queued map, publish if the poses changed (never raises)."""
+        msg, self._pending = self._pending, None
+        if msg is None:
+            return
+        self._maps += 1
+        q = msg.info.origin.orientation
+        if abs(q.x) + abs(q.y) + abs(q.z) > 1e-6:
+            self.get_logger().warn('/map origin is rotated; the rotation is ignored',
+                                   throttle_duration_sec=30.0)
+        start = time.perf_counter()
+        try:
+            values = np.array(msg.data, dtype=np.int8).reshape(msg.info.height, msg.info.width)
+            plan = plan_for_arena(
+                values, float(msg.info.resolution),
+                (msg.info.origin.position.x, msg.info.origin.position.y),
+                self._arena, self._config)
+        except (MappingError, ValueError) as exc:
+            text = exc.short() if isinstance(exc, MappingError) else str(exc)
+            if text != self._last_error:
+                self._last_error = text
+                self.get_logger().error(f'viewpoints not updated: {exc}')
+            return
+        self._last_error = ''
+        elapsed = time.perf_counter() - start
+        poses = tuple((vp.x, vp.y, vp.yaw) for vp in plan.viewpoints)
+        self._last_summary = f'{plan.summary()}, planned in {1000 * elapsed:.0f} ms'
+        if poses == self._published:
+            return
+        self._publish(poses)
+        self.get_logger().info(f'published {self._last_summary}')
+
+    def _publish(self, poses: tuple) -> None:
+        out = PoseArray()
+        out.header.frame_id = self._ros.map_frame
+        out.header.stamp = self.get_clock().now().to_msg()
+        for x, y, yaw in poses:
+            pose = Pose()
+            pose.position.x, pose.position.y = float(x), float(y)
+            qx, qy, qz, qw = quaternion_from_yaw(yaw)
+            pose.orientation.x, pose.orientation.y = qx, qy
+            pose.orientation.z, pose.orientation.w = qz, qw
+            out.poses.append(pose)
+        self._pub.publish(out)
+        self._published = poses
+
+    def _log_status(self) -> None:
+        if self._maps == 0:
+            self.get_logger().info('waiting for /map (is live_map running?)')
+            return
+        published = 'none yet' if self._published is None else str(len(self._published))
+        self.get_logger().info(
+            f'maps planned {self._maps}, last: {self._last_summary}; published {published}')
+
+
+def main(args: list[str] | None = None) -> int:
+    """Run the node until Ctrl+C."""
+    rclpy.init(args=args)
+    try:
+        node = ViewpointNode()
+    except MappingError as exc:
+        print(exc, file=sys.stderr)
+        rclpy.shutdown()
+        return 1
+    try:
+        rclpy.spin(node)
+    except KeyboardInterrupt:
+        pass
+    finally:
+        node.destroy_node()
+        if rclpy.ok():
+            rclpy.shutdown()
+    return 0
+
+
+if __name__ == '__main__':
+    sys.exit(main())

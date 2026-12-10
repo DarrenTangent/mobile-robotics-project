@@ -159,7 +159,7 @@ In git: labels (`data/labels/`), configs, scripts, selection reports and result 
 
 | Path | Contents | In git |
 | --- | --- | --- |
-| `yolo_perception/` | ROS 2 package: the perception node, its plain-Python core and tests ([README](yolo_perception/README.md)) | Yes |
+| `yolo_perception/` | ROS 2 package: the perception node, the judges' target-file writer (`report_node`), their plain-Python cores and tests ([README](yolo_perception/README.md)) | Yes |
 | `scripts/` | Export, frame selection, labelling helpers, dataset build, training, offline detection and checks | Yes |
 | `configs/` | Class list (`data.yaml`), clip-to-split assignment (`splits.csv`), star and floor colour answer keys | Yes |
 | `data/labels/` | Reviewed YOLO labels, one file per image | Yes |
@@ -219,6 +219,8 @@ Can start now:
 - [x] Ground-plane position: robust depth in the box, camera intrinsics, TF to `map` at the image capture time. Publish nothing if depth or TF is invalid.
 - [x] ROS 2 node publishing both topics (Python 3.8 for Foxy on the Jetson), tested on Jazzy with fake camera topics ([yolo_perception](yolo_perception/README.md)).
 - [x] Per-class confidence thresholds (`THREAT=0.6`, others 0.5); below them a card is published as `UNKNOWN`.
+- [x] Judges' target file (`CLASS, x_cm, y_cm`, at most 12 lines, red-corner frame) written on the car by `report_node` ([details](yolo_perception/README.md#target-report-the-judges-file)).
+- [ ] Agree the `map` origin with the team and set the report's frame change to match.
 - [ ] Run the node on the Jetson: ZED topic names, speed (TensorRT export if needed), TF from Localisation and the camera mount.
 - [ ] Add a contract test with the real node to `first_responder_interfaces/test` (contracts PR).
 - [ ] Label the distant floor sheets in val, so `floor_square` false alarms are measured properly.
@@ -226,7 +228,7 @@ Can start now:
 
 Needs new recordings or hardware:
 
-- [ ] More squash-court footage, especially `INJURED` and distant stars; a separate test session.
+- [ ] More squash-court footage, especially `INJURED` and distant stars; a separate test session. (Dec 8 `INJURED` videos imported with `scripts/import_videos.py`: 548 frames with first-guess labels, to be checked.)
 - [x] Synthetic training images from the card originals (see [Synthetic training images](#synthetic-training-images)).
 - [ ] Try 960 input for small stars.
 - [ ] Measure classification range (Mapping's `visibility.yolo_range_m`) and position error against taped ground truth (target: within 0.75 m).
