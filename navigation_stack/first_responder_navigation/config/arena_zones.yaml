@@ -1,17 +1,23 @@
-# DEFAULT zone file for the run: Mapping's court frame, (0,0) = the red zone's corner (team decision 2026-12-10).
-# arena_zones_<colour>.yaml are the older start-centred files, kept for planning_test.sh / robot_test.sh.
+# DEFAULT zone file for the run: Mapping's court frame, (0,0) = the red zone's corner; the real sheets (0.76 x 1.07 m).
+# arena_zones_<colour>.yaml are the older start-centred 1.5 m files, kept for robot_test.sh.
 # Corner zones in the map frame (Mapping's court frame: origin red corner, +x to yellow, +y to green).
 # Same keys as mission_control; load this file into both packages.
-# Court 6.38 x 9.72 m, zones 1.5 x 1.5 m; same file for every start zone.
+# Court 6.38 x 9.72 m, zones 0.76 x 1.07 m (measured sheets); same file for every start zone.
 # Generated: make_arena_zones --mapping-arena ../../mapping_package/config/arena.yaml -o config/arena_zones.yaml
-# Exit poses are zone centres; navigation checks at launch that the whole car fits.
+# exit pose: the CAR centre on the sheet centre (0.085 m ahead of base_link), facing along the sheet into the end wall.
 /**:
   ros__parameters:
-    red_zone_bounds: [0.000, 0.000, 1.500, 1.500]
-    blue_zone_bounds: [4.880, 8.220, 6.380, 9.720]
-    green_zone_bounds: [0.000, 8.220, 1.500, 9.720]
-    yellow_zone_bounds: [4.880, 0.000, 6.380, 1.500]
-    red_exit_pose: [0.750, 0.750, -2.107]
-    blue_exit_pose: [5.630, 8.970, 1.035]
-    green_exit_pose: [0.750, 8.970, 2.107]
-    yellow_exit_pose: [5.630, 0.750, -1.035]
+    red_zone_bounds: [0.000, 0.000, 0.760, 1.070]
+    blue_zone_bounds: [5.620, 8.650, 6.380, 9.720]
+    green_zone_bounds: [0.000, 8.650, 0.760, 9.720]
+    yellow_zone_bounds: [5.620, 0.000, 6.380, 1.070]
+    red_exit_pose: [0.380, 0.620, -1.571]
+    blue_exit_pose: [6.000, 9.100, 1.571]
+    green_exit_pose: [0.380, 9.100, 1.571]
+    yellow_exit_pose: [6.000, 0.620, -1.571]
+    # Mission Control (other nodes ignore these):
+    exit_headings: reference
+    exit_require_containment: true
+    car_length: 0.4
+    car_width: 0.3
+    car_base_link_to_center: 0.085

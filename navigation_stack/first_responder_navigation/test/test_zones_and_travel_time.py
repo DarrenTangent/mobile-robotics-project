@@ -95,9 +95,18 @@ class TestZones(unittest.TestCase):
         from first_responder_navigation.zones import court_layout
         arena = load_yaml(PKG.parents[1] / "mapping_package" / "config" / "arena.yaml")
         self.assertEqual(arena["first_wall"], "short")
-        bounds, _ = court_layout(arena["court_width_m"], arena["court_length_m"], arena["corner_zones_ccw"], 1.5, 1.5)
+        # The real sheets: 0.76 m along x, 1.07 m along y (zone_length_m along the long walls).
+        self.assertEqual((arena["zone_width_m"], arena["zone_length_m"]), (0.76, 1.07))
+        bounds, _ = court_layout(arena["court_width_m"], arena["court_length_m"], arena["corner_zones_ccw"],
+                                 arena["zone_width_m"], arena["zone_length_m"])
         self.assertEqual(BOUNDS, bounds)
-        self.assertEqual(BOUNDS["red"][:2], (0.0, 0.0))
+        self.assertEqual(BOUNDS["red"], (0.0, 0.0, 0.76, 1.07))
+        # Exit poses: car centre on the sheet centre (base_link 0.085 m behind), facing along y.
+        from first_responder_navigation.zones import exit_poses_from_params
+        exits = exit_poses_from_params(ZONES)
+        for colour, want in (("red", (0.38, 0.62, -math.pi / 2)), ("blue", (6.0, 9.1, math.pi / 2))):
+            for got, w in zip(exits[colour], want):
+                self.assertAlmostEqual(got, w, places=3)
         self.assertEqual(bounds_from_params(load_yaml(PKG / "config" / "arena_zones_court.yaml")["/**"]["ros__parameters"]),
                          BOUNDS)
 
@@ -133,7 +142,7 @@ class TestZones(unittest.TestCase):
         for colour in ("red", "blue"):
             self.assertEqual(value_at(*centre(BOUNDS[colour])), 0, colour)
         area = (grid == KEEPOUT).sum() * RES * RES
-        self.assertAlmostEqual(area, 2 * 1.5 ** 2, delta=0.2)
+        self.assertAlmostEqual(area, 2 * 0.76 * 1.07, delta=0.2)   # two real sheets
 
 
 class TestTravelTime(unittest.TestCase):

@@ -32,7 +32,11 @@
           <ClearEntireCostmap server_timeout="1000" name="ClearLocalCostmap-Subtree" service_name="local_costmap/clear_entirely_local_costmap"/>
           <ClearEntireCostmap server_timeout="1000" name="ClearGlobalCostmap-Subtree" service_name="global_costmap/clear_entirely_global_costmap"/>
           <Wait server_timeout="1000" wait_duration="2"/>
-          <BackUp server_timeout="1000" backup_dist="0.4" backup_speed="0.15"/>
+          <!-- Foxy's BackUp has no time limit: if the car cannot move back (wedged, or odometry
+               not moving) it would run forever. 0.4 m at 0.15 m/s takes ~3 s; give up after 8 s. -->
+          <Timeout msec="8000">
+            <BackUp server_timeout="1000" backup_dist="0.4" backup_speed="0.15"/>
+          </Timeout>
         </Sequence>
       </ReactiveFallback>
     </RecoveryNode>

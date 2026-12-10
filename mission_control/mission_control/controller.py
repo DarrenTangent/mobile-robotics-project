@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from math import degrees, isfinite
+from math import atan2, cos, degrees, isfinite, sin
 from time import monotonic
 from typing import Any, List, Optional, Tuple
 
@@ -25,7 +25,7 @@ from .state import (
     Dwelling, Estimating, Kind, Navigating, Outcome, Phase, Premapping, Requests, Stopped,
     Stopping, WaitingForStart, describe, lifecycle_state,
 )
-from .zones import ZONE_NAMES, load_zones, map_pose, parse_start, zone_containing
+from .zones import ZONE_NAMES, footprint_inside, load_zones, map_pose, parse_start, zone_containing
 
 TICK_SECONDS = 0.05
 STATUS_SECONDS = 0.5  # heartbeat, so a silent controller is distinguishable from a quiet one
@@ -111,6 +111,17 @@ class MissionController(Node):
         )
         # Detections closer than this to a known standee count as the same standee.
         self.standee_match_radius = self.declare_parameter("standee_match_radius", 0.75).value
+        # Exit by footprint (the real sheets, 0.76 x 1.07 m): the exit counts once the WHOLE car
+        # is inside the exit zone, whatever Nav2's goal tolerance says; if Nav2 stops with part
+        # of the car outside, the goal is sent again slightly deeper. Off by default (the
+        # shared zone file switches it on); then Nav2's result decides, as before.
+        self.exit_by_footprint = bool(self.declare_parameter("exit_require_containment", False).value)
+        self.car = tuple(self.declare_parameter(name, default).value for name, default in (
+            ("car_length", 0.40), ("car_width", 0.30), ("car_base_link_to_center", 0.085)))
+        self.exit_margin = self.declare_parameter("exit_containment_margin", 0.0).value
+        self.exit_retries = int(self.declare_parameter("exit_retries", 2).value)
+        self.exit_goal: Optional[PoseStamped] = None
+        self.exit_attempts = 0
 
         self.run_id = 1
         self._phase: Phase = WaitingForStart()
@@ -267,6 +278,8 @@ class MissionController(Node):
         self.reported_targets = None
         self.observed_clues = []
         self.exit_color = None
+        self.exit_goal = None
+        self.exit_attempts = 0
         self.phase = WaitingForStart()
         if self.declared_start is not None:
             # A restart puts the car back in its start zone: the same declared start.
@@ -357,6 +370,15 @@ class MissionController(Node):
             return
         self.pose = PoseStamped(header=message.header, pose=message.pose.pose)
         self.pose_received_at = monotonic()
+        if self.exit_by_footprint and self.car_in_exit_zone() and isinstance(self.phase, Navigating) \
+                and self.phase.kind == "exit" and self.goal_outstanding:
+            # Inside already: stop here rather than wait for Nav2's tolerance.
+            self.get_logger().info(f"Whole car inside the {ZONE_NAMES[self.exit_color]} exit zone")
+            self.goal_outstanding = False
+            if self.phase.handle is not None:
+                self.phase.handle.cancel_goal_async()
+            self.phase = Done("exit_goal_reached")
+            self.get_logger().info(f"Navigation outcome: {self.phase.outcome}")
         if self.state == READY:
             self.update_start_zone()
 
@@ -642,6 +664,9 @@ class MissionController(Node):
             self.get_logger().debug("Mission clock started")
         if kind == "search viewpoint":
             self.attempted_viewpoints.append(goal.pose)
+        elif kind == "exit":
+            self.exit_goal = goal
+            self.exit_attempts += 1
         self.goal_outstanding = True
         self.phase = Navigating(kind)
         self.get_logger().info(f"Sending {kind} goal")
@@ -682,8 +707,32 @@ class MissionController(Node):
         else:
             self.publish_status()
 
+    def car_in_exit_zone(self) -> bool:
+        if self.pose is None or self.exit_color is None or self.exit_color not in self.zone_bounds:
+            return False
+        p, q = self.pose.pose.position, self.pose.pose.orientation
+        yaw = atan2(2 * (q.w * q.z + q.x * q.y), 1 - 2 * (q.y * q.y + q.z * q.z))
+        return footprint_inside(self.zone_bounds[self.exit_color], p.x, p.y, yaw, *self.car, self.exit_margin)
+
     def finish_goal(self, succeeded: bool) -> None:
-        if self.phase.kind == "exit":
+        if self.phase.kind == "exit" and self.exit_by_footprint:
+            if self.car_in_exit_zone():
+                self.phase = Done("exit_goal_reached")
+            elif self.exit_goal is not None and self.exit_attempts <= self.exit_retries:
+                # Part of the car is still outside: go again, a little deeper into the zone.
+                g = self.exit_goal.pose
+                yaw = atan2(2 * (g.orientation.w * g.orientation.z), 1 - 2 * g.orientation.z ** 2)
+                deeper = map_pose(g.position.x + 0.08 * cos(yaw), g.position.y + 0.08 * sin(yaw), yaw)
+                self.get_logger().warning(
+                    f"Exit goal ended ({'reached' if succeeded else 'failed'}) with part of the car "
+                    f"outside the zone; retry {self.exit_attempts} of {self.exit_retries}")
+                self.navigate_to(deeper, "exit", monotonic())
+                return
+            else:
+                self.get_logger().warning("The car is not wholly inside the exit zone")
+                self.phase = Done("exit_goal_failed")
+            self.get_logger().info(f"Navigation outcome: {self.phase.outcome}")
+        elif self.phase.kind == "exit":
             self.phase = Done("exit_goal_reached" if succeeded else "exit_goal_failed")
             self.get_logger().info(f"Navigation outcome: {self.phase.outcome}")
         elif succeeded:

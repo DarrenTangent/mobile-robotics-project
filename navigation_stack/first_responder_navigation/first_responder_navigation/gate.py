@@ -186,9 +186,15 @@ class Gate:
         After a failed check the car stays stopped for resume_delay."""
         raw = self._check(now, v)
         if raw:
-            self.problem_time, self.last_problem = now, raw
+            # Only a check for a real command starts the hold. A report (v None) includes the
+            # stop box; if it re-stamped the hold, an obstacle in front would also block
+            # reversing for good (the Foxy BackUp then never finishes).
+            if v is not None:
+                self.problem_time, self.last_problem = now, raw
             return raw
         if self.problem_time is not None and now - self.problem_time < self.s.resume_delay:
+            if v is not None and v < 0 and self.last_problem.startswith("obstacle in the stop box"):
+                return None   # the stop box only ever blocks forward motion
             return f"waiting {self.s.resume_delay:g} s after: {self.last_problem}"
         return None
 

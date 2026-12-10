@@ -28,7 +28,7 @@ from typing import Iterable, List, Optional, Sequence, Tuple
 import numpy as np
 import yaml
 
-from .sim_core import CLASSES, COLOURS, Arena, Rect, _standee_on_face, rect_distance
+from .sim_core import CLASSES, COLOURS, Arena, Rect, rect_distance
 
 OCCUPIED, FREE, UNKNOWN = 100, 0, -1
 PGM_OCCUPIED, PGM_FREE, PGM_UNKNOWN = 0, 254, 205   # trinary, negate 0 (as mapping's prior_map.py)
@@ -116,6 +116,85 @@ def obstacles_from_grid(values: np.ndarray, resolution: float, origin: Tuple[flo
     return rects
 
 
+def cell_rects(values: np.ndarray, resolution: float, origin: Tuple[float, float], court: Rect,
+               wall_band: float = 0.15, min_area: float = 0.02) -> List[Rect]:
+    """The occupied cells inside the court (less `wall_band`) as rectangles: runs of cells along
+    each row, merged with identical runs in the rows above. Follows the map's real shapes, so
+    the simulated world matches /map exactly (bounding boxes of irregular blobs do not)."""
+    ny, nx = values.shape
+    xs = origin[0] + (np.arange(nx) + 0.5) * resolution
+    ys = origin[1] + (np.arange(ny) + 0.5) * resolution
+    x0, y0, x1, y1 = court
+    occ = (values == OCCUPIED) & ((ys > y0 + wall_band) & (ys < y1 - wall_band))[:, None] \
+        & ((xs > x0 + wall_band) & (xs < x1 - wall_band))[None, :]
+    occ = _drop_small_blobs(occ, int(math.ceil(min_area / (resolution * resolution))))
+    open_runs: dict = {}   # (c0, c1) -> [r0, r1]
+    rects: List[Rect] = []
+
+    def close(key, rows):
+        c0, c1 = key
+        rects.append((float(origin[0] + c0 * resolution), float(origin[1] + rows[0] * resolution),
+                      float(origin[0] + (c1 + 1) * resolution), float(origin[1] + (rows[1] + 1) * resolution)))
+
+    for r in range(ny):
+        runs, c = [], 0
+        row = occ[r]
+        while c < nx:
+            if row[c]:
+                s = c
+                while c + 1 < nx and row[c + 1]:
+                    c += 1
+                runs.append((s, c))
+            c += 1
+        nxt = {}
+        for key in runs:
+            nxt[key] = [open_runs[key][0], r] if key in open_runs else [r, r]
+        for key, rows in open_runs.items():
+            if key not in nxt:
+                close(key, rows)
+        open_runs = nxt
+    for key, rows in open_runs.items():
+        close(key, rows)
+    return rects
+
+
+def _drop_small_blobs(occ: np.ndarray, min_cells: int) -> np.ndarray:
+    """occ without 8-connected blobs of fewer than min_cells cells (mapping noise: specks the
+    car would never really hit; Navigation still keeps clear of them, they stay in /map)."""
+    ny, nx = occ.shape
+    keep = np.zeros_like(occ)
+    seen = np.zeros_like(occ)
+    for iy, ix in zip(*np.nonzero(occ)):
+        if seen[iy, ix]:
+            continue
+        seen[iy, ix] = True
+        queue, cells = deque([(iy, ix)]), []
+        while queue:
+            cy, cx = queue.popleft()
+            cells.append((cy, cx))
+            for dy in (-1, 0, 1):
+                for dx in (-1, 0, 1):
+                    a, b = cy + dy, cx + dx
+                    if 0 <= a < ny and 0 <= b < nx and occ[a, b] and not seen[a, b]:
+                        seen[a, b] = True
+                        queue.append((a, b))
+        if len(cells) >= min_cells:
+            for cy, cx in cells:
+                keep[cy, cx] = True
+    return keep
+
+
+def _occupied_fraction(values, resolution, origin, rect: Rect) -> float:
+    ny, nx = values.shape
+    c0 = max(0, int(math.floor((rect[0] - origin[0]) / resolution)))
+    c1 = min(nx - 1, int(math.ceil((rect[2] - origin[0]) / resolution)) - 1)
+    r0 = max(0, int(math.floor((rect[1] - origin[1]) / resolution)))
+    r1 = min(ny - 1, int(math.ceil((rect[3] - origin[1]) / resolution)) - 1)
+    if c0 > c1 or r0 > r1:
+        return 0.0
+    return float((values[r0:r1 + 1, c0:c1 + 1] == OCCUPIED).mean())
+
+
 def _cells_occupied(values, resolution, origin, rect: Rect) -> bool:
     ny, nx = values.shape
     c0 = max(0, int(math.floor((rect[0] - origin[0]) / resolution)))
@@ -127,34 +206,78 @@ def _cells_occupied(values, resolution, origin, rect: Rect) -> bool:
     return bool((values[r0:r1 + 1, c0:c1 + 1] == OCCUPIED).any())
 
 
+def _standee_against_face(values, resolution, origin, o: Rect, face: int, width: float = 0.4,
+                          depth: float = 0.1) -> Optional[Rect]:
+    """A standee on free floor touching the real outline of blob o on one face (0 +x, 1 -x,
+    2 +y, 3 -y): slid in from the bounding box edge until it meets occupied cells, so it leans
+    against the object even when the blob is irregular. None if no free spot exists."""
+    x0, y0, x1, y1 = o
+    cx, cy = (x0 + x1) / 2, (y0 + y1) / 2
+    w = min(width, (y1 - y0) if face in (0, 1) else (x1 - x0))
+    if w < 0.2:
+        return None
+    step, best = resolution / 2, None
+    for k in range(0, int(max(x1 - x0, y1 - y0) / step) + 1):
+        d = k * step   # how far inside the bounding box the standee's inner edge is
+        if face == 0:
+            s = (x1 - d + 0.01, cy - w / 2, x1 - d + 0.01 + depth, cy + w / 2)
+        elif face == 1:
+            s = (x0 + d - 0.01 - depth, cy - w / 2, x0 + d - 0.01, cy + w / 2)
+        elif face == 2:
+            s = (cx - w / 2, y1 - d + 0.01, cx + w / 2, y1 - d + 0.01 + depth)
+        else:
+            s = (cx - w / 2, y0 + d - 0.01 - depth, cx + w / 2, y0 + d - 0.01)
+        if _occupied_fraction(values, resolution, origin, s) > 0:
+            break      # touched the object: the previous position leans against it
+        best = s
+    return best
+
+
+def _standee_inside_face(o: Rect, face: int, width: float = 0.4, depth: float = 0.1) -> Rect:
+    """A standee lying flush INSIDE obstacle o along one face (0 +x, 1 -x, 2 +y, 3 -y), no wider
+    than the face: standees stand in the arena during the premap drive, so the prior map
+    already contains them as part of the occupied blob."""
+    x0, y0, x1, y1 = o
+    cx, cy = (x0 + x1) / 2, (y0 + y1) / 2
+    if face in (0, 1):
+        w, d = min(width, y1 - y0), min(depth, (x1 - x0) / 2)
+        return (x1 - d, cy - w / 2, x1, cy + w / 2) if face == 0 else (x0, cy - w / 2, x0 + d, cy + w / 2)
+    w, d = min(width, x1 - x0), min(depth, (y1 - y0) / 2)
+    return (cx - w / 2, y1 - d, cx + w / 2, y1) if face == 2 else (cx - w / 2, y0, cx + w / 2, y0 + d)
+
+
 def arena_from_map(values: np.ndarray, resolution: float, origin: Tuple[float, float], zones: dict,
                    start_zone: str, seed: Optional[int] = None, n_standees: int = 12,
                    zone_clearance: float = 0.5, wall_band: float = 0.15) -> Arena:
-    """A sim Arena whose obstacles are the map's: standees on obstacle faces (not touching other
-    occupied cells, inside the court, `zone_clearance` from every zone), a random star and exit."""
+    """A sim Arena whose obstacles are the map's occupied cells. Standees stand on FREE floor
+    against obstacle faces, as on the day: they are put out for each run after the premap, so
+    /map does not hold them. Navigation learns of them only from the camera (point cloud) and
+    Perception (YOLO, simulated); a different `seed` gives a different layout. Each standee is
+    inside the court and `zone_clearance` from every zone; a random star and exit."""
     rng = np.random.default_rng(seed)
     b = np.array(list(zones.values()))
     court = (float(b[:, 0].min()), float(b[:, 1].min()), float(b[:, 2].max()), float(b[:, 3].max()))
-    obstacles = obstacles_from_grid(values, resolution, origin, court, wall_band=wall_band)
-    if not obstacles:
+    blobs = obstacles_from_grid(values, resolution, origin, court, wall_band=wall_band)
+    if not blobs:
         raise ValueError("the map has no obstacles inside the court")
-    candidates = [(i, f) for i in range(len(obstacles)) for f in range(4)]
+    # What the car can hit and the camera sees: the map's occupied cells themselves, so the
+    # world matches /map exactly (a blob's bounding box is bigger than an irregular blob).
+    obstacles = cell_rects(values, resolution, origin, court, wall_band=wall_band)
+    candidates = [(i, f) for i in range(len(blobs)) for f in range(4)]
     rng.shuffle(candidates)
-    groups: List[List[Rect]] = [[o] for o in obstacles]
+    groups: List[List[Rect]] = [[o] for o in blobs]
     standees: List[Rect] = []
     for i, face in candidates:
         if len(standees) >= n_standees:
             break
-        s = _standee_on_face(obstacles[i], face)
+        s = _standee_against_face(values, resolution, origin, blobs[i], face)
+        if s is None:
+            continue                                   # no free floor against that face
         if not (court[0] + 0.05 <= s[0] and s[2] <= court[2] - 0.05 and court[1] + 0.05 <= s[1] and s[3] <= court[3] - 0.05):
-            continue
-        if _cells_occupied(values, resolution, origin, s):
-            continue
-        if any(rect_distance(s, o) < 0.005 for j, o in enumerate(obstacles) if j != i):
             continue
         if any(rect_distance(s, z) < zone_clearance for z in zones.values()):
             continue
-        if any(rect_distance(s, t) < 0.05 for t in standees):
+        if any(rect_distance(s, t) < 0.02 for t in standees):
             continue
         standees.append(s)
         groups[i].append(s)

@@ -12,8 +12,10 @@
 #
 # Settings (environment):
 #   MAP=~/premap/arena1/prior_map.yaml   Kiran's real prior map (default: a test map from SEED)
-#   START_ZONE=red  SEED=1               start zone; SEED places standees (and makes the test map)
-#   ZONES=sheet                          zones = the measured sheets (1.07 x 0.76) instead of 1.5 m
+#   START_ZONE=red  SEED=1               start zone; SEED makes the test map
+#   STANDEES=random                      standee layout, star and exit: new every run (default), or a
+#                                        number to repeat a run (each run prints the number it used)
+#   ZONES=square                         1.5 m squares instead of the real sheets (0.76 x 1.07, default)
 #   MISSION_TIMEOUT=420                  s for the simulated run
 #
 # Real nodes: Mapping (map_server + live_map relay + viewpoint_node), Mission Control
@@ -25,6 +27,7 @@ WS="${PLANNING_WS:-$HOME/planning_test_ws}"
 HERE="$(cd "$(dirname "$0")" && pwd)"
 OUT="$HOME/integration_test_results/$(date +%Y%m%d-%H%M%S)"
 SEED="${SEED:-1}"
+STANDEES="${STANDEES:-random}"   # standees are put out fresh for each real run
 START_ZONE="${START_ZONE:-red}"
 MISSION_TIMEOUT="${MISSION_TIMEOUT:-420}"
 export ROS_LOCALHOST_ONLY=1
@@ -64,8 +67,8 @@ prepare() {  # zone file and map for this run
     local share="$WS/install/first_responder_navigation/share/first_responder_navigation"
     local arena="$WS/install/mapping_package/share/mapping_package/config/arena.yaml"
     ZONES_FILE="$OUT/arena_zones_court.yaml"
-    local sheet=(); [ "${ZONES:-}" = sheet ] && sheet=(--sheet)
-    ros2 run first_responder_navigation make_arena_zones --mapping-arena "$arena" "${sheet[@]}" -o "$ZONES_FILE" >/dev/null \
+    local square=(); [ "${ZONES:-}" = square ] && square=(--square)
+    ros2 run first_responder_navigation make_arena_zones --mapping-arena "$arena" "${square[@]}" -o "$ZONES_FILE" >/dev/null \
         || { fail "could not make the court-frame zone file from $arena"; exit 1; }
     if [ -n "${MAP:-}" ]; then
         MAP_FILE="$(eval echo "$MAP")"
@@ -79,21 +82,22 @@ prepare() {  # zone file and map for this run
     note "zones: $ZONES_FILE ($(grep -o 'zones [0-9.]* x [0-9.]* m' "$ZONES_FILE"))"
 }
 
-TEST_PROCS="launch navigation_sim integration|$WS/install/navigation_sim/|$WS/install/first_responder_navigation/lib/|$WS/install/mapping_package/lib/|mission_control/mission_controller"
+TEST_PROCS="launch navigation_sim integration|$WS/install/navigation_sim/|$WS/install/first_responder_navigation/lib/|$WS/install/mapping_package/lib/|$WS/install/mission_control/lib/mission_control/mission_controller"   # only ours, not other workspaces
 leftovers() { pgrep -f "$TEST_PROCS" >/dev/null; }
 clean_nodes() { pkill -INT -f "$TEST_PROCS" 2>/dev/null; sleep 3; pkill -KILL -f "$TEST_PROCS" 2>/dev/null; sleep 1; }
 
 start_stack() {  # start_stack <with_mission true|false> <log>
     if leftovers; then fail "an earlier test is still running: bash $0 clean"; return 1; fi
+    STANDEE_SEED="$STANDEES"; [ "$STANDEES" = random ] && STANDEE_SEED=$((RANDOM % 10000))
+    note "standee layout: STANDEES=$STANDEE_SEED (not in /map: seen only by the camera and simulated YOLO)"
     setsid ros2 launch navigation_sim integration.launch.py map:="$MAP_FILE" arena_zones:="$ZONES_FILE" \
-        start_zone:="$START_ZONE" seed:="$SEED" with_mission:="$1" > "$2" 2>&1 &
+        start_zone:="$START_ZONE" seed:="$STANDEE_SEED" with_mission:="$1" > "$2" 2>&1 &
     STACK=$!
     echo "  Mapping + navigation + simulator starting (log: $2) ..."
     wait_for "Managed nodes are active" "$2" 150
     case $? in
         0) pass "navigation is up on Mapping's map" ;;
         2) fail "a node failed at startup:"; grep -E "Aborting|died|ParamError|rules|ERROR|Error" "$2" | head -8 | cut -c1-200
-           grep -q "short of fitting inside the zone" "$2" && note "the exit zones are too small for the car at the exit headings (ZONES=sheet?)"
            return 1 ;;
         *) fail "navigation not up after 150 s"; tail -15 "$2"; return 1 ;;
     esac
@@ -176,6 +180,8 @@ test_mission() {
     n=$(grep -c "BUMP #" "$log"); [ "$n" -eq 0 ] && pass "no bumps" || fail "$n bumps"
     n=$(grep -c "Search viewpoint failed" "$log"); [ "$n" -eq 0 ] || note "$n viewpoint goals failed"
     grep -q "WRONG zone" "$log" && fail "entered a WRONG zone: keep-out did not hold"
+    grep -q "short of fitting inside the zone" "$log" \
+        && note "navigation warns its goal tolerance cannot guarantee the whole car on the sheet: mission control must check containment"
 }
 
 sweep() {

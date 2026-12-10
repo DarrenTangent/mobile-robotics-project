@@ -89,7 +89,7 @@ class TestWorld(unittest.TestCase):
     def test_start_pose_faces_court(self):
         zones = court_zones()
         x, y, yaw = start_pose_in(zones, "red")
-        self.assertEqual((x, y), (0.75, 0.75))
+        self.assertEqual((x, y), (0.38, 0.535))          # centre of the real red sheet (0.76 x 1.07)
         self.assertGreater(math.cos(yaw), 0)
         self.assertGreater(math.sin(yaw), 0)
 
