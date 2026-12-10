@@ -8,6 +8,8 @@
 #   bash planning_test.sh mission    # only test 1
 #   SEED=3 bash planning_test.sh     # another simulated arena
 #   START_ZONE=blue bash planning_test.sh   # start in another zone (red, yellow, green, blue)
+#   bash planning_test.sh sweep      # mission test from all 4 start zones x seeds 1 2 (~1 h)
+#   SWEEP_ZONES="red blue" SWEEP_SEEDS="1 2 3" bash planning_test.sh sweep
 #   PLANNING_WS=/opt/team/planning_test_ws bash planning_test.sh ...   # use the shared workspace
 #   bash planning_test.sh clean      # stop simulators / Nav2 left over from an interrupted run
 #
@@ -40,9 +42,16 @@ build() {
     say "Building into $WS (ROS $DISTRO)"
     mkdir -p "$WS/src"
     cd "$WS/src" || exit 1
-    for pair in "mission feat/mission-control" "nav feat/navigation_package"; do
+    # Both from main by default: everything is merged there and it is what the car runs.
+    # MISSION_BRANCH=... NAV_BRANCH=... to test other branches.
+    for pair in "mission ${MISSION_BRANCH:-main}" "nav ${NAV_BRANCH:-main}"; do
         set -- $pair
-        if [ -d "$1" ]; then git -C "$1" pull --ff-only; else git clone -b "$2" "$REPO" "$1"; fi || exit 1
+        if [ -d "$1" ]; then
+            git -C "$1" fetch -q origin && git -C "$1" checkout -q "$2" && git -C "$1" pull -q --ff-only
+        else
+            git clone -b "$2" "$REPO" "$1"
+        fi || { echo "could not update $1 to $2 (local changes there? git -C $WS/src/$1 status)"; exit 1; }
+        echo "  $1: $(git -C "$1" log -1 --format='%h %s' | cut -c1-70)"
     done
     cd "$WS" || exit 1
     colcon build --base-paths src/mission/first_responder_interfaces src/mission/mission_control \
@@ -184,14 +193,30 @@ on_interrupt() { echo; echo "  interrupted: stopping the simulator ..."; stop_si
 trap on_interrupt INT TERM
 trap 'stop_sim' EXIT
 
+sweep() {  # the mission test from every start zone over several arenas; a table at the end
+    local zones="${SWEEP_ZONES:-red yellow green blue}" seeds="${SWEEP_SEEDS:-1 2}" rows="" before z s verdict
+    for z in $zones; do
+        for s in $seeds; do
+            START_ZONE=$z; SEED=$s; before=$FAILS
+            test_mission
+            cp "$OUT/mission_sim.log" "$OUT/mission_${z}_seed${s}.log" 2>/dev/null
+            if [ $FAILS -eq $before ]; then verdict="PASS"; else verdict="FAIL ($((FAILS - before)))"; fi
+            rows="$rows$(printf '  %-7s seed %-3s %-10s %s' "$z" "$s" "$verdict" \
+                "$(grep -o 'RUN ENDS.*' "$OUT/mission_sim.log" 2>/dev/null | head -1 | cut -c1-60)")\n"
+        done
+    done
+    say "Sweep: start zone x arena (logs: $OUT/mission_<zone>_seed<n>.log)"
+    printf "$rows"
+}
 case "${1:-all}" in
     build)   build ;;
+    sweep)   [ -f "$WS/install/setup.bash" ] || build; source "$WS/install/setup.bash"; sweep ;;
     clean)   clean_nodes; pkill -KILL -f "nav2_|smac_planner|controller_server|planner_server|recoveries_server|bt_navigator|lifecycle_manager" 2>/dev/null
              echo "stopped leftover test processes"; exit 0 ;;
     bench)   [ -f "$WS/install/setup.bash" ] || build; source "$WS/install/setup.bash"; test_bench ;;
     mission) [ -f "$WS/install/setup.bash" ] || build; source "$WS/install/setup.bash"; test_mission ;;
     all)     [ -f "$WS/install/setup.bash" ] || build; source "$WS/install/setup.bash"; test_bench; test_mission ;;
-    *)       sed -n '2,13p' "$0"; exit 2 ;;
+    *)       sed -n '2,15p' "$0"; exit 2 ;;
 esac
 [ "${1:-all}" = build ] && exit 0
 say "Done: $FAILS FAIL. Results and logs in $OUT"
