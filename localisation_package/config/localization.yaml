@@ -4,6 +4,9 @@ localization_node:
     global_frame: map
     odom_frame: odom
     base_frame: base_link
+    # map_to_odom: broadcast map -> odom (odom -> base_link comes from the ZED
+    # odometry, never from this node). map_to_base only when nothing else
+    # publishes a parent of base_link. none: no TF.
     tf_mode: map_to_odom          # map_to_odom | map_to_base | none
 
     # Topics (TODO confirm names)

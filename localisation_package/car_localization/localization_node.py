@@ -17,6 +17,9 @@ from car_localization.core.ekf import EKFilterCore
 from car_localization.core.sensor_model import LandmarkObservation, VOObservation
 
 
+TF_MODES = ('map_to_odom', 'map_to_base', 'none')
+
+
 def quat_to_yaw(q):
     return math.atan2(2.0 * (q.w * q.z + q.x * q.y), 1.0 - 2.0 * (q.y * q.y + q.z * q.z))
 
@@ -32,7 +35,11 @@ class EKFilterNode(Node):
         self.declare_parameter('global_frame', 'map')
         self.declare_parameter('odom_frame', 'odom')
         self.declare_parameter('base_frame', 'base_link')
-        # 'map_to_odom' (use robot_odom pose), 'map_to_base', or 'none'
+        # 'map_to_odom' (default): broadcast map -> odom from the estimate and the
+        # odometry pose; odom -> base_link comes from the odometry source (ZED).
+        # 'map_to_base': broadcast map -> base_link, only for setups where nothing
+        # else publishes a parent of base_link. 'none': no TF.
+        # This node never broadcasts odom -> base_link.
         self.declare_parameter('tf_mode', 'map_to_odom')
 
         # topics
@@ -86,6 +93,13 @@ class EKFilterNode(Node):
         self.odom_frame = gp('odom_frame').value
         self.base_frame = gp('base_frame').value
         self.tf_mode = gp('tf_mode').value
+        if self.tf_mode not in TF_MODES:
+            raise ValueError('tf_mode must be one of %s, got %r'
+                             % (', '.join(TF_MODES), self.tf_mode))
+        if self.tf_mode == 'map_to_base':
+            self.get_logger().warn(
+                'tf_mode map_to_base: broadcasting map -> base_link. Do not use this '
+                'while an odometry node publishes odom -> base_link.')
         self.wheelbase = gp('wheelbase').value
         self.max_steer = gp('max_steer').value
 
