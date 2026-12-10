@@ -398,3 +398,17 @@ def test_steeply_skewed_wall_is_not_a_wall():
     points = np.concatenate([points, skewed])
     fit = fit_court(points, ARENA, WALLS, start_xy=_start_map('red'))
     assert fit.walls[1].inferred
+
+
+def test_clutter_behind_the_glass_wall_is_not_taken_for_it():
+    # Seen on the real court: the glass wall gives no points, but clutter
+    # 2 m behind it forms a band.  That band would put the start mid-court,
+    # so the glass wall is inferred instead.
+    points = _wall_points(skip=(0,))
+    s = np.arange(0.2, X - 0.2, STEP)
+    clutter = np.stack([s, np.full_like(s, -2.0)], 1)
+    fit = fit_court(np.concatenate([points, clutter]), ARENA, WALLS,
+                    start_xy=_start_map('red'))
+    assert fit.walls[0].inferred
+    for k, colour in enumerate(ARENA.corner_zones_ccw):
+        np.testing.assert_allclose(fit.corners_odom[colour], _map_corners()[k], atol=0.05)

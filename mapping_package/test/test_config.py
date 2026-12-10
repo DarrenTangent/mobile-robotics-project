@@ -500,7 +500,7 @@ def test_windows_line_endings_are_accepted(tmp_path):
 
 @pytest.mark.parametrize('literal', ['.nan', '.inf', '-.inf'])
 def test_yaml_nan_and_inf_are_rejected(tmp_path, literal):
-    text = ARENA_YAML.read_text().replace('court_width_m: 6.25', f'court_width_m: {literal}')
+    text = ARENA_YAML.read_text().replace('court_width_m: 6.38', f'court_width_m: {literal}')
     err = problems_of(load_arena_config, write(tmp_path, text))
     assert 'court_width_m' in err.message and 'finite' in err.message
 

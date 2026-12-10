@@ -373,8 +373,17 @@ def _ransac_lines(
 
 
 def _court_axis_angle(lines: list[tuple[float, int]], tol: float) -> float:
-    """Return the court axis angle in [-pi/4, pi/4) from the RANSAC lines."""
-    reference = lines[0][0]
+    """
+    Return the court axis angle in [-pi/4, pi/4) from the RANSAC lines.
+
+    The reference is the line that the most inlier points agree with
+    (within ``tol``, modulo 90 degrees), not simply the longest line: a
+    skewed copy of a wall can be the single longest line.
+    """
+    def support(reference: float) -> int:
+        return sum(count for angle, count in lines
+                   if abs(_wrap_quarter(angle - reference)) <= tol)
+    reference = max((angle for angle, _ in lines), key=support)
     total = 0j
     for angle, count in lines:
         if abs(_wrap_quarter(angle - reference)) <= tol:
@@ -401,20 +410,36 @@ def _bands(values: np.ndarray, walls: WallsConfig) -> list[_Band]:
 
 
 def _pick_axis(
-    values: np.ndarray, start: float, expected: float, walls: WallsConfig
+    values: np.ndarray, start: float, expected: float, corner_m: float, walls: WallsConfig
 ) -> tuple[_Band | None, _Band | None, float | None]:
     """
     Pick the two walls of one axis, either side of the start.
 
-    Returns (low, high, spacing error).  When one side has no band, it is
-    None, the other side is its strongest band and the error is None.
+    Returns (low, high, spacing error).  The start is in a corner zone, so
+    a wall pair is only accepted when the start is within ``corner_m`` of
+    one of them; clutter seen through the glass wall lies beyond that wall
+    and would put the start mid-court.  Without such a pair, one wall is
+    taken (the strongest band that leaves the start within ``corner_m``
+    of a wall, the other placed ``expected`` away) and the other is
+    returned as None, to be inferred; the error is then None.
     """
     bands = _bands(values, walls)
     low = [b for b in bands if b.centre < start]
     high = [b for b in bands if b.centre > start]
-    if low and high:
-        pairs = [(abs(h.centre - lo.centre - expected), -(lo.count + h.count), lo, h)
-                 for lo in low for h in high]
+    pairs = [(abs(h.centre - lo.centre - expected), -(lo.count + h.count), lo, h)
+             for lo in low for h in high]
+    near = [p for p in pairs if min(start - p[2].centre, p[3].centre - start) <= corner_m]
+    if near:
+        error, _, lo, h = min(near, key=lambda p: (p[0], p[1]))
+        return lo, h, error
+    singles = [b for b in low if min(start - b.centre, b.centre + expected - start) <= corner_m]
+    singles += [b for b in high if min(b.centre - start, start - b.centre + expected) <= corner_m]
+    if singles:
+        best = max(singles, key=lambda b: b.count)
+        return (best, None, None) if best.centre < start else (None, best, None)
+    # Nothing fits a start in a corner: take the best pair anyway and let
+    # the corner check in fit_court report it.
+    if pairs:
         error, _, lo, h = min(pairs, key=lambda p: (p[0], p[1]))
         return lo, h, error
     strongest = max(low + high, key=lambda b: b.count, default=None)
@@ -427,14 +452,20 @@ def _pick_walls(
     rot: np.ndarray, start: np.ndarray, arena: ArenaConfig, walls: WallsConfig
 ) -> tuple[bool, tuple, tuple]:
     """Choose which court axis is long and the wall bands on each axis."""
+    # Odom scale is not known yet: allow scale_error on the zone size.
+    corner_m = (arena.zone_diagonal_m * (1.0 + walls.scale_error)
+                + walls.ransac_threshold_m)
     options = []
     for u_long in (True, False):
         u_size = arena.court_length_m if u_long else arena.court_width_m
         v_size = arena.court_width_m if u_long else arena.court_length_m
-        u_pick = _pick_axis(rot[:, 0], start[0], u_size, walls)
-        v_pick = _pick_axis(rot[:, 1], start[1], v_size, walls)
-        errors = [p[2] for p in (u_pick, v_pick) if p[2] is not None]
-        options.append((sum(errors), u_long, u_pick, v_pick))
+        u_pick = _pick_axis(rot[:, 0], start[0], u_size, corner_m, walls)
+        v_pick = _pick_axis(rot[:, 1], start[1], v_size, corner_m, walls)
+        # Relative spacing error per axis; an axis with a wall to infer
+        # counts as scale_error, the most a found pair may be off by.
+        cost = sum(walls.scale_error if pick[2] is None else pick[2] / size
+                   for pick, size in ((u_pick, u_size), (v_pick, v_size)))
+        options.append((cost, u_long, u_pick, v_pick))
     _, u_long, u_pick, v_pick = min(options, key=lambda o: o[0])
 
     missing = [name for name, band in zip(

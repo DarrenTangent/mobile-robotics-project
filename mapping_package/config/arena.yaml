@@ -12,11 +12,13 @@
 # Every key is required.  Unknown keys are rejected, so a typo cannot be
 # silently ignored.
 
-# Long side of the court, wall to wall, in metres.  Measured 2026-12-09.
-court_length_m: 10.2
+# Long side of the court, wall to wall, in metres.  From the answer spec
+# (972 cm), 2026-12-10; the 2026-12-09 tape measure gave 10.2.
+court_length_m: 9.72
 
-# Short side of the court, wall to wall, in metres.  Measured 2026-12-09.
-court_width_m: 6.25
+# Short side of the court, wall to wall, in metres.  From the answer spec
+# (638 cm), 2026-12-10; the 2026-12-09 tape measure gave 6.25.
+court_width_m: 6.38
 
 # Size of each coloured corner zone sheet, in metres.  Measured 2026-12-09
 # (76 cm x 107 cm).  Which side lies along which wall is not needed.
