@@ -13,7 +13,7 @@
 # Settings (environment):
 #   MAP=~/premap/arena1/prior_map.yaml   Kiran's real prior map (default: a test map from SEED)
 #   START_ZONE=red  SEED=1               start zone; SEED places standees (and makes the test map)
-#   ZONES=sheet                          zones = the measured sheets (1.07 x 0.76) instead of 1.5 m
+#   ZONES=square                         1.5 m squares instead of the real sheets (0.76 x 1.07, default)
 #   MISSION_TIMEOUT=420                  s for the simulated run
 #
 # Real nodes: Mapping (map_server + live_map relay + viewpoint_node), Mission Control
@@ -64,8 +64,8 @@ prepare() {  # zone file and map for this run
     local share="$WS/install/first_responder_navigation/share/first_responder_navigation"
     local arena="$WS/install/mapping_package/share/mapping_package/config/arena.yaml"
     ZONES_FILE="$OUT/arena_zones_court.yaml"
-    local sheet=(); [ "${ZONES:-}" = sheet ] && sheet=(--sheet)
-    ros2 run first_responder_navigation make_arena_zones --mapping-arena "$arena" "${sheet[@]}" -o "$ZONES_FILE" >/dev/null \
+    local square=(); [ "${ZONES:-}" = square ] && square=(--square)
+    ros2 run first_responder_navigation make_arena_zones --mapping-arena "$arena" "${square[@]}" -o "$ZONES_FILE" >/dev/null \
         || { fail "could not make the court-frame zone file from $arena"; exit 1; }
     if [ -n "${MAP:-}" ]; then
         MAP_FILE="$(eval echo "$MAP")"
@@ -93,7 +93,6 @@ start_stack() {  # start_stack <with_mission true|false> <log>
     case $? in
         0) pass "navigation is up on Mapping's map" ;;
         2) fail "a node failed at startup:"; grep -E "Aborting|died|ParamError|rules|ERROR|Error" "$2" | head -8 | cut -c1-200
-           grep -q "short of fitting inside the zone" "$2" && note "the exit zones are too small for the car at the exit headings (ZONES=sheet?)"
            return 1 ;;
         *) fail "navigation not up after 150 s"; tail -15 "$2"; return 1 ;;
     esac
@@ -176,6 +175,8 @@ test_mission() {
     n=$(grep -c "BUMP #" "$log"); [ "$n" -eq 0 ] && pass "no bumps" || fail "$n bumps"
     n=$(grep -c "Search viewpoint failed" "$log"); [ "$n" -eq 0 ] || note "$n viewpoint goals failed"
     grep -q "WRONG zone" "$log" && fail "entered a WRONG zone: keep-out did not hold"
+    grep -q "short of fitting inside the zone" "$log" \
+        && note "navigation warns its goal tolerance cannot guarantee the whole car on the sheet: mission control must check containment"
 }
 
 sweep() {

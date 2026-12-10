@@ -18,13 +18,14 @@ Explicit axes, for a different room:
 
 Mapping's court frame (the integration test, and the run when Mapping's prior map is used):
 
-    make_arena_zones --mapping-arena mapping_package/config/arena.yaml -o arena_zones_court.yaml
-    make_arena_zones --mapping-arena .../arena.yaml --sheet -o ...   # zones = the measured sheets
+    make_arena_zones --mapping-arena mapping_package/config/arena.yaml -o arena_zones.yaml   # the real sheets
+    make_arena_zones --mapping-arena .../arena.yaml --square -o ...   # 1.5 m squares (old scoring sheet)
 
 Origin at the court corner of the first zone in corner_zones_ccw, as Mapping's /map. The
-file is the same whatever the start zone. Zones are --zone-size squares (default 1.5, the
-scoring sheet), or with --sheet the measured sheets (zone_length_m along the long walls:
-[CHECK] the real orientation).
+file is the same whatever the start zone. Zones are the measured sheets (zone_length_m
+along the long walls: 0.76 m along x, 1.07 m along y), or with --square --zone-size squares.
+On a sheet the car fits only lying along it, so the exit pose puts the car centre on the
+sheet centre, facing along the sheet into the end wall.
 """
 
 import argparse
@@ -64,19 +65,41 @@ def court_zone_file(args, command) -> str:
     length, width = float(a["court_length_m"]), float(a["court_width_m"])
     first = width if a["first_wall"] == "short" else length
     other = length if a["first_wall"] == "short" else width
-    if args.sheet:
+    sheet = not args.square
+    if sheet:
         zl, zw = float(a["zone_length_m"]), float(a["zone_width_m"])
-        # [CHECK] sheet orientation: zone_length_m along the long walls.
+        # The sheets lie with zone_length_m along the long walls (team, 2026-12-10: 0.76 x by 1.07 y).
         zone_x, zone_y = (zw, zl) if a["first_wall"] == "short" else (zl, zw)
     else:
         zone_x = zone_y = args.zone_size
     bounds, exits = court_layout(first, other, a["corner_zones_ccw"], zone_x, zone_y)
+    if sheet:
+        exits = sheet_exits(bounds, other if a["first_wall"] == "short" else first,
+                            along_y=zone_y >= zone_x, base_offset=args.base_offset)
     c = a["corner_zones_ccw"]
+    how = (f"exit pose: the CAR centre on the sheet centre ({args.base_offset} m ahead of base_link), "
+           "facing along the sheet into the end wall" if sheet else "exit poses are zone centres facing the corner")
     return zones_param_file(bounds, exits, frame=(
         f"Mapping's court frame: origin {c[0]} corner, +x to {c[1]}, +y to {c[3]}"), comment=(
-        f"Court {first} x {other} m, zones {zone_x} x {zone_y} m; same file for every start zone.\n"
-        f"Generated: make_arena_zones {command}\n"
-        "Exit poses are zone centres; navigation checks at launch that the whole car fits."))
+        f"Court {first} x {other} m, zones {zone_x} x {zone_y} m ({'measured sheets' if sheet else 'squares'}); "
+        f"same file for every start zone.\n"
+        f"Generated: make_arena_zones {command}\n{how}."))
+
+
+def sheet_exits(bounds: dict, extent_y: float, along_y: bool, base_offset: float) -> dict:
+    """Exit poses for the real sheets: the car fits only lying along the sheet. base_link is
+    `base_offset` behind the car centre, so it goes that far back from the sheet centre;
+    the heading points into the end wall (out of the court along the sheet's long side)."""
+    import math
+    exits = {}
+    for c, (x0, y0, x1, y1) in bounds.items():
+        cx, cy = (x0 + x1) / 2, (y0 + y1) / 2
+        if along_y:
+            yaw = math.pi / 2 if cy > extent_y / 2 else -math.pi / 2
+        else:
+            yaw = 0.0 if cx > (min(b[0] for b in bounds.values()) + max(b[2] for b in bounds.values())) / 2 else math.pi
+        exits[c] = (round(cx - base_offset * math.cos(yaw), 4), round(cy - base_offset * math.sin(yaw), 4), round(yaw, 4))
+    return exits
 
 
 def main(argv=None):
@@ -99,8 +122,11 @@ def main(argv=None):
                                                          "default: the start zone")
     ap.add_argument("--mapping-arena", metavar="ARENA_YAML",
                     help="zones in Mapping's court frame, from mapping_package/config/arena.yaml")
-    ap.add_argument("--sheet", action="store_true",
-                    help="with --mapping-arena: zones are the measured sheets, not --zone-size squares")
+    ap.add_argument("--square", action="store_true",
+                    help="with --mapping-arena: --zone-size squares instead of the measured sheets (default)")
+    ap.add_argument("--sheet", action="store_true", help=argparse.SUPPRESS)   # the default now; kept for old commands
+    ap.add_argument("--base-offset", type=float, default=0.085,
+                    help="car centre ahead of base_link, m (robot.yaml vehicle.base_link_to_center)")
     ap.add_argument("-o", "--output", default="-", help="output file (default: stdout)")
     args = ap.parse_args(argv)
     command = " ".join(sys.argv[1:] if argv is None else argv)

@@ -34,7 +34,7 @@ def _setup(context):
     world = Node(
         package="navigation_sim", executable="sim_world", name="sim_world", namespace=ns, output="screen",
         parameters=[zones, {
-            "seed": int(arg("seed")),
+            "seed": int(arg("seed")), "start_zone": arg("start_zone"),
             "length": float(v["length"]), "width": float(v["width"]),
             "base_link_to_center": float(v["base_link_to_center"]),
             "minimum_turning_radius": float(v["minimum_turning_radius"]),
@@ -67,6 +67,8 @@ def generate_launch_description():
     nav_share = Path(get_package_share_directory(NAV))
     return LaunchDescription([
         DeclareLaunchArgument("seed", default_value="-1", description="arena seed (-1: random)"),
+        DeclareLaunchArgument("start_zone", default_value="",
+                              description="start at this zone's centre (court-frame zone files); \"\": start_pose (0, 0)"),
         DeclareLaunchArgument("with_mission", default_value="true",
                               description="also start the Mission Controller if it is built"),
         DeclareLaunchArgument("namespace", default_value=""),

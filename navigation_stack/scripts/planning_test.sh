@@ -78,9 +78,11 @@ start_sim() {  # start_sim <with_mission true|false> <logfile>
         return 1
     fi
     # Own process group (setsid), so stop_sim can stop the launch and every node it started.
-    local zones="$WS/install/first_responder_navigation/share/first_responder_navigation/config/arena_zones_$START_ZONE.yaml"
-    [ -f "$zones" ] || { fail "no zone file for START_ZONE=$START_ZONE: $zones"; return 1; }
-    setsid ros2 launch navigation_sim sim.launch.py seed:="$SEED" with_mission:="$1" arena_zones:="$zones" > "$2" 2>&1 &
+    # The run's zone file: Mapping's court frame ((0,0) = red corner) with the real sheets (0.76 x 1.07).
+    local zones="$WS/install/first_responder_navigation/share/first_responder_navigation/config/arena_zones.yaml"
+    [ -f "$zones" ] || { fail "no zone file: $zones"; return 1; }
+    setsid ros2 launch navigation_sim sim.launch.py seed:="$SEED" with_mission:="$1" arena_zones:="$zones" \
+        start_zone:="$START_ZONE" > "$2" 2>&1 &
     SIM=$!
     echo "  simulator + navigation starting (log: $2) ..."
     wait_for "Managed nodes are active" "$2" 120

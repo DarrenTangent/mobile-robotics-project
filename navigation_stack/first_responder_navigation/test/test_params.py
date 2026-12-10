@@ -140,18 +140,29 @@ class TestRules(unittest.TestCase):
         nav2["behavior_server"]["ros__parameters"]["spin"] = {"plugin": "nav2_behaviors/Spin"}
         self.assertRejected(nav2=nav2)
 
-    def test_exit_tolerance_keeps_whole_car_in_zone(self):
-        self.assertRejected(nav2=self._nav2_with(
-            "controller_server.ros__parameters.general_goal_checker.xy_goal_tolerance", 0.5))
+    # Exit fit is a WARNING since the real sheets (0.76 x 1.07 m): no Nav2 tolerance a car can meet
+    # guarantees the whole car is inside, so Mission Control judges containment.
+    def exit_warnings(self, **kw):
+        _, warnings = build(**kw)
+        return [w for w in warnings if "exit:" in w]
 
-    def test_exit_pose_near_zone_edge_rejected(self):
+    def test_exit_fit_warns_not_refuses(self):
+        self.assertTrue(self.exit_warnings())            # default 0.30 m / 1 rad on 0.76 x 1.07 sheets
+
+    def test_exit_fits_with_a_tight_tolerance(self):
+        nav2 = self._nav2_with("controller_server.ros__parameters.general_goal_checker.xy_goal_tolerance", 0.05)
+        nav2["controller_server"]["ros__parameters"]["general_goal_checker"]["yaw_goal_tolerance"] = 0.1
+        self.assertEqual(self.exit_warnings(nav2=nav2), [])   # along the sheet the car does fit
+
+    def test_exit_pose_near_zone_edge_warned(self):
         b = ZONES["/**"]["ros__parameters"]["yellow_zone_bounds"]
-        self.assertRejected(zones=zones_with(yellow_exit_pose=[b[2] - 0.2, (b[1] + b[3]) / 2, 0.0]))
+        self.assertTrue(any("yellow" in w for w in self.exit_warnings(
+            zones=zones_with(yellow_exit_pose=[b[2] - 0.05, (b[1] + b[3]) / 2, 0.0]))))
 
-    def test_long_car_rejected_at_exit(self):
+    def test_long_car_warned_at_exit(self):
         robot = copy.deepcopy(ROBOT)
         robot["vehicle"]["length"] = 1.2
-        self.assertRejected(robot=robot)
+        self.assertTrue(self.exit_warnings(robot=robot))
 
     def test_missing_zone_rejected(self):
         z = copy.deepcopy(ZONES)
