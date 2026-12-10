@@ -23,6 +23,8 @@ setup(
     entry_points={
         "console_scripts": [
             "sim_world = navigation_sim.sim_node:main",
+            "make_test_map = navigation_sim.map_world:main",
+            "integration_probe = navigation_sim.integration_probe:main",
         ],
     },
 )

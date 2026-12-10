@@ -9,6 +9,11 @@ Car driver            subscribes to the command topic and moves like a car
 
 It also referees: it counts bumps (sim/bumps) and logs when the whole car is
 inside a zone. Use it only for testing; never launch it with the real car.
+
+Integration mode (world_map:=<prior_map.yaml>): the world is a Mapping prior map
+(obstacles from its occupied cells, standees placed on them), and /map and
+exploration/viewpoints are left to Mapping's real nodes. start_zone:=<colour>
+starts the car at that zone's centre, facing the court centre.
 """
 
 import math
@@ -26,6 +31,7 @@ from visualization_msgs.msg import Marker, MarkerArray
 
 from first_responder_interfaces.msg import ExitClue, StandeeDetection
 
+from .map_world import arena_from_map, load_map_yaml, start_pose_in
 from .sim_core import (COLOURS, CarState, CloudModel, Vehicle, collides, generate_arena, in_view, occupancy,
                        rect_center, step_car, viewpoints, whole_car_in)
 
@@ -56,6 +62,8 @@ class SimWorld(Node):
         p = {name: self.declare_parameter(name, default).value for name, default in (
             ("seed", -1),
             ("start_pose", [0.0, 0.0, 0.0]),
+            ("start_zone", ""),        # overrides start_pose: that zone's centre, facing the court centre
+            ("world_map", ""),         # Mapping prior map YAML: integration mode
             ("map_frame", "map"), ("odom_frame", "odom"), ("base_frame", "base_link"),
             ("cmd_topic", "cmd_vel"), ("odom_topic", "odom"), ("pose_topic", "localization/pose"),
             ("cloud_topic", "/zed/zed_node/point_cloud/cloud_registered"), ("map_topic", "/map"),
@@ -71,12 +79,22 @@ class SimWorld(Node):
             raise ValueError("load the shared zone file (arena_zones.yaml) into sim_world")
         self.car = Vehicle(p["length"], p["width"], p["base_link_to_center"], p["minimum_turning_radius"],
                            p["max_linear_vel"], p["max_accel"], p["max_decel"], p["backup_speed"])
-        sx, sy, syaw = p["start_pose"]
+        if p["start_zone"]:
+            if p["start_zone"] not in zones:
+                raise ValueError(f"start_zone must be one of {sorted(zones)}")
+            sx, sy, syaw = start_pose_in(zones, p["start_zone"])
+        else:
+            sx, sy, syaw = p["start_pose"]
         start = next((c for c, b in zones.items() if b[0] <= sx <= b[2] and b[1] <= sy <= b[3]), None)
         if start is None:
             raise ValueError("start_pose must be inside a zone")
         seed = None if p["seed"] < 0 else int(p["seed"])
-        self.arena = generate_arena(zones, start, seed=seed)
+        self.from_mapping = bool(p["world_map"])
+        if self.from_mapping:
+            values, res, origin = load_map_yaml(p["world_map"])
+            self.arena = arena_from_map(values, res, origin, zones, start, seed=seed)
+        else:
+            self.arena = generate_arena(zones, start, seed=seed)
         self.state = CarState(sx, sy, syaw, 0.0)
         self.cloud = CloudModel(self.arena)
         self.cmd, self.cmd_time = (0.0, 0.0), None
@@ -87,8 +105,9 @@ class SimWorld(Node):
                              durability=DurabilityPolicy.TRANSIENT_LOCAL)
         volatile = QoSProfile(depth=10, reliability=ReliabilityPolicy.RELIABLE,
                               durability=DurabilityPolicy.VOLATILE)
-        self.map_pub = self.create_publisher(OccupancyGrid, p["map_topic"], latched)
-        self.vp_pub = self.create_publisher(PoseArray, "exploration/viewpoints", latched)
+        # In integration mode Mapping's nodes own /map and exploration/viewpoints.
+        self.map_pub = None if self.from_mapping else self.create_publisher(OccupancyGrid, p["map_topic"], latched)
+        self.vp_pub = None if self.from_mapping else self.create_publisher(PoseArray, "exploration/viewpoints", latched)
         self.pose_pub = self.create_publisher(PoseWithCovarianceStamped, p["pose_topic"], volatile)
         self.odom_pub = self.create_publisher(Odometry, p["odom_topic"], 10)
         self.cloud_pub = self.create_publisher(PointCloud2, p["cloud_topic"], qos_profile_sensor_data)
@@ -128,8 +147,9 @@ class SimWorld(Node):
     def _republish_static(self):
         """Same /map and viewpoints again (unchanged content: Nav2 and the Cost Service keep their
         caches), for viewers that subscribe late without latching (rosbridge / Foxglove)."""
-        self.map_pub.publish(self.map_msg)
-        self.vp_pub.publish(self.vp_msg)
+        if self.map_pub is not None:
+            self.map_pub.publish(self.map_msg)
+            self.vp_pub.publish(self.vp_msg)
 
     def _publish_truth(self):
         """The simulated arena's answer key, for Foxglove/RViz: obstacles, standees, the star."""
@@ -158,6 +178,12 @@ class SimWorld(Node):
         self.truth_pub.publish(out)
 
     def _publish_static(self):
+        if self.map_pub is None:
+            self.get_logger().info(f"world from Mapping's map {self.p['world_map']}: "
+                                   "/map and exploration/viewpoints come from Mapping")
+            self._publish_truth()
+            self.bump_pub.publish(UInt32(data=0))
+            return
         grid, ox, oy = occupancy(self.arena, 0.05)
         m = OccupancyGrid(header=self._header(self.p["map_frame"]))
         m.info.map_load_time = m.header.stamp

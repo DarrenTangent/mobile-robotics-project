@@ -90,8 +90,16 @@ class TestZones(unittest.TestCase):
         for start in ROOM_CORNERS:
             f = load_yaml(PKG / "config" / f"arena_zones_{start}.yaml")["/**"]["ros__parameters"]
             self.assertEqual(bounds_from_params(f), layout_zones(6.38, 9.72, 1.5, start, *room_axes(start))[0])
-        self.assertEqual(BOUNDS, bounds_from_params(
-            load_yaml(PKG / "config" / "arena_zones_red.yaml")["/**"]["ros__parameters"]))
+    def test_default_is_mappings_court_frame(self):
+        # The run's default zone file is Mapping's court frame: (0,0) = the red zone's corner.
+        from first_responder_navigation.zones import court_layout
+        arena = load_yaml(PKG.parents[1] / "mapping_package" / "config" / "arena.yaml")
+        self.assertEqual(arena["first_wall"], "short")
+        bounds, _ = court_layout(arena["court_width_m"], arena["court_length_m"], arena["corner_zones_ccw"], 1.5, 1.5)
+        self.assertEqual(BOUNDS, bounds)
+        self.assertEqual(BOUNDS["red"][:2], (0.0, 0.0))
+        self.assertEqual(bounds_from_params(load_yaml(PKG / "config" / "arena_zones_court.yaml")["/**"]["ros__parameters"]),
+                         BOUNDS)
 
     def test_layout_rejects_repeated_colours(self):
         with self.assertRaises(ValueError):
