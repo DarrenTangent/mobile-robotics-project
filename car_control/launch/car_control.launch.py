@@ -24,8 +24,9 @@ def generate_launch_description():
 			executable='car_control_test',
 			name='car_control_node',
 			output='screen',
-			# remappings=[('/camera/odom', '/zed/zed_node/odom')]
-		
+			# car_control_test subscribes to the relative name camera/odom;
+			# the ZED wrapper publishes its odometry on /zed/zed_node/odom.
+			remappings=[('camera/odom', '/zed/zed_node/odom')]
 			)
 
 		])
