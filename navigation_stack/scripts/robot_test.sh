@@ -46,7 +46,7 @@
 #   ODOM_TOPIC=/zed/zed_node/odom  CLOUD_TOPIC=/zed/zed_node/point_cloud/cloud_registered  CMD_TOPIC=cmd_vel
 #   DRILL_TIMEOUT=90      s before a drill is cancelled
 #   CAR_DOMAIN=           ROS_DOMAIN_ID of the car (default: unset = 0, as car_control's launch)
-#   CAR_WS=~/ros2_ws      workspace with car_control, zed_wrapper, micro_ros_agent (also /root/ros2_ws)
+#   CAR_WS=~/ros2_ws      workspace with car_control, zed_wrapper, micro_ros_agent (also /root/ros2_ws, /home/*/ros2_ws)
 #   SERIAL_DEV=/dev/ttyACM0  ZED_MODEL=zed2
 #   PLANNING_WS=/opt/team/planning_test_ws   the workspace to use (as planning_test.sh)
 # Results: ~/robot_test_results/<date-time>/
@@ -77,7 +77,7 @@ CAR_MARGIN=0.35   # m: half the car's diagonal plus a little; goals keep this fa
 DISTRO="$(ls /opt/ros | head -n1)"
 # shellcheck disable=SC1090
 source "/opt/ros/$DISTRO/setup.bash"
-for d in "${CAR_WS:-}" "$HOME/ros2_ws" /root/ros2_ws; do   # car_control, zed_wrapper, micro_ros_agent
+for d in "${CAR_WS:-}" "$HOME/ros2_ws" /root/ros2_ws /home/*/ros2_ws; do   # car_control, zed_wrapper, micro_ros_agent
     # shellcheck disable=SC1090
     [ -n "$d" ] && [ -r "$d/install/setup.bash" ] && { source "$d/install/setup.bash"; CAR_WS="$d"; break; }
 done
