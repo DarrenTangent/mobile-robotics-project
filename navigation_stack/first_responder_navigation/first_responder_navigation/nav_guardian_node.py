@@ -12,19 +12,61 @@ to its configure/activate request is lost (seen: controller_server configured, t
 manager never heard, nothing else came up). A server still not active `bringup_timeout`
 s after this node started is brought up by this node, bt_navigator last.
 
-    parameters: node_names (list, bt_navigator last), period (s), bringup_timeout (s)
+And it unsticks a hung bt_navigator: after a "send_goal failed" Foxy's tree can also hang
+instead of crashing (seen: goal accepted, then nothing). While a NavigateToPose goal is
+executing, bt_navigator publishes feedback every loop; if that stops for `hang_timeout`
+s, this node kills that bt_navigator (only the one on its own ROS domain and namespace),
+so it is respawned and reactivated, and Mission Control's goal ends as failed.
+
+    parameters: node_names (list, bt_navigator last), period (s), bringup_timeout (s),
+                hang_timeout (s, 0 = off)
 """
 
-from typing import Dict, List
+import os
+import signal
+from typing import Dict, List, Optional
 
 import rclpy
+from action_msgs.msg import GoalStatus, GoalStatusArray
 from lifecycle_msgs.msg import State, Transition
+from nav2_msgs.action import NavigateToPose
+from rclpy.qos import QoSProfile, ReliabilityPolicy
 from lifecycle_msgs.srv import ChangeState, GetState
 from rclpy.node import Node
 
 STATE_NAMES = {State.PRIMARY_STATE_UNKNOWN: "unknown", State.PRIMARY_STATE_UNCONFIGURED: "unconfigured",
                State.PRIMARY_STATE_INACTIVE: "inactive", State.PRIMARY_STATE_ACTIVE: "active",
                State.PRIMARY_STATE_FINALIZED: "finalized"}
+
+
+def pick_pids(procs, executable: str, domain: str, namespace: str) -> List[int]:
+    """procs: [(pid, cmdline args, environ dict)]. The pids running `executable` on this ROS
+    domain and namespace only, never another team's or test's copy."""
+    out = []
+    for pid, args, env in procs:
+        if not any(a.endswith(executable) for a in args[:2]):
+            continue
+        if env.get("ROS_DOMAIN_ID", "0") != domain:
+            continue
+        ns_args = [a.split(":=", 1)[1] for a in args if a.startswith("__ns:=")]
+        if (ns_args[0] if ns_args else "/") != (namespace or "/"):
+            continue
+        out.append(pid)
+    return out
+
+
+def _processes():
+    for d in os.listdir("/proc"):
+        if not d.isdigit():
+            continue
+        try:
+            with open(f"/proc/{d}/cmdline", "rb") as f:
+                args = [a.decode(errors="replace") for a in f.read().split(b"\0") if a]
+            with open(f"/proc/{d}/environ", "rb") as f:
+                env = dict(kv.decode(errors="replace").split("=", 1) for kv in f.read().split(b"\0") if b"=" in kv)
+        except OSError:
+            continue
+        yield int(d), args, env
 
 
 def next_transition(state_id: int, was_active: bool, bringup_overdue: bool = False):
@@ -56,10 +98,54 @@ class NavGuardian(Node):
         self.was_active: Dict[str, bool] = {n: False for n in names}
         self.busy: Dict[str, bool] = {n: False for n in names}
         self.recoveries = 0
+        self.hang_timeout = float(self.declare_parameter("hang_timeout", 10.0).value)
+        self.executing_since: Optional[float] = None
+        self.last_feedback: Optional[float] = None
+        self.killed_at: Optional[float] = None
+        if self.hang_timeout > 0:
+            qos = QoSProfile(depth=10, reliability=ReliabilityPolicy.RELIABLE)
+            self.create_subscription(GoalStatusArray, f"{ns}/navigate_to_pose/_action/status", self._on_status, qos)
+            self.create_subscription(NavigateToPose.Impl.FeedbackMessage, f"{ns}/navigate_to_pose/_action/feedback",
+                                     self._on_feedback, qos)
         self.create_timer(period, self._check)
         self.get_logger().info(f"watching {', '.join(names)}: a respawned server is configured and activated again")
 
+    def _now(self) -> float:
+        return self.get_clock().now().nanoseconds / 1e9
+
+    def _on_status(self, msg):
+        executing = any(g.status == GoalStatus.STATUS_EXECUTING for g in msg.status_list)
+        if executing and self.executing_since is None:
+            self.executing_since = self._now()
+        elif not executing:
+            self.executing_since = None
+
+    def _on_feedback(self, _msg):
+        self.last_feedback = self._now()
+
+    def _check_hang(self):
+        if self.hang_timeout <= 0 or self.executing_since is None:
+            return
+        now = self._now()
+        quiet_since = max(self.executing_since, self.last_feedback or 0.0)
+        if now - quiet_since < self.hang_timeout:
+            return
+        if self.killed_at is not None and now - self.killed_at < 3 * self.hang_timeout:
+            return   # just restarted it: give it time
+        ns = self.get_namespace()
+        pids = pick_pids(_processes(), "nav2_bt_navigator/bt_navigator", os.environ.get("ROS_DOMAIN_ID", "0"), ns)
+        self.get_logger().error(f"bt_navigator hung: a goal has been executing with no feedback for "
+                                f"{now - quiet_since:.0f} s; restarting it (pids {pids})")
+        for pid in pids:
+            try:
+                os.kill(pid, signal.SIGKILL)
+            except OSError as e:
+                self.get_logger().error(f"could not stop bt_navigator pid {pid}: {e}")
+        self.killed_at = now
+        self.executing_since = None
+
     def _check(self):
+        self._check_hang()
         for name, client in self.get_state.items():
             if self.busy[name] or not client.service_is_ready():
                 continue

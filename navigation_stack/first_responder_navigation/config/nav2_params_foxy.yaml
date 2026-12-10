@@ -75,9 +75,11 @@ controller_server:
     FollowPath:
       plugin: "nav2_regulated_pure_pursuit_controller::RegulatedPurePursuitController"
       desired_linear_vel: "${speeds.max_linear_vel}"
-      lookahead_dist: 0.6
-      min_lookahead_dist: 0.4
-      max_lookahead_dist: 1.0
+      # 0.8 (was 0.6): with 0.6 m the controller asked for turns down to 0.33 m radius (the
+      # car can do 0.9 m), ran wide and ended nose-on to obstacles (integration test).
+      lookahead_dist: 0.8
+      min_lookahead_dist: 0.6
+      max_lookahead_dist: 1.2
       lookahead_time: 1.5
       use_velocity_scaled_lookahead_dist: false
       transform_tolerance: 0.1

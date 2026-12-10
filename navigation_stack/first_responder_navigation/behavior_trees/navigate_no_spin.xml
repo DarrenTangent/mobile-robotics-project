@@ -3,7 +3,7 @@
 
   - Replans at 1 Hz.
   - No Spin anywhere.
-  - On failure: clear costmaps, wait, back up 0.4 m slowly (0.15 m/s) and straight
+  - On failure: clear costmaps, wait, back up 0.5 m slowly (0.15 m/s) and straight
     (BackUp stops early if the local costmap, which includes /map, shows a
     collision behind), replan, retry ONCE, then fail the goal back to the
     Mission Controller. Planned routes stay forward-only.
@@ -33,9 +33,9 @@
           <ClearEntireCostmap server_timeout="1000" name="ClearGlobalCostmap-Subtree" service_name="global_costmap/clear_entirely_global_costmap"/>
           <Wait server_timeout="1000" wait_duration="2"/>
           <!-- Foxy's BackUp has no time limit: if the car cannot move back (wedged, or odometry
-               not moving) it would run forever. 0.4 m at 0.15 m/s takes ~3 s; give up after 8 s. -->
+               not moving) it would run forever. 0.5 m at 0.15 m/s takes ~3.5 s; give up after 8 s. -->
           <Timeout msec="8000">
-            <BackUp server_timeout="1000" backup_dist="0.4" backup_speed="0.15"/>
+            <BackUp server_timeout="1000" backup_dist="0.5" backup_speed="0.15"/>
           </Timeout>
         </Sequence>
       </ReactiveFallback>
