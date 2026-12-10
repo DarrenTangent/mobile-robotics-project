@@ -12,7 +12,9 @@
 #
 # Settings (environment):
 #   MAP=~/premap/arena1/prior_map.yaml   Kiran's real prior map (default: a test map from SEED)
-#   START_ZONE=red  SEED=1               start zone; SEED places standees (and makes the test map)
+#   START_ZONE=red  SEED=1               start zone; SEED makes the test map
+#   STANDEES=random                      standee layout, star and exit: new every run (default), or a
+#                                        number to repeat a run (each run prints the number it used)
 #   ZONES=square                         1.5 m squares instead of the real sheets (0.76 x 1.07, default)
 #   MISSION_TIMEOUT=420                  s for the simulated run
 #
@@ -25,6 +27,7 @@ WS="${PLANNING_WS:-$HOME/planning_test_ws}"
 HERE="$(cd "$(dirname "$0")" && pwd)"
 OUT="$HOME/integration_test_results/$(date +%Y%m%d-%H%M%S)"
 SEED="${SEED:-1}"
+STANDEES="${STANDEES:-random}"   # standees are put out fresh for each real run
 START_ZONE="${START_ZONE:-red}"
 MISSION_TIMEOUT="${MISSION_TIMEOUT:-420}"
 export ROS_LOCALHOST_ONLY=1
@@ -85,8 +88,10 @@ clean_nodes() { pkill -INT -f "$TEST_PROCS" 2>/dev/null; sleep 3; pkill -KILL -f
 
 start_stack() {  # start_stack <with_mission true|false> <log>
     if leftovers; then fail "an earlier test is still running: bash $0 clean"; return 1; fi
+    STANDEE_SEED="$STANDEES"; [ "$STANDEES" = random ] && STANDEE_SEED=$((RANDOM % 10000))
+    note "standee layout: STANDEES=$STANDEE_SEED (not in /map: seen only by the camera and simulated YOLO)"
     setsid ros2 launch navigation_sim integration.launch.py map:="$MAP_FILE" arena_zones:="$ZONES_FILE" \
-        start_zone:="$START_ZONE" seed:="$SEED" with_mission:="$1" > "$2" 2>&1 &
+        start_zone:="$START_ZONE" seed:="$STANDEE_SEED" with_mission:="$1" > "$2" 2>&1 &
     STACK=$!
     echo "  Mapping + navigation + simulator starting (log: $2) ..."
     wait_for "Managed nodes are active" "$2" 150

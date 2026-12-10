@@ -206,6 +206,33 @@ def _cells_occupied(values, resolution, origin, rect: Rect) -> bool:
     return bool((values[r0:r1 + 1, c0:c1 + 1] == OCCUPIED).any())
 
 
+def _standee_against_face(values, resolution, origin, o: Rect, face: int, width: float = 0.4,
+                          depth: float = 0.1) -> Optional[Rect]:
+    """A standee on free floor touching the real outline of blob o on one face (0 +x, 1 -x,
+    2 +y, 3 -y): slid in from the bounding box edge until it meets occupied cells, so it leans
+    against the object even when the blob is irregular. None if no free spot exists."""
+    x0, y0, x1, y1 = o
+    cx, cy = (x0 + x1) / 2, (y0 + y1) / 2
+    w = min(width, (y1 - y0) if face in (0, 1) else (x1 - x0))
+    if w < 0.2:
+        return None
+    step, best = resolution / 2, None
+    for k in range(0, int(max(x1 - x0, y1 - y0) / step) + 1):
+        d = k * step   # how far inside the bounding box the standee's inner edge is
+        if face == 0:
+            s = (x1 - d + 0.01, cy - w / 2, x1 - d + 0.01 + depth, cy + w / 2)
+        elif face == 1:
+            s = (x0 + d - 0.01 - depth, cy - w / 2, x0 + d - 0.01, cy + w / 2)
+        elif face == 2:
+            s = (cx - w / 2, y1 - d + 0.01, cx + w / 2, y1 - d + 0.01 + depth)
+        else:
+            s = (cx - w / 2, y0 + d - 0.01 - depth, cx + w / 2, y0 + d - 0.01)
+        if _occupied_fraction(values, resolution, origin, s) > 0:
+            break      # touched the object: the previous position leans against it
+        best = s
+    return best
+
+
 def _standee_inside_face(o: Rect, face: int, width: float = 0.4, depth: float = 0.1) -> Rect:
     """A standee lying flush INSIDE obstacle o along one face (0 +x, 1 -x, 2 +y, 3 -y), no wider
     than the face: standees stand in the arena during the premap drive, so the prior map
@@ -222,9 +249,11 @@ def _standee_inside_face(o: Rect, face: int, width: float = 0.4, depth: float = 
 def arena_from_map(values: np.ndarray, resolution: float, origin: Tuple[float, float], zones: dict,
                    start_zone: str, seed: Optional[int] = None, n_standees: int = 12,
                    zone_clearance: float = 0.5, wall_band: float = 0.15) -> Arena:
-    """A sim Arena whose obstacles are the map's, with standees lying flush inside obstacle faces
-    (they are in the premap, so Navigation's map already holds them; the camera and Perception
-    still see them), inside the court, `zone_clearance` from every zone; a random star and exit."""
+    """A sim Arena whose obstacles are the map's occupied cells. Standees stand on FREE floor
+    against obstacle faces, as on the day: they are put out for each run after the premap, so
+    /map does not hold them. Navigation learns of them only from the camera (point cloud) and
+    Perception (YOLO, simulated); a different `seed` gives a different layout. Each standee is
+    inside the court and `zone_clearance` from every zone; a random star and exit."""
     rng = np.random.default_rng(seed)
     b = np.array(list(zones.values()))
     court = (float(b[:, 0].min()), float(b[:, 1].min()), float(b[:, 2].max()), float(b[:, 3].max()))
@@ -241,11 +270,9 @@ def arena_from_map(values: np.ndarray, resolution: float, origin: Tuple[float, f
     for i, face in candidates:
         if len(standees) >= n_standees:
             break
-        s = _standee_inside_face(blobs[i], face)
-        if (s[2] - s[0]) * (s[3] - s[1]) < 0.01:      # face too small to hold a standee
-            continue
-        if _occupied_fraction(values, resolution, origin, s) < 0.6:
-            continue                                   # the bounding box edge, not the real blob
+        s = _standee_against_face(values, resolution, origin, blobs[i], face)
+        if s is None:
+            continue                                   # no free floor against that face
         if not (court[0] + 0.05 <= s[0] and s[2] <= court[2] - 0.05 and court[1] + 0.05 <= s[1] and s[3] <= court[3] - 0.05):
             continue
         if any(rect_distance(s, z) < zone_clearance for z in zones.values()):
