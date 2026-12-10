@@ -16,6 +16,12 @@
 """
 Phase 1 node: record the premap grid while the robot is driven by hand.
 
+Recording starts on ``mapping/premap_start`` and ends, with a save, on
+``mapping/premap_stop`` (the Mission Controller calls both; see
+``premap_session.py`` for the rules).  Each start begins a fresh grid with
+odom as it is then.  ``autostart`` records from launch instead, for use
+without the Mission Controller.
+
 Subscribes
     ``ros.cloud_topic`` (sensor_msgs/PointCloud2, sensor-data QoS): the ZED
     2i point cloud.
@@ -40,13 +46,21 @@ Publishes
     RViz draws older clouds with the latest correction.  The grid frame is
     not called ``map`` because the ZED publishes its own ``map`` frame.
 Provides
+    ``mapping/premap_start`` (std_srvs/Trigger): start recording a fresh
+    grid.  Refused while recording, or when no cloud arrived in the last
+    second.
+    ``mapping/premap_stop`` (std_srvs/Trigger): stop recording and write
+    ``<output_dir>/raw_grid.npz``; the reply message names the file.
+    Refused while not recording; a failed save keeps recording.
     ``mapping/save_premap`` (std_srvs/Trigger): writes
-    ``<output_dir>/raw_grid.npz``, with ``ros.premap_frame`` as its frame.
-    The node also saves on Ctrl+C when at least one frame was recorded.
+    ``<output_dir>/raw_grid.npz``, with ``ros.premap_frame`` as its frame,
+    without stopping.
+    The node also saves on Ctrl+C when recording with at least one frame.
 ROS parameters
     ``mapping_config``: path to mapping.yaml (default: the installed one).
     ``output_dir``:     folder for raw_grid.npz (default ``~/premap``).
     ``preview_rate_hz``: preview publish rate (default 1.0; 0 turns it off).
+    ``autostart``:      record from launch, without premap_start (default false).
 
 All mapping work is done by ``mapping_package.premap.PremapRecorder``; this
 file only moves data between ROS and it.  Only APIs present in both Foxy
@@ -72,6 +86,7 @@ from mapping_package.errors import MappingError
 from mapping_package.geometry import quaternion_from_yaw, Rigid2D
 from mapping_package.heading import EVENT_LOCKED, EVENT_UNLOCKED
 from mapping_package.premap import PremapRecorder
+from mapping_package.premap_session import PremapSession
 from nav_msgs.msg import OccupancyGrid
 import rclpy
 from rclpy.duration import Duration
@@ -96,8 +111,8 @@ class PremapBuilder(Node):
         """
         Load mapping.yaml, make the recorder, and set up ROS.
 
-        Inputs:  ROS parameters ``mapping_config``, ``output_dir`` and
-                 ``preview_rate_hz``.
+        Inputs:  ROS parameters ``mapping_config``, ``output_dir``,
+                 ``preview_rate_hz`` and ``autostart``.
         Outputs: none.
         Errors:  ConfigError (a MappingError) for a bad mapping.yaml; main()
                  logs it and exits.
@@ -108,6 +123,8 @@ class PremapBuilder(Node):
         config_path = self.declare_parameter('mapping_config', default_config).value
         output_dir = self.declare_parameter('output_dir', '~/premap').value
         preview_rate_hz = float(self.declare_parameter('preview_rate_hz', 1.0).value)
+        # A launch argument may arrive as the text 'false', which bool() takes as True.
+        autostart = str(self.declare_parameter('autostart', False).value).lower() == 'true'
 
         self._config = load_mapping_config(config_path)
         self._ros = self._config.ros
@@ -120,6 +137,10 @@ class PremapBuilder(Node):
         self._previewed_frames = -1
         self._proc_times: list = []
         self._published_correction = None
+        self._session = PremapSession(self._ros.cloud_topic)
+        if autostart:
+            # No cloud check: the camera may still be starting.
+            self._session.recording = True
 
         # TF on its own node and thread (see module note).
         self._tf_buffer = tf2_ros.Buffer()
@@ -136,6 +157,8 @@ class PremapBuilder(Node):
         self.create_subscription(
             PointCloud2, self._ros.cloud_topic, self._on_cloud, qos_profile_sensor_data)
         self.create_service(Trigger, 'mapping/save_premap', self._on_save)
+        self.create_service(Trigger, 'mapping/premap_start', self._on_premap_start)
+        self.create_service(Trigger, 'mapping/premap_stop', self._on_premap_stop)
         self.create_timer(RETRY_PERIOD_S, self._process_waiting)
         self.create_timer(self._ros.status_period_s, self._log_status)
         self._preview_pub = None
@@ -151,10 +174,15 @@ class PremapBuilder(Node):
             f'premap_builder: config {config_path}, cloud {self._ros.cloud_topic}, '
             f'grid frame {self._ros.premap_frame} (from {self._ros.odom_frame}), '
             f'output {self._output}, '
-            f'preview {preview_rate_hz} Hz')
+            f'preview {preview_rate_hz} Hz, '
+            + ('recording from launch (autostart)' if autostart
+               else 'waiting for mapping/premap_start'))
 
     def _on_cloud(self, msg: PointCloud2) -> None:
         """Queue a new cloud and try to integrate the queue now."""
+        self._session.cloud_seen(time.monotonic())
+        if not self._session.recording:
+            return
         self._waiting.append(msg)
         while len(self._waiting) > MAX_WAITING:
             self._waiting.popleft()
@@ -275,6 +303,46 @@ class PremapBuilder(Node):
         msg.data = array.array('b', self._recorder.occupancy().tobytes())
         self._preview_pub.publish(msg)
 
+    def _on_premap_start(
+        self, request: Trigger.Request, response: Trigger.Response
+    ) -> Trigger.Response:
+        """Service handler: start recording a fresh grid (premap_session rules)."""
+        response.success, response.message = self._session.start(time.monotonic())
+        if response.success:
+            self._reset()
+            self.get_logger().info(f'premap started: {response.message}')
+        else:
+            self.get_logger().warn(f'premap start refused: {response.message}')
+        return response
+
+    def _on_premap_stop(
+        self, request: Trigger.Request, response: Trigger.Response
+    ) -> Trigger.Response:
+        """Service handler: stop recording and save (premap_session rules)."""
+        response.success, response.message = self._session.stop(
+            self.frames_recorded(), self.save)
+        if response.success:
+            self._waiting.clear()
+            self.get_logger().info(f'premap stopped: {response.message}')
+        else:
+            self.get_logger().warn(f'premap stop refused: {response.message}')
+        return response
+
+    def _reset(self) -> None:
+        """Begin a fresh grid and counts, and send the identity correction."""
+        self._recorder = PremapRecorder(self._config)
+        self._waiting.clear()
+        self._skipped_tf = 0
+        self._skipped_queue = 0
+        self._skipped_bad = 0
+        self._previewed_frames = -1
+        self._proc_times = []
+        self._publish_correction()
+
+    def recording(self) -> bool:
+        """Return whether premap recording is on."""
+        return self._session.recording
+
     def _on_save(self, request: Trigger.Request, response: Trigger.Response) -> Trigger.Response:
         """Service handler: save raw_grid.npz and report the outcome."""
         response.success, response.message = self.save()
@@ -311,6 +379,11 @@ class PremapBuilder(Node):
         grid: x, y in metres, yaw in degrees) and the court axis in the grid
         frame once it is set.
         """
+        if not self._session.recording:
+            self.get_logger().info(
+                f'idle, waiting for mapping/premap_start; last grid had '
+                f'{self.frames_recorded()} frames')
+            return
         totals = self._recorder.totals()
         times, self._proc_times = self._proc_times, []
         if times:
@@ -335,7 +408,7 @@ class PremapBuilder(Node):
 
 def main(args: list[str] | None = None) -> int:
     """
-    Run the node until Ctrl+C, then save if anything was recorded.
+    Run the node until Ctrl+C, then save if recording with any frames.
 
     Inputs:  command-line arguments for rclpy.
     Outputs: exit code, 0 on success, 1 for a bad config or a failed save.
@@ -354,11 +427,12 @@ def main(args: list[str] | None = None) -> int:
     except KeyboardInterrupt:
         pass
     finally:
-        # Never overwrite an earlier file with an empty grid.
-        if node.frames_recorded() > 0:
+        # Never overwrite an earlier file with an empty grid; after
+        # premap_stop the grid is already saved.
+        if node.recording() and node.frames_recorded() > 0:
             ok, _ = node.save()
             code = 0 if ok else 1
-        else:
+        elif node.recording():
             node.get_logger().warn('no frames recorded, nothing saved')
         node.stop_tf()
         node.destroy_node()

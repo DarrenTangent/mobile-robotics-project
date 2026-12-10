@@ -21,7 +21,12 @@ and the builder:
 Add ``zed:=false`` when the ZED wrapper is already running elsewhere.
 ``rviz:=true`` also opens RViz with ``config/premap.rviz`` (needs rviz2,
 which is not a package dependency so the Jetson does not have to install it).
-Save at any time (also saved on Ctrl+C):
+Recording starts on mapping/premap_start and is saved on mapping/premap_stop
+(the Mission Controller calls both).  Without the Mission Controller, call
+them by hand or pass ``autostart:=true`` to record from launch:
+    ros2 service call /mapping/premap_start std_srvs/srv/Trigger
+    ros2 service call /mapping/premap_stop std_srvs/srv/Trigger
+Save without stopping (also saved on Ctrl+C while recording):
     ros2 service call /mapping/save_premap std_srvs/srv/Trigger
 """
 
@@ -66,6 +71,9 @@ def generate_launch_description():
             'preview_rate_hz', default_value='1.0',
             description='Rate of the mapping/premap_grid preview; 0 turns it off'),
         DeclareLaunchArgument(
+            'autostart', default_value='false',
+            description='Record from launch instead of waiting for mapping/premap_start'),
+        DeclareLaunchArgument(
             'rviz', default_value='false',
             description='Also open RViz with config/premap.rviz'),
         Node(
@@ -77,6 +85,7 @@ def generate_launch_description():
                 'mapping_config': LaunchConfiguration('mapping_config'),
                 'output_dir': LaunchConfiguration('output_dir'),
                 'preview_rate_hz': LaunchConfiguration('preview_rate_hz'),
+                'autostart': LaunchConfiguration('autostart'),
             }],
         ),
         Node(
