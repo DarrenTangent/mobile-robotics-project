@@ -7,7 +7,12 @@ Foxy's lifecycle manager has no bond: it never notices, so a restarted server wo
 lifecycle state once a second and, for one that has been active before and is now
 unconfigured or inactive, calls configure and activate. It logs every recovery.
 
-    parameters: node_names (list), period (s)
+It also finishes a stalled bringup: Foxy's lifecycle manager waits forever if one reply
+to its configure/activate request is lost (seen: controller_server configured, the
+manager never heard, nothing else came up). A server still not active `bringup_timeout`
+s after this node started is brought up by this node, bt_navigator last.
+
+    parameters: node_names (list, bt_navigator last), period (s), bringup_timeout (s)
 """
 
 from typing import Dict, List
@@ -22,10 +27,11 @@ STATE_NAMES = {State.PRIMARY_STATE_UNKNOWN: "unknown", State.PRIMARY_STATE_UNCON
                State.PRIMARY_STATE_FINALIZED: "finalized"}
 
 
-def next_transition(state_id: int, was_active: bool):
+def next_transition(state_id: int, was_active: bool, bringup_overdue: bool = False):
     """The transition that brings a server back towards active, or None to leave it alone.
-    Before a server was first active the lifecycle manager is still bringing it up."""
-    if not was_active:
+    Before a server was first active the lifecycle manager is still bringing it up, unless
+    that bringup is overdue (stalled)."""
+    if not was_active and not bringup_overdue:
         return None
     if state_id == State.PRIMARY_STATE_UNCONFIGURED:
         return Transition.TRANSITION_CONFIGURE
@@ -40,6 +46,10 @@ class NavGuardian(Node):
         names: List[str] = list(self.declare_parameter(
             "node_names", ["controller_server", "planner_server", "recoveries_server", "bt_navigator"]).value)
         period = float(self.declare_parameter("period", 1.0).value)
+        self.bringup_timeout = float(self.declare_parameter("bringup_timeout", 45.0).value)
+        self.started = self.get_clock().now()
+        self.names = names
+        self.active: Dict[str, bool] = {n: False for n in names}
         ns = self.get_namespace().rstrip("/")
         self.get_state = {n: self.create_client(GetState, f"{ns}/{n}/get_state") for n in names}
         self.change = {n: self.create_client(ChangeState, f"{ns}/{n}/change_state") for n in names}
@@ -62,15 +72,22 @@ class NavGuardian(Node):
         if future.exception() is not None or future.result() is None:
             return
         state = future.result().current_state.id
+        self.active[name] = state == State.PRIMARY_STATE_ACTIVE
         if state == State.PRIMARY_STATE_ACTIVE:
             self.was_active[name] = True
             return
-        transition = next_transition(state, self.was_active[name])
+        overdue = (self.get_clock().now() - self.started).nanoseconds / 1e9 > self.bringup_timeout
+        # bt_navigator last: its tree needs the other servers' actions.
+        if overdue and not self.was_active[name] and name == self.names[-1] \
+                and not all(self.active[n] for n in self.names[:-1]):
+            return
+        transition = next_transition(state, self.was_active[name], overdue)
         if transition is None or not self.change[name].service_is_ready():
             return
         verb = "configuring" if transition == Transition.TRANSITION_CONFIGURE else "activating"
-        self.get_logger().warn(f"{name} is {STATE_NAMES.get(state, state)} after being active "
-                               f"(crashed and respawned?): {verb} it")
+        why = ("after being active (crashed and respawned?)" if self.was_active[name]
+               else f"{self.bringup_timeout:g} s after start (navigation bringup stalled)")
+        self.get_logger().warn(f"{name} is {STATE_NAMES.get(state, state)} {why}: {verb} it")
         self.busy[name] = True
         req = ChangeState.Request()
         req.transition.id = transition
@@ -81,6 +98,10 @@ class NavGuardian(Node):
         ok = future.exception() is None and future.result() is not None and future.result().success
         if not ok:
             self.get_logger().error(f"{verb} {name} failed; will retry")
+        elif verb == "activating" and not self.was_active[name]:
+            self.get_logger().warn(f"{name} brought up by nav_guardian (stalled bringup)")
+            if name == self.names[-1]:
+                self.get_logger().warn("navigation is active: bringup completed by nav_guardian")
         elif verb == "activating":
             self.recoveries += 1
             self.get_logger().warn(f"{name} recovered: active again (recovery #{self.recoveries})")

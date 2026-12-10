@@ -97,9 +97,11 @@ start_stack() {  # start_stack <with_mission true|false> <log>
         start_zone:="$START_ZONE" seed:="$STANDEE_SEED" with_mission:="$1" > "$2" 2>&1 &
     STACK=$!
     echo "  Mapping + navigation + simulator starting (log: $2) ..."
-    wait_for "Managed nodes are active" "$2" 150
+    # Navigation's own lifecycle manager: mapping's (lifecycle_manager_map) prints the same line.
+    wait_for "lifecycle_manager_navigation.*Managed nodes are active|bringup completed by nav_guardian" "$2" 150
     case $? in
-        0) pass "navigation is up on Mapping's map" ;;
+        0) pass "navigation is up on Mapping's map"
+           grep -q "bringup completed by nav_guardian" "$2" && note "navigation's bringup stalled; nav_guardian completed it" ;;
         2) fail "a node failed at startup:"; grep -E "Aborting|died|ParamError|rules|ERROR|Error" "$2" | head -8 | cut -c1-200
            return 1 ;;
         *) fail "navigation not up after 150 s"; tail -15 "$2"; return 1 ;;
