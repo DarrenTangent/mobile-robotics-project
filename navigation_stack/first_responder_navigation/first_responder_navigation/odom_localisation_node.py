@@ -1,8 +1,16 @@
 """Stand-in for Localisation and Mapping, for car tests before they are integrated.
 
 NOT for the competition. It assumes the car starts at a known pose
-(`start_x`, `start_y`, `start_yaw` in the map frame, default the origin) and
-trusts odometry (e.g. ZED visual odometry) from there, so the pose drifts.
+(`start_x`, `start_y`, `start_yaw` in the map frame) and trusts odometry (e.g.
+ZED visual odometry) from there, so the pose drifts.
+
+The map frame is Mapping's, fixed to the court (mapping_package/config/arena.yaml,
+the shared zone file): origin at the court corner inside the red zone, +x along
+the short wall from red to yellow, +y along the long wall from red to green.
+The default start is the red zone's centre, (0.38, 0.535), with yaw 0: the car
+facing +x, along the short wall towards yellow (zones.start_pose). The real
+start heading is given by the organisers on the day: set start_yaw to it, and
+start_x/start_y to another zone's centre for another start zone.
 
 The first odometry message counts as the start (`zero_at_start`), so a rerun
 works even if the odometry has moved since the ZED started.
@@ -11,6 +19,8 @@ If the ZED wrapper already publishes map -> odom (its default publish_map_tf),
 use pose_source:=tf: the pose is then read from TF map -> base_link (the ZED's),
 nothing is published on TF, and the start is wherever the ZED's map origin is
 (reset it at the start mark with the ZED's reset_pos_tracking service).
+start_x/start_y/start_yaw are then ignored, so that only matches the court frame
+if the start is (0, 0, 0): a test course of its own, not the arena.
 
 It publishes what navigation expects from the other modules:
   - TF map -> odom: fixed, so base_link lands on the start pose at the first
@@ -122,8 +132,10 @@ class OdomLocalisation(Node):
             ("pose_topic", "localization/pose"),
             ("map_frame", "map"),
             ("odom_frame", "odom"),
-            ("start_x", 0.0),
-            ("start_y", 0.0),
+            # Red zone centre in Mapping's frame, facing +x (towards yellow). TBD: the start
+            # heading the organisers give on the day.
+            ("start_x", 0.38),
+            ("start_y", 0.535),
             ("start_yaw", 0.0),
             ("publish_tf", True),
             # odom -> base_link from the odometry messages, for a ZED launched with
@@ -137,10 +149,9 @@ class OdomLocalisation(Node):
             ("yaw_std", 0.05),
             ("publish_map", True),
             ("map_topic", "/map"),
-            # x_min, y_min, x_max, y_max (m). Arena 6.38 x 9.72 m, car starting at a corner
-            # zone centre (0.75 m from both walls), x along the 6.38 m side, y to the left;
-            # plus 0.5 m spare on every side.
-            ("map_bounds", [-1.25, -1.25, 6.13, 9.47]),
+            # x_min, y_min, x_max, y_max (m). The 6.38 x 9.72 m court in Mapping's frame
+            # (origin at the red corner), plus 0.5 m spare on every side.
+            ("map_bounds", [-0.5, -0.5, 6.88, 10.22]),
             ("map_resolution", 0.05),
             ("obstacles", ""),        # virtual boxes "x0,y0,x1,y1; ..." (m, map frame)
         )}
@@ -153,6 +164,10 @@ class OdomLocalisation(Node):
         self.from_tf = p["pose_source"] == "tf"
         if p["pose_source"] not in ("odom", "tf"):
             raise ValueError("pose_source must be 'odom' or 'tf'")
+        if self.from_tf and any(abs(v) > 1e-9 for v in self.start):
+            self.get_logger().warn(
+                f"pose_source:=tf ignores the start pose {self.start}: (0, 0, 0) is wherever the "
+                "ZED's map origin is, not Mapping's court frame")
         self.tf = StaticTransformBroadcaster(self) if p["publish_tf"] and not self.from_tf else None
         self.map_from_odom: Optional[Pose2D] = None   # set at the first odometry message
         self.odom_tf = TransformBroadcaster(self) if p["publish_odom_tf"] and not self.from_tf else None

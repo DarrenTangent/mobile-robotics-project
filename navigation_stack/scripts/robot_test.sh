@@ -16,13 +16,16 @@
 #   bash robot_test.sh            # car at the start mark: the course's drills, one at a time
 #   bash robot_test.sh drill left # one drill from the start mark (list: bash robot_test.sh drills)
 #
-# Courses (COURSE=...), the car always starts at (0, 0) facing +x:
+# Courses (COURSE=...). open and detour use their own frame: the car starts at (0, 0) facing +x.
 #   open    (default) no virtual obstacles; a loop of quarter turns back to the start.
 #           Needs TRACK (default 6 x 4.2 m).
 #   detour  one virtual box 2 m ahead: drive past it, then come back round it to the start.
 #           Needs about 6.5 x 4.5 m.
 #   arena   the simulator's arena (SEED=1..) at full size, 6.38 x 9.72 m, from the shared zone
-#           file: obstacles and standees are virtual, the start is the START_ZONE centre.
+#           file, in Mapping's court frame (origin at the red corner, +x towards yellow, +y towards
+#           green): obstacles and standees are virtual, the car starts at the START_ZONE centre
+#           facing along the short wall (START_YAW to change). Needs odom_localisation to own
+#           map -> odom: the ZED's own map frame starts at (0, 0), not at the zone.
 #           Drills: viewpoints like mission control (MAX_GOALS, default 3), then the exit.
 #
 # Foxglove (rosbridge on the car's domain), 3D panel, fixed frame "map":
@@ -42,8 +45,9 @@
 #                         Navigation never plans outside it.
 #   MIRROR=1              open/detour: everything to the RIGHT instead of the left
 #   SEED=1 MAX_GOALS=3    arena course
-#   START_ZONE=red        the zone the car starts in (red, yellow, green, blue): (0, 0) is its
-#                         centre; uses config/arena_zones_<colour>.yaml
+#   START_ZONE=red        arena: the zone the car starts in (red, yellow, green, blue), at its centre
+#   START_YAW=            arena: start heading, deg in the court frame (default: along the short
+#                         wall towards the neighbouring zone: red/green 0, yellow/blue 180)
 #   ODOM_TOPIC=/zed/zed_node/odom  CLOUD_TOPIC=/zed/zed_node/point_cloud/cloud_registered  CMD_TOPIC=cmd_vel
 #   DRILL_TIMEOUT=90      s before a drill is cancelled
 #   CAR_DOMAIN=           ROS_DOMAIN_ID of the car (default: unset = 0, as car_control's launch)
@@ -62,6 +66,8 @@ TRACK_SET="${TRACK:-}"
 MIRROR="${MIRROR:-0}"
 SEED="${SEED:-1}"
 START_ZONE="${START_ZONE:-red}"
+START_YAW="${START_YAW:-}"
+START_POSE="0 0 0"   # x y yaw-deg of the start mark in the map frame (arena: the START_ZONE centre)
 MAX_GOALS="${MAX_GOALS:-3}"
 OBSTACLES=""
 ODOM_TOPIC="${ODOM_TOPIC:-/zed/zed_node/odom}"
@@ -134,12 +140,15 @@ setup_course() {
 
 arena_course() {  # the simulator's arena SEED as virtual boxes, its viewpoints and exit
     local zones="$ZONES_FILE"
-    python3 - "$zones" "$SEED" "$START_ZONE" > "$OUT/arena.txt" <<'PY' || { echo "arena generation failed:"; cat "$OUT/arena.txt"; return 1; }
+    python3 - "$zones" "$SEED" "$START_ZONE" "$START_YAW" > "$OUT/arena.txt" <<'PY' || { echo "arena generation failed:"; cat "$OUT/arena.txt"; return 1; }
 import math, sys, yaml
+from first_responder_navigation.zones import start_pose
 from navigation_sim.sim_core import Vehicle, generate_arena, viewpoints
 d = yaml.safe_load(open(sys.argv[1]))["/**"]["ros__parameters"]
 zones = {k[:-len("_zone_bounds")]: tuple(v) for k, v in d.items() if k.endswith("_zone_bounds")}
 a = generate_arena(zones, sys.argv[3], seed=int(sys.argv[2]))
+sx, sy, syaw = start_pose(zones, sys.argv[3])
+print("START %.3f %.3f %.1f" % (sx, sy, float(sys.argv[4]) if sys.argv[4] else math.degrees(syaw)))
 x0, y0, x1, y1 = a.court
 t = 0.2   # virtual walls just outside the court
 walls = [(x0 - t, y0 - t, x1 + t, y0), (x0 - t, y1, x1 + t, y1 + t), (x0 - t, y0, x0, y1), (x1, y0, x1 + t, y1)]
@@ -155,6 +164,8 @@ PY
     OBSTACLES="$(grep '^BOXES ' "$OUT/arena.txt" | cut -d' ' -f2-)"
     ARENA_GOALS="$(grep '^GOALS ' "$OUT/arena.txt" | cut -d' ' -f2-)"
     read -r _ EXIT_COLOUR EXIT_X EXIT_Y EXIT_YAW < <(grep '^EXIT ' "$OUT/arena.txt")
+    START_POSE="$(grep '^START ' "$OUT/arena.txt" | cut -d' ' -f2-)"
+    echo "  start: $START_ZONE zone centre, (x y yaw-deg) = ($START_POSE) in the court frame"
     echo "  arena seed $SEED: $(grep '^INFO ' "$OUT/arena.txt" | cut -d' ' -f2-), court $TRACK"
 }
 
@@ -370,6 +381,10 @@ ensure_car() {
     ensure_base_link || return 1
     # 4. Who owns map -> odom? The ZED wrapper publishes it by default (publish_map_tf).
     if timeout 6 ros2 run tf2_ros tf2_echo map odom 2>/dev/null | grep -q "Translation"; then
+        if [ "$COURSE" = arena ]; then
+            fail "the ZED publishes map -> odom with (0, 0) where it started, but the arena course starts at the $START_ZONE zone centre in the court frame: launch the ZED with publish_map_tf:=false (ZED_ARGS) or use COURSE=open"
+            return 1
+        fi
         POSE_SOURCE=tf
         note "the ZED publishes map -> odom: using its pose; resetting its tracking so the start mark is (0, 0)"
     else
@@ -405,13 +420,18 @@ start_localisation() {
     bounds="$(echo "$TRACK" | awk -F, '{printf "[%.3f, %.3f, %.3f, %.3f]", $1, $2, $3, $4}')"
     [ -n "$OBSTACLES" ] && extra=(-p "obstacles:='$OBSTACLES'")
     reset_zed_start
+    local sx sy syaw
+    read -r sx sy syaw <<< "$START_POSE"
+    syaw="$(awk -v d="$syaw" 'BEGIN{printf "%.4f", d * 3.14159265358979 / 180}')"
     setsid ros2 run first_responder_navigation odom_localisation --ros-args -p pose_source:="$POSE_SOURCE" \
         -p odom_topic:="$ODOM_TOPIC" -p map_bounds:="$bounds" "${extra[@]}" "${LOC_ARGS[@]}" \
+        -p start_x:="$(awk -v v="$sx" 'BEGIN{printf "%.3f", v}')" -p start_y:="$(awk -v v="$sy" 'BEGIN{printf "%.3f", v}')" \
+        -p start_yaw:="$syaw" \
         > "$OUT/localisation.log" 2>&1 &
     LOC=$!
     wait_for "start fixed|odometry origin" "$OUT/localisation.log" 30
     case $? in
-        0) pass "stand-in localisation: the car's current position is the start (0, 0, facing +x)" ;;
+        0) pass "stand-in localisation: the car's current position is the start (x y yaw-deg: $START_POSE)" ;;
         *) fail "odom_localisation did not start:"; tail -5 "$OUT/localisation.log"; return 1 ;;
     esac
 }
@@ -592,9 +612,9 @@ cmd_track() {
     preflight_env
     setup_course
     say "Course '$COURSE': floor $TRACK (m around the start mark)${OBSTACLES:+, virtual obstacles}"
-    echo "  Mark the floor under the car's rear axle (base_link) and its heading: that is (0, 0, 0)."
+    echo "  Mark the floor under the car's rear axle (base_link) and its heading: that is ($START_POSE) (x y yaw-deg)."
     echo "  Open Foxglove now (topics at the top of this script) to watch the plan."
-    [ "$(ask "car on the start mark, facing +x, floor clear? [y/N]:")" = y ] || exit 1
+    [ "$(ask "car on the start mark, facing the start heading, floor clear? [y/N]:")" = y ] || exit 1
     bring_up || return 1
     estimate_course
     for d in $DRILLS; do
@@ -615,7 +635,7 @@ cmd_drill() {
     drill_def "$1" >/dev/null || { echo "unknown drill '$1'"; cmd_list; exit 2; }
     preflight_env
     setup_course
-    [ "$(ask "car on the start mark, facing +x, track clear? [y/N]:")" = y ] || exit 1
+    [ "$(ask "car on the start mark ($START_POSE: x y yaw-deg), track clear? [y/N]:")" = y ] || exit 1
     bring_up || return 1
     run_drill "$1"
 }
