@@ -245,9 +245,10 @@ CAR_PROCS="micro_ros_agent|car_control.launch.py|car_control_test|joy_node|zed_c
 have_pkg() { ros2 pkg prefix "$1" >/dev/null 2>&1; }
 # The daemon caches topics; one left from another domain or ROS_LOCALHOST_ONLY run shows a stale
 # list, so ask the daemon first and ROS directly (no daemon) if it does not know the topic.
-has_topic() {
-    timeout 10 ros2 topic list 2>/dev/null | grep -qx "$1" ||
-        timeout 15 ros2 topic list --no-daemon 2>/dev/null | grep -qx "$1"
+has_topic() {  # someone PUBLISHES <topic> (the topic list also shows topics with only subscribers)
+    { timeout 10 ros2 topic list 2>/dev/null | grep -qx "$1" ||
+        timeout 15 ros2 topic list --no-daemon 2>/dev/null | grep -qx "$1"; } || return 1
+    timeout 10 ros2 topic info "$1" 2>/dev/null | grep -qE "Publisher count: [1-9]"
 }
 wait_topic() {  # wait_topic <topic> <seconds>
     local end=$((SECONDS + $2))
