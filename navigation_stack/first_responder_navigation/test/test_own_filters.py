@@ -143,6 +143,33 @@ class TestStopBox(unittest.TestCase):
             v, _ = g.on_cmd(t, (-0.05, 0.0))
         self.assertAlmostEqual(v, -0.05)
 
+    def test_status_reports_do_not_block_reversing(self):
+        # Live bug (integration test, 2026-12-10): with resume_delay > 0, the node's status
+        # report (problem(now), stop box included) re-stamped the hold 20 times a second, so an
+        # obstacle in front blocked the BackUp too and Foxy's BackUp never finished.
+        g = gate(stop_box=BOX, stop_max_points=3, resume_delay=0.3, max_accel=0.5, max_decel=0.8,
+                 max_velocity=0.5, speed_steps=[0.1, 0.5])
+        t, outs = 0.0, []
+        for _ in range(40):
+            t = round(t + 0.05, 3)
+            keep_fresh(g, t)
+            g.on_cloud(t, 50)                      # obstacle stays in the stop box
+            self.assertIn("stop box", g.problem(t))  # the report, as the node calls it
+            outs.append(g.on_cmd(t, (-0.15, 0.0))[0])
+        self.assertAlmostEqual(min(outs), -0.15)   # the car backs away
+        for k in range(1, 20):                     # asked to go forward: it slows, never moves forward
+            keep_fresh(g, t + 0.05 * k)
+            g.on_cloud(t + 0.05 * k, 50)
+            self.assertLessEqual(g.on_cmd(t + 0.05 * k, (0.2, 0.0))[0], 0.0)
+
+    def test_hold_after_obstacle_still_applies_forward(self):
+        g = gate(stop_box=BOX, stop_max_points=3, resume_delay=0.3)
+        g.on_cloud(0.1, 50)
+        self.assertEqual(g.on_cmd(0.1, (0.2, 0.0)), ZERO)
+        g.on_cloud(0.2, 0)                          # obstacle gone
+        self.assertEqual(g.on_cmd(0.2, (0.2, 0.0)), ZERO)          # forward waits 0.3 s
+        self.assertEqual(g.on_cmd(0.45, (0.2, 0.0)), (0.2, 0.0))
+
     def test_health_problems_still_stop_reversing(self):
         g = gate(stop_box=BOX)
         g.on_pose(0.1, [0.5 ** 2] * 36)

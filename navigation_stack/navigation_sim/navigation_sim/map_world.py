@@ -117,7 +117,7 @@ def obstacles_from_grid(values: np.ndarray, resolution: float, origin: Tuple[flo
 
 
 def cell_rects(values: np.ndarray, resolution: float, origin: Tuple[float, float], court: Rect,
-               wall_band: float = 0.15) -> List[Rect]:
+               wall_band: float = 0.15, min_area: float = 0.02) -> List[Rect]:
     """The occupied cells inside the court (less `wall_band`) as rectangles: runs of cells along
     each row, merged with identical runs in the rows above. Follows the map's real shapes, so
     the simulated world matches /map exactly (bounding boxes of irregular blobs do not)."""
@@ -127,6 +127,7 @@ def cell_rects(values: np.ndarray, resolution: float, origin: Tuple[float, float
     x0, y0, x1, y1 = court
     occ = (values == OCCUPIED) & ((ys > y0 + wall_band) & (ys < y1 - wall_band))[:, None] \
         & ((xs > x0 + wall_band) & (xs < x1 - wall_band))[None, :]
+    occ = _drop_small_blobs(occ, int(math.ceil(min_area / (resolution * resolution))))
     open_runs: dict = {}   # (c0, c1) -> [r0, r1]
     rects: List[Rect] = []
 
@@ -155,6 +156,32 @@ def cell_rects(values: np.ndarray, resolution: float, origin: Tuple[float, float
     for key, rows in open_runs.items():
         close(key, rows)
     return rects
+
+
+def _drop_small_blobs(occ: np.ndarray, min_cells: int) -> np.ndarray:
+    """occ without 8-connected blobs of fewer than min_cells cells (mapping noise: specks the
+    car would never really hit; Navigation still keeps clear of them, they stay in /map)."""
+    ny, nx = occ.shape
+    keep = np.zeros_like(occ)
+    seen = np.zeros_like(occ)
+    for iy, ix in zip(*np.nonzero(occ)):
+        if seen[iy, ix]:
+            continue
+        seen[iy, ix] = True
+        queue, cells = deque([(iy, ix)]), []
+        while queue:
+            cy, cx = queue.popleft()
+            cells.append((cy, cx))
+            for dy in (-1, 0, 1):
+                for dx in (-1, 0, 1):
+                    a, b = cy + dy, cx + dx
+                    if 0 <= a < ny and 0 <= b < nx and occ[a, b] and not seen[a, b]:
+                        seen[a, b] = True
+                        queue.append((a, b))
+        if len(cells) >= min_cells:
+            for cy, cx in cells:
+                keep[cy, cx] = True
+    return keep
 
 
 def _occupied_fraction(values, resolution, origin, rect: Rect) -> float:
