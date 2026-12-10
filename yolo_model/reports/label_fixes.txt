@@ -1,0 +1,14 @@
+# Class fixes after reviewing every HOSTAGE, INJURED and THREAT box (2026-12-05)
+# image | line | from -> to | why
+20261202_1554_c030__f0000390 | 2 | HOSTAGE -> INJURED | Injured 2 design (orange cartoon boy)
+20261202_1554_c030__f0000685 | 0 | HOSTAGE -> INJURED | Injured design (boy in blue shirt)
+blue_exit_1__f0000050 | 0 | HOSTAGE -> INJURED | Injured 2 design (orange cartoon boy)
+20261202_1554_c030__f0001765 | 2 | THREAT -> HOSTAGE | Hostage 2 design (cartoon, bandana, tied to chair)
+
+# Duplicate boxes removed (two boxes on one card), 2026-12-05
+# image | line | class | why
+20261124_1250_c003__f0000075 | 3 | THREAT | duplicate of the INJURED box; the THREAT card has its own box
+20261202_1554_c003__f0000125 | 1 | THREAT | duplicate on a SAFE card with a yellow star
+20261202_1554_c030__f0001260 | 3 | THREAT | duplicate; same card is SAFE in f1250
+20261202_1554_c030__f0001325 | 1 | INJURED | duplicate on the THREAT cartoon card
+20261202_1554_c030__f0001765 | 2 | HOSTAGE | duplicate created by the earlier THREAT->HOSTAGE fix

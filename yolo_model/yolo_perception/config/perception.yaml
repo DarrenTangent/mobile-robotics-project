@@ -1,0 +1,32 @@
+# Parameters of yolo_perception/perception_node. [TUNE] = set from the test recording.
+yolo_perception:
+  ros__parameters:
+    weights: models/v2_synth_best.pt   # absolute path on the car; the launch file can override it
+    imgsz: 640
+    device: ""                         # "" = GPU if available
+    half: false                        # true on the Jetson with a GPU (faster, same boxes)
+    min_conf: 0.25                     # boxes below this are dropped
+    iou: 0.5
+    report_conf: 0.5                   # [TUNE] card class trusted at or above this, else UNKNOWN
+    class_conf: "THREAT=0.6"           # [TUNE] per class; removed THREAT on cardboard and a person in val
+    star_conf: 0.25
+    sheet_conf: 0.5                    # floor sheets below this are not reported (Mapping filters at 0.5 too)
+    max_range_m: 3.0                   # agreed with Mapping (visibility.yolo_range_m = 3.0); recheck on the test recording
+    sheet_max_range_m: 3.0             # same 3 m limit for floor sheets
+    voter_window_s: 3.0                # star vote: 5 agreeing readings in 3 s, 80 % agreement
+    voter_min_votes: 5
+    voter_min_agree: 0.8
+    # [CHECK] ZED wrapper topic names on the car (`ros2 topic list`). Depth must be registered to the left image.
+    image_topic: /zed/zed_node/rgb/image_rect_color
+    depth_topic: /zed/zed_node/depth/depth_registered
+    camera_info_topic: /zed/zed_node/rgb/camera_info
+    map_frame: map                     # standee positions
+    sheet_frame: odom                  # SheetDetection x, y (premapping: no map yet)
+    base_frame: base_link              # landmark range/bearing for Localisation
+    landmark_topic: sensor/landmark_observations   # Localisation's EKF; "" = off
+    camera_frame: ""                   # "" = the image's frame_id (the ZED left optical frame)
+    tf_timeout_s: 0.1
+    sync_slop_s: 0.05
+    max_rate_hz: 0.0                   # 0 = no limit; the star vote needs >= 2 Hz
+    mission_status_topic: mission/status
+    publish_debug_image: false

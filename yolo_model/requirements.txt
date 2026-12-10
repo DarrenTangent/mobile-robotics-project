@@ -1,0 +1,6 @@
+# Install CUDA-enabled torch/torchvision first; see scripts/setup_windows.ps1.
+ultralytics>=8.3,<9
+opencv-python>=4.10,<5
+numpy>=2,<3
+Pillow>=10
+PyYAML>=6

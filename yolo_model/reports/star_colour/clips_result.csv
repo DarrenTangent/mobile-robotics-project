@@ -1,0 +1,87 @@
+clip,split,filter,stars_in_clip,decided,at_s,result,conflicts,reads
+20261124_1250_c001,train,all stars,none,,,-,0,
+20261124_1250_c001,train,on a card,none,,,-,0,
+20261124_1250_c002,train,all stars,none,,,-,0,
+20261124_1250_c002,train,on a card,none,,,-,0,
+20261124_1250_c003,train,all stars,none,,,-,0,
+20261124_1250_c003,train,on a card,none,,,-,0,
+20261124_1250_c004,train,all stars,YELLOW,,,missed,0,UNKNOWN:34
+20261124_1250_c004,train,on a card,YELLOW,,,missed,0,UNKNOWN:34
+20261124_1250_c005,train,all stars,BLUE/GREEN/YELLOW,,,missed,293,GREEN:167 BLUE:128 UNKNOWN:28 YELLOW:7
+20261124_1250_c005,train,on a card,BLUE/GREEN/YELLOW,,,missed,292,GREEN:167 BLUE:127 UNKNOWN:28 YELLOW:7
+20261124_1250_c006,train,all stars,BLUE/YELLOW,BLUE,0.5,correct,0,BLUE:153 UNKNOWN:5 YELLOW:4
+20261124_1250_c006,train,on a card,BLUE/YELLOW,BLUE,0.5,correct,0,BLUE:153 UNKNOWN:5 YELLOW:4
+20261124_1250_c007,train,all stars,BLUE/YELLOW,YELLOW,1.5,correct,0,YELLOW:176 UNKNOWN:5 BLUE:3
+20261124_1250_c007,train,on a card,BLUE/YELLOW,YELLOW,1.5,correct,0,YELLOW:176 UNKNOWN:5 BLUE:3
+20261124_1250_c008,train,all stars,BLUE/YELLOW,YELLOW,8.4,correct,94,YELLOW:117 BLUE:45 UNKNOWN:11
+20261124_1250_c008,train,on a card,BLUE/YELLOW,YELLOW,8.4,correct,94,YELLOW:117 BLUE:45 UNKNOWN:11
+20261124_1250_c009,train,all stars,YELLOW,YELLOW,6.0,correct,0,YELLOW:21 UNKNOWN:16
+20261124_1250_c009,train,on a card,YELLOW,YELLOW,6.0,correct,0,YELLOW:21 UNKNOWN:16
+20261124_1259_c001_negative,train,all stars,none,,,-,0,
+20261124_1259_c001_negative,train,on a card,none,,,-,0,
+20261124_1259_c002_negative,train,all stars,none,,,-,0,
+20261124_1259_c002_negative,train,on a card,none,,,-,0,
+20261124_1259_c003_negative,train,all stars,none,,,-,0,
+20261124_1259_c003_negative,train,on a card,none,,,-,0,
+20261202_1554_c001,train,all stars,YELLOW,YELLOW,0.5,correct,0,YELLOW:214 UNKNOWN:3
+20261202_1554_c001,train,on a card,YELLOW,YELLOW,0.5,correct,0,YELLOW:214 UNKNOWN:3
+20261202_1554_c002,val,all stars,BLUE/RED/YELLOW,BLUE,0.5,correct,0,BLUE:116 YELLOW:9 UNKNOWN:7
+20261202_1554_c002,val,on a card,BLUE/RED/YELLOW,BLUE,0.5,correct,0,BLUE:115 YELLOW:9 UNKNOWN:7
+20261202_1554_c003,train,all stars,YELLOW,YELLOW,3.6,correct,0,YELLOW:39 UNKNOWN:1
+20261202_1554_c003,train,on a card,YELLOW,YELLOW,3.6,correct,0,YELLOW:39 UNKNOWN:1
+20261202_1554_c004,train,all stars,YELLOW,YELLOW,0.5,correct,0,YELLOW:18
+20261202_1554_c004,train,on a card,YELLOW,YELLOW,0.5,correct,0,YELLOW:18
+20261202_1554_c005,train,all stars,none,,,-,0,
+20261202_1554_c005,train,on a card,none,,,-,0,
+20261202_1554_c007,train,all stars,none,,,-,0,
+20261202_1554_c007,train,on a card,none,,,-,0,
+20261202_1554_c008,train,all stars,none,,,-,0,
+20261202_1554_c008,train,on a card,none,,,-,0,
+20261202_1554_c009,train,all stars,none,,,-,0,
+20261202_1554_c009,train,on a card,none,,,-,0,
+20261202_1554_c010,train,all stars,none,,,-,0,
+20261202_1554_c010,train,on a card,none,,,-,0,
+20261202_1554_c011,train,all stars,none,,,-,0,
+20261202_1554_c011,train,on a card,none,,,-,0,
+20261202_1554_c012,train,all stars,none,,,-,0,
+20261202_1554_c012,train,on a card,none,,,-,0,
+20261202_1554_c013,train,all stars,none,,,-,0,
+20261202_1554_c013,train,on a card,none,,,-,0,
+20261202_1554_c014,train,all stars,none,,,-,0,
+20261202_1554_c014,train,on a card,none,,,-,0,
+20261202_1554_c015,train,all stars,none,,,-,0,
+20261202_1554_c015,train,on a card,none,,,-,0,
+20261202_1554_c016,train,all stars,none,,,-,0,
+20261202_1554_c016,train,on a card,none,,,-,0,
+20261202_1554_c017,train,all stars,none,,,-,0,
+20261202_1554_c017,train,on a card,none,,,-,0,
+20261202_1554_c018,train,all stars,none,,,-,0,
+20261202_1554_c018,train,on a card,none,,,-,0,
+20261202_1554_c019,train,all stars,none,,,-,0,UNKNOWN:1
+20261202_1554_c019,train,on a card,none,,,-,0,UNKNOWN:1
+20261202_1554_c020,train,all stars,none,,,-,0,
+20261202_1554_c020,train,on a card,none,,,-,0,
+20261202_1554_c021,train,all stars,none,,,-,0,
+20261202_1554_c021,train,on a card,none,,,-,0,
+20261202_1554_c022,train,all stars,none,,,-,0,
+20261202_1554_c022,train,on a card,none,,,-,0,
+20261202_1554_c023,train,all stars,none,,,-,0,
+20261202_1554_c023,train,on a card,none,,,-,0,
+20261202_1554_c024,train,all stars,none,,,-,0,
+20261202_1554_c024,train,on a card,none,,,-,0,
+20261202_1554_c025,train,all stars,none,,,-,0,
+20261202_1554_c025,train,on a card,none,,,-,0,
+20261202_1554_c026,train,all stars,none,,,-,0,
+20261202_1554_c026,train,on a card,none,,,-,0,
+20261202_1554_c027,train,all stars,BLUE,BLUE,0.5,correct,0,BLUE:14
+20261202_1554_c027,train,on a card,BLUE,BLUE,0.5,correct,0,BLUE:14
+20261202_1554_c028,val,all stars,RED/YELLOW,RED,0.5,correct,0,RED:83 UNKNOWN:1
+20261202_1554_c028,val,on a card,RED/YELLOW,RED,0.5,correct,0,RED:81 UNKNOWN:1
+20261202_1554_c029,train,all stars,none,,,-,0,
+20261202_1554_c029,train,on a card,none,,,-,0,
+20261202_1554_c030,train,all stars,YELLOW,YELLOW,9.3,correct,0,YELLOW:123 UNKNOWN:20
+20261202_1554_c030,train,on a card,YELLOW,YELLOW,9.3,correct,0,YELLOW:123 UNKNOWN:20
+20261202_1554_c031,train,all stars,RED,RED,0.5,correct,0,RED:77
+20261202_1554_c031,train,on a card,RED,RED,0.5,correct,0,RED:77
+blue_exit_1,val,all stars,none,,,-,0,
+blue_exit_1,val,on a card,none,,,-,0,

@@ -1,0 +1,28 @@
+<?xml version="1.0"?>
+<package format="3">
+  <name>yolo_perception</name>
+  <version>0.1.0</version>
+  <description>YOLO perception for the search and rescue RC car: standee positions and the exit clue (ROS 2 Foxy / Humble).</description>
+  <maintainer email="todo@example.com">Koko</maintainer>
+  <license>LicenseRef-NotSpecified</license>
+
+  <depend>rclpy</depend>
+  <depend>first_responder_interfaces</depend>
+  <depend>sensor_msgs</depend>
+  <depend>message_filters</depend>
+  <depend>tf2_ros</depend>
+
+  <exec_depend>launch</exec_depend>
+  <exec_depend>launch_ros</exec_depend>
+  <exec_depend>python3-numpy</exec_depend>
+  <exec_depend>python3-opencv</exec_depend>
+  <!-- Not a rosdep key: install with pip on the Jetson (see README). -->
+  <!-- ultralytics -->
+
+  <test_depend>python3-pytest</test_depend>
+  <test_depend>geometry_msgs</test_depend>
+
+  <export>
+    <build_type>ament_python</build_type>
+  </export>
+</package>
