@@ -153,3 +153,10 @@ class TestMaskOnMapGrid(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestPlannerCrashGuard(unittest.TestCase):
+    def test_smac_smoothing_off(self):
+        # Foxy's Smac smoother (Ceres) crashed planner_server (exit -11) in the integration test.
+        foxy = load_yaml(PKG / "config" / "nav2_params_foxy.yaml")
+        self.assertIs(foxy["planner_server"]["ros__parameters"]["GridBased"]["smooth_path"], False)
