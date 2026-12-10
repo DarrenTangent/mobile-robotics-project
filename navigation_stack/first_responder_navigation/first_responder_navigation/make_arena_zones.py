@@ -91,7 +91,8 @@ def court_zone_file(args, command) -> str:
         text += ("    # Mission Control (other nodes ignore these):\n"
                  "    exit_headings: reference\n"
                  "    exit_require_containment: true\n"
-                 f"    car_length: {length}\n    car_width: {width}\n    car_base_link_to_center: {offset}\n")
+                 f"    car_length: {length}\n    car_width: {width}\n    car_base_link_to_center: {offset}\n"
+                 "    quick_failure_pause: 2.0      # after a goal fails at once (Foxy bt_navigator)\n")
     return text
 
 

@@ -63,21 +63,30 @@ def _setup(context):
 
     common = dict(namespace=namespace, output="screen", parameters=[out.name])
     nav_cmd = [("cmd_vel", "cmd_vel_nav")]
+    # Foxy's servers can segfault (bt_navigator after "send_goal failed", the planner in the
+    # Ceres smoother): restart them, and nav_guardian configures and activates them again
+    # (Foxy's lifecycle manager has no bond and would never notice).
+    again = dict(respawn=True, respawn_delay=2.0) if foxy else {}
     actions += [
         Node(package="nav2_controller", executable="controller_server", name="controller_server",
-             remappings=nav_cmd, **common),
-        Node(package="nav2_planner", executable="planner_server", name="planner_server", **common),
-        Node(package="nav2_bt_navigator", executable="bt_navigator", name="bt_navigator", **common),
+             remappings=nav_cmd, **again, **common),
+        Node(package="nav2_planner", executable="planner_server", name="planner_server", **again, **common),
+        Node(package="nav2_bt_navigator", executable="bt_navigator", name="bt_navigator", **again, **common),
         Node(package="nav2_lifecycle_manager", executable="lifecycle_manager",
              name="lifecycle_manager_navigation", **common),
         Node(package=PKG, executable="keepout_mask", name="keepout_mask", namespace=namespace,
-             output="screen", parameters=[out.name, zones_path]),
-        Node(package=PKG, executable="cost_service", name="cost_service", **common),
-        Node(package=PKG, executable="localisation_watchdog", name="localisation_watchdog", **common),
+             output="screen", parameters=[out.name, zones_path], respawn=True, respawn_delay=1.0),
+        Node(package=PKG, executable="cost_service", name="cost_service", respawn=True, respawn_delay=1.0, **common),
+        Node(package=PKG, executable="localisation_watchdog", name="localisation_watchdog",
+             respawn=True, respawn_delay=0.5, **common),
     ]
     if foxy:
-        actions.append(Node(package="nav2_recoveries", executable="recoveries_server", name="recoveries_server",
-                            remappings=nav_cmd, **common))
+        actions += [
+            Node(package="nav2_recoveries", executable="recoveries_server", name="recoveries_server",
+                 remappings=nav_cmd, **again, **common),
+            Node(package=PKG, executable="nav_guardian", name="nav_guardian", namespace=namespace,
+                 output="screen", respawn=True, respawn_delay=1.0),
+        ]
     else:
         actions += [
             Node(package="nav2_behaviors", executable="behavior_server", name="behavior_server",

@@ -45,11 +45,14 @@ fail() { printf '  \033[31mFAIL\033[0m %s\n' "$*"; echo "FAIL,$*" >> "$OUT/summa
 note() { printf '  note: %s\n' "$*"; echo "NOTE,$*" >> "$OUT/summary.csv"; }
 FAILS=0
 
-wait_for() {  # wait_for <regex> <logfile> <seconds>: 0 found, 2 a node died, 1 timeout
-    local end=$((SECONDS + $3))
+wait_for() {  # wait_for <regex> <logfile> <seconds> [respawn_ok]: 0 found, 2 a node died, 1 timeout
+    # respawn_ok: a dying node is not fatal (Foxy servers are respawned and nav_guardian
+    # reactivates them); only a failed bringup is.
+    local end=$((SECONDS + $3)) fatal="Aborting bringup|process has died|ParamError|break CLAUDE.md rules"
+    [ -n "${4:-}" ] && fatal="Aborting bringup|ParamError|break CLAUDE.md rules"
     while [ $SECONDS -lt $end ]; do
         grep -qE "$1" "$2" 2>/dev/null && return 0
-        grep -qE "Aborting bringup|process has died|ParamError|break CLAUDE.md rules" "$2" 2>/dev/null && return 2
+        grep -qE "$fatal" "$2" 2>/dev/null && return 2
         sleep 2
     done
     return 1
@@ -162,8 +165,8 @@ test_mission() {
     ros2 service call /mission/start std_srvs/srv/Trigger | tee "$OUT/mission_start.txt" | grep -q "success=True" \
         && pass "mission/start accepted" || fail "mission/start refused: $(grep -o "message='[^']*'" "$OUT/mission_start.txt")"
     echo "  waiting up to $MISSION_TIMEOUT s for the run to end ..."
-    wait_for "RUN ENDS|Navigation outcome|Deadline reached" "$log" "$MISSION_TIMEOUT"
-    wait_for "Navigation outcome|Deadline reached" "$log" 60
+    wait_for "RUN ENDS|Navigation outcome|Deadline reached" "$log" "$MISSION_TIMEOUT" respawn_ok
+    wait_for "Navigation outcome|Deadline reached" "$log" 60 respawn_ok
     sleep 2
     stop_stack
     say "Mission verdict (log: $log)"
@@ -179,6 +182,13 @@ test_mission() {
     n=$(grep -c "Estimates timed out" "$log"); [ "$n" -eq 0 ] && pass "no estimate round timed out" || fail "$n estimate rounds timed out"
     n=$(grep -c "BUMP #" "$log"); [ "$n" -eq 0 ] && pass "no bumps" || fail "$n bumps"
     n=$(grep -c "Search viewpoint failed" "$log"); [ "$n" -eq 0 ] || note "$n viewpoint goals failed"
+    local died recovered
+    died=$(grep -c "process has died" "$log"); recovered=$(grep -c "recovered: active again" "$log")
+    if [ "$died" -gt 0 ]; then
+        note "$died navigation process crash(es): $(grep -oE "\[[a-z_]+-[0-9]+\]: process has died \[pid [0-9]+, exit code -?[0-9]+" "$log" | sed 's/\]: process has died \[pid [0-9]*,/:/' | tr '\n' ' ')"
+        [ "$recovered" -ge 1 ] && pass "nav_guardian brought $recovered crashed server(s) back" \
+            || note "no lifecycle server needed reactivating (our own nodes respawn by themselves)"
+    fi
     grep -q "WRONG exit" "$log" && fail "finished in the WRONG exit: $(grep -o 'RUN ENDS.*' "$log" | head -1)"
     grep -q "NOT wholly" "$log" && fail "mission control finished with part of the car outside the exit"
     grep -q "short of fitting inside the zone" "$log" \

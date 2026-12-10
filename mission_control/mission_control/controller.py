@@ -126,6 +126,13 @@ class MissionController(Node):
         self.exit_retries = int(self.declare_parameter("exit_retries", 2).value)
         self.exit_goal: Optional[PoseStamped] = None
         self.exit_attempts = 0
+        # Foxy's bt_navigator can crash on the goal right after one that failed at once
+        # ("send_goal failed", seen in the integration test). After a goal fails within
+        # quick_failure_seconds, wait quick_failure_pause before the next goal, so the
+        # navigation stack (respawned if it crashed) is ready. 0 = off (the default).
+        self.quick_failure_pause = float(self.declare_parameter("quick_failure_pause", 0.0).value)
+        self.quick_failure_seconds = float(self.declare_parameter("quick_failure_seconds", 0.5).value)
+        self.goal_sent_at: Optional[float] = None
 
         self.run_id = 1
         self._phase: Phase = WaitingForStart()
@@ -674,6 +681,7 @@ class MissionController(Node):
             self.exit_goal = goal
             self.exit_attempts += 1
         self.goal_outstanding = True
+        self.goal_sent_at = monotonic()
         self.phase = Navigating(kind)
         self.get_logger().info(f"Sending {kind} goal")
         self.get_logger().debug(f"Goal {xy(goal)} at {self.elapsed(now):.1f} s elapsed")
@@ -720,7 +728,21 @@ class MissionController(Node):
         yaw = atan2(2 * (q.w * q.z + q.x * q.y), 1 - 2 * (q.y * q.y + q.z * q.z))
         return footprint_inside(self.zone_bounds[self.exit_color], p.x, p.y, yaw, *self.car, self.exit_margin)
 
+    def failed_at_once(self, succeeded: bool) -> bool:
+        return (not succeeded and self.quick_failure_pause > 0 and self.goal_sent_at is not None
+                and monotonic() - self.goal_sent_at < self.quick_failure_seconds)
+
     def finish_goal(self, succeeded: bool) -> None:
+        if self.failed_at_once(succeeded) and (self.phase.kind != "exit" or self.exit_by_footprint) \
+                and (self.phase.kind != "exit" or self.exit_attempts <= self.exit_retries):
+            # Failed at once: let navigation settle (or come back) before the next goal.
+            self.get_logger().warning(
+                f"{self.phase.kind} goal failed at once; waiting {self.quick_failure_pause:g} s "
+                "before the next goal")
+            if self.phase.kind == "search viewpoint":
+                self.get_logger().warning("Search viewpoint failed")
+            self.phase = Dwelling(monotonic() + self.quick_failure_pause)
+            return
         if self.phase.kind == "exit" and self.exit_by_footprint:
             if self.car_in_exit_zone():
                 self.phase = Done("exit_goal_reached")

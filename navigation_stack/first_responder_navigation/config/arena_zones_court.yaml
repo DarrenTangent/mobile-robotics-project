@@ -21,3 +21,4 @@
     car_length: 0.4
     car_width: 0.3
     car_base_link_to_center: 0.085
+    quick_failure_pause: 2.0      # after a goal fails at once (Foxy bt_navigator)
