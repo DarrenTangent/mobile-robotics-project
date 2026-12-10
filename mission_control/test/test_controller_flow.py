@@ -5,7 +5,7 @@ import uuid
 import pytest
 import rclpy
 from action_msgs.msg import GoalStatus
-from first_responder_interfaces.msg import ExitClue
+from first_responder_interfaces.msg import ExitClue, StandeeDetection
 from first_responder_interfaces.srv import EstimateTravelTime
 from geometry_msgs.msg import PoseArray, PoseWithCovarianceStamped
 from rclpy.context import Context
@@ -172,6 +172,11 @@ def publish_viewpoints(node, points):
     node.on_viewpoints(message)
 
 
+def no_search_gain(rig):
+    """Price every detour at zero, so a known exit is taken at once."""
+    rig.node.target_gain = lambda viewpoint: 0.0
+
+
 def start_in_red(rig):
     publish_viewpoints(rig.node, VIEWPOINTS)
     publish_pose(rig.node, 0.0, 0.0)
@@ -283,6 +288,7 @@ def test_no_viewpoints_left_keeps_polling_every_tick(rig):
 
 
 def test_clue_mid_round_drops_viewpoint_estimates_for_exit(rig):
+    no_search_gain(rig)
     start_in_red(rig)
     rig.node.tick()
     rig.node.on_clue(ExitClue(color=ExitClue.BLUE))
@@ -292,6 +298,7 @@ def test_clue_mid_round_drops_viewpoint_estimates_for_exit(rig):
 
 
 def test_clue_seen_before_start_zone_is_used_once_start_is_known(rig):
+    no_search_gain(rig)
     publish_viewpoints(rig.node, VIEWPOINTS)
     rig.node.on_clue(ExitClue(color=ExitClue.BLUE))
     publish_pose(rig.node, 0.0, 0.0)
@@ -315,6 +322,7 @@ def test_start_zone_clue_is_ignored(rig):
     ],
 )
 def test_exit_attempt_is_final(rig, status, outcome):
+    no_search_gain(rig)
     start_in_red(rig)
     rig.node.on_clue(ExitClue(color=ExitClue.BLUE))
     rig.node.tick()
@@ -334,6 +342,7 @@ def test_exit_attempt_is_final(rig, status, outcome):
 
 
 def test_rejected_exit_is_final(rig):
+    no_search_gain(rig)
     start_in_red(rig)
     rig.node.on_clue(ExitClue(color=ExitClue.BLUE))
     rig.node.tick()
@@ -865,3 +874,39 @@ def test_manual_control_is_allowed_only_while_premapping(status_rig):
     rig.node.stop()
     assert not allowed()
     assert len(rig.manual.messages) == len(rig.status.messages), "sent with every status"
+
+
+def detect(node, x, y):
+    message = StandeeDetection(x=x, y=y, target_class=StandeeDetection.SAFE)
+    message.header.frame_id = "map"
+    node.on_detection(message)
+
+
+def test_detections_within_the_match_radius_count_as_one_standee(rig):
+    detect(rig.node, 1.0, 1.0)
+    detect(rig.node, 1.5, 1.4)
+    detect(rig.node, 3.0, 1.0)
+    odom = StandeeDetection(x=9.0, y=9.0)
+    odom.header.frame_id = "odom"
+    rig.node.on_detection(odom)
+    assert rig.node.standees == [(1.0, 1.0), (3.0, 1.0)]
+
+
+def test_flat_gain_shares_unfound_standees_among_unvisited_viewpoints(rig):
+    start_in_red(rig)
+    detect(rig.node, 1.0, 1.0)
+    detect(rig.node, 3.0, 1.0)
+    viewpoint = rig.node.viewpoints[0]
+    assert rig.node.target_gain(viewpoint) == pytest.approx(10 / 2 * 0.5 * 80 / 12)
+    rig.node.attempted_viewpoints.append(rig.node.viewpoints[1].pose)
+    assert rig.node.target_gain(viewpoint) == pytest.approx(10 * 0.5 * 80 / 12)
+
+
+def test_after_the_star_an_early_run_detours_to_search_before_exiting(rig):
+    rig.node.on_clue(ExitClue(color=ExitClue.BLUE))
+    start_in_red(rig)
+    rig.node.tick()
+    assert rig.travel.goals() == [EXIT] * 3 + [(3.0, 2.0)] + [EXIT] * 3 + [(1.0, 1.0)] + [EXIT] * 3
+    rig.travel.answer_all(60.0, 70.0, 80.0, 10.0, 50.0, 60.0, 70.0, 5.0, 55.0, 65.0, 75.0)
+    rig.node.tick()
+    assert rig.node.phase.kind == "search viewpoint"

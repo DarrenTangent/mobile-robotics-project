@@ -8,6 +8,7 @@ from mission_control.scoring import (
     SearchLeg,
     best_search_leg,
     exit_points,
+    flat_target_gain,
     net_gain,
     report_value,
 )
@@ -80,3 +81,12 @@ def test_failed_ratio_on_a_zero_second_drive_is_not_nan():
     leg = SearchLeg(5, drive_to_viewpoint=0, observe=0, drive_to_exit=0)
     policy = ExitPolicy(drive_time_ratios=(inf,))
     assert best_search_leg(100, 0, [leg], policy) == 0, "a drive that takes no time cannot fail"
+
+
+def test_flat_target_gain_shares_the_unfound_standees_among_unvisited_viewpoints():
+    likely = Report(0.5, 0.5)
+    assert flat_target_gain(0, 4, likely) == pytest.approx(3 * ONE_LIKELY_REPORT)
+    assert flat_target_gain(8, 2, likely) == pytest.approx(2 * ONE_LIKELY_REPORT)
+    assert flat_target_gain(12, 3, likely) == 0
+    assert flat_target_gain(15, 3, likely) == 0, "more distinct standees than slots"
+    assert flat_target_gain(0, 0, likely) == 0
