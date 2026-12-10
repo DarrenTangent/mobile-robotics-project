@@ -47,7 +47,8 @@
 #   DRILL_TIMEOUT=90      s before a drill is cancelled
 #   CAR_DOMAIN=           ROS_DOMAIN_ID of the car (default: unset = 0, as car_control's launch)
 #   CAR_WS=~/ros2_ws      workspace with car_control, zed_wrapper, micro_ros_agent (also /root/ros2_ws, /home/*/ros2_ws)
-#   SERIAL_DEV=/dev/ttyACM0  ZED_MODEL=zed2  ZED_WAIT=180 (s for the ZED to start)
+#   SERIAL_DEV=/dev/ttyACM0  ZED_MODEL=zed2i  ZED_WAIT=180 (s for the ZED to start)
+#   ZED_ARGS="..."        extra zed_camera.launch.py arguments (see: ros2 launch zed_wrapper zed_camera.launch.py --show-args)
 #   CAMERA_X=0.30 CAMERA_Z=0.10   where the ZED sits from base_link (rear axle centre), m: ahead, up.
 #                         Used only if nothing links the ZED's frame to base_link (MEASURE them).
 #   PLANNING_WS=/opt/team/planning_test_ws   the workspace to use (as planning_test.sh)
@@ -66,9 +67,10 @@ CLOUD_TOPIC="${CLOUD_TOPIC:-/zed/zed_node/point_cloud/cloud_registered}"
 CMD_TOPIC="${CMD_TOPIC:-cmd_vel}"
 DRILL_TIMEOUT="${DRILL_TIMEOUT:-90}"
 SERIAL_DEV="${SERIAL_DEV:-/dev/ttyACM0}"
-ZED_MODEL="${ZED_MODEL:-zed2}"
+ZED_MODEL="${ZED_MODEL:-zed2i}"   # the car has a ZED 2i
 CAMERA_X="${CAMERA_X:-0.30}"; CAMERA_Z="${CAMERA_Z:-0.10}"
 ZED_WAIT="${ZED_WAIT:-180}"   # s for the ZED to publish odometry (object detection makes it slow)
+ZED_ARGS="${ZED_ARGS:-}"      # extra launch arguments for the ZED, e.g. a config file without object detection
 POSE_SOURCE=odom   # "tf" when the ZED publishes map -> odom itself
 
 # The car's domain: car_control.launch.py clears ROS_DOMAIN_ID, so everything must use 0.
@@ -329,7 +331,7 @@ ensure_car() {
         sleep 5
     elif ! have_pkg zed_wrapper; then fail "zed_wrapper not found: start the ZED yourself or set CAR_WS"; return 1
     else
-        start_car_part zed ros2 launch zed_wrapper zed_camera.launch.py camera_model:="$ZED_MODEL"
+        start_car_part zed ros2 launch zed_wrapper zed_camera.launch.py camera_model:="$ZED_MODEL" $ZED_ARGS
         echo "  waiting up to $ZED_WAIT s for the ZED (object detection makes the start slow) ..."
         wait_topic "$ODOM_TOPIC" "$ZED_WAIT" && pass "ZED started" \
             || { fail "no $ODOM_TOPIC after $ZED_WAIT s (the ZED is left running: run again to keep waiting):"; tail -8 "$OUT/zed.log"; return 1; }
