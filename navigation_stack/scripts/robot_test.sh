@@ -30,7 +30,8 @@
 #   /localization/pose  /local_costmap/costmap ; after each goal the terminal prints how
 #   far the car was from the plan ("plan follow: ...").
 #   bash robot_test.sh stop       # stop navigation and send zero velocity (car software stays up)
-#   bash robot_test.sh down       # also stop car_control, the ZED and the micro-ROS agent
+#   bash robot_test.sh down       # also stop car_control and the micro-ROS agent (the ZED stays:
+#                                 # Perception may use it; STOP_ZED=1 to stop it too)
 #
 # Ctrl+C at any time is the stop button: it cancels the goal, stops navigation
 # and sends zero velocity. Still keep a hand near the car.
@@ -169,7 +170,7 @@ inside_track() {  # inside_track x y
 }
 
 # ---------------------------------------------------------------------- processes
-LOC=""; NAV=""; BASE_TF=""
+LOC=""; NAV=""; BASE_TF=""; LOC_ARGS=()
 OURS="first_responder_navigation/lib/first_responder_navigation/odom_localisation|launch first_responder_navigation navigation.launch.py"
 
 zero_cmd() {  # send zero velocity for ~3 s (car_control keeps the last command otherwise)
@@ -240,7 +241,8 @@ preflight_env() {
 # ---------------------------------------------------------------------- the car's own software
 # Started only if not running; left running afterwards (the driver stops the car when
 # cmd_vel goes quiet). "bash robot_test.sh down" stops them.
-CAR_PROCS="micro_ros_agent|car_control.launch.py|car_control_test|joy_node|zed_camera.launch.py|zed_wrapper"
+CAR_PROCS="micro_ros_agent|car_control.launch.py|car_control_test|joy_node"
+ZED_PROCS="zed_camera.launch.py|zed_wrapper"   # stopped by "down" only with STOP_ZED=1
 
 have_pkg() { ros2 pkg prefix "$1" >/dev/null 2>&1; }
 # The daemon caches topics; one left from another domain or ROS_LOCALHOST_ONLY run shows a stale
@@ -280,7 +282,7 @@ tf_exists() {  # tf_exists <parent> <child>
     timeout 10 ros2 run tf2_ros tf2_echo "$1" "$2" 2>/dev/null | grep -q "Translation"   # ros2 run is slow on the Jetson
 }
 
-ensure_base_link() {  # navigation needs base_link; the ZED's base frame may be zed_camera_link
+ensure_base_link() {  # navigation needs odom -> base_link; the ZED's frame is zed_camera_link
     # The ZED advertises its topics before tracking runs: wait for real odometry first.
     local cam="" end=$((SECONDS + ZED_WAIT))
     echo "  waiting for odometry messages on $ODOM_TOPIC (up to $ZED_WAIT s) ..."
@@ -288,17 +290,31 @@ ensure_base_link() {  # navigation needs base_link; the ZED's base frame may be 
     [ -n "$cam" ] || { fail "no message on $ODOM_TOPIC after $ZED_WAIT s: ZED tracking not running (check: ros2 topic hz $ODOM_TOPIC)"; return 1; }
     pass "odometry is arriving (ZED frame: $cam)"
     if tf_exists odom base_link; then pass "TF odom -> base_link"; return 0; fi
-    if [ "$cam" = base_link ]; then fail "odometry says base_link but TF has no odom -> base_link (ZED publish_tf off?)"; return 1; fi
-    # base_link is CAMERA_X behind and CAMERA_Z below the camera (camera level, facing forward).
-    setsid ros2 run tf2_ros static_transform_publisher "-$CAMERA_X" 0 "-$CAMERA_Z" 0 0 0 "$cam" base_link \
-        > "$OUT/base_link_tf.log" 2>&1 &
-    BASE_TF=$!
-    sleep 3
-    if tf_exists odom base_link; then
+    [ "$cam" = base_link ] || LOC_ARGS+=(-p "camera_x:=$CAMERA_X")   # pose of the axle, not the camera
+    if [ "$cam" != base_link ] && tf_exists odom "$cam"; then
+        # The ZED publishes its TF: hang base_link CAMERA_X behind and CAMERA_Z below the camera.
+        start_static "-$CAMERA_X" "-$CAMERA_Z" "$cam" base_link || return 1
+        local end2=$((SECONDS + 20)) ok=1   # ros2 run starts slowly on the Jetson
+        while [ $SECONDS -lt $end2 ]; do tf_exists odom base_link && { ok=0; break; }; sleep 1; done
+        [ $ok = 0 ] || { fail "could not link $cam to base_link (log: $OUT/base_link_tf.log)"; return 1; }
         note "linked the ZED's $cam to base_link: camera ${CAMERA_X} m ahead, ${CAMERA_Z} m up (CAMERA_X/CAMERA_Z: measure them)"
     else
-        fail "could not link $cam to base_link (log: $OUT/base_link_tf.log)"; return 1
+        # The ZED publishes no TF (e.g. Perception's launch: publish_tf:=false). odom_localisation
+        # publishes odom -> base_link from the odometry, and base_link -> camera is static, so the
+        # camera's frames (point cloud) hang under base_link.
+        LOC_ARGS+=(-p publish_odom_tf:=true)
+        if [ "$cam" != base_link ]; then
+            start_static "$CAMERA_X" "$CAMERA_Z" base_link "$cam" || return 1
+        fi
+        note "the ZED publishes no TF: odom_localisation publishes odom -> base_link (camera ${CAMERA_X} m ahead, ${CAMERA_Z} m up: measure them)"
     fi
+}
+
+start_static() {  # start_static <x> <z> <parent> <child>: static transform for this run
+    setsid ros2 run tf2_ros static_transform_publisher "$1" 0 "$2" 0 0 0 "$3" "$4" > "$OUT/base_link_tf.log" 2>&1 &
+    BASE_TF=$!
+    sleep 2
+    kill -0 "$BASE_TF" 2>/dev/null || { fail "static transform $3 -> $4 exited (log: $OUT/base_link_tf.log)"; return 1; }
 }
 
 ensure_car() {
@@ -334,7 +350,7 @@ ensure_car() {
         # Started earlier and still starting (object detection is slow): wait, don't start a second one.
         echo "  the ZED is running but $ODOM_TOPIC is not there yet: waiting up to $ZED_WAIT s ..."
         wait_topic "$ODOM_TOPIC" "$ZED_WAIT" && pass "ZED up" \
-            || { fail "ZED running but no $ODOM_TOPIC after $ZED_WAIT s (other name? ODOM_TOPIC=...; or bash $0 down and retry)"; return 1; }
+            || { fail "ZED running but no $ODOM_TOPIC after $ZED_WAIT s (other name? ODOM_TOPIC=...; or STOP_ZED=1 bash $0 down and retry)"; return 1; }
         sleep 5
     elif ! have_pkg zed_wrapper; then fail "zed_wrapper not found: start the ZED yourself or set CAR_WS"; return 1
     else
@@ -390,7 +406,7 @@ start_localisation() {
     [ -n "$OBSTACLES" ] && extra=(-p "obstacles:='$OBSTACLES'")
     reset_zed_start
     setsid ros2 run first_responder_navigation odom_localisation --ros-args -p pose_source:="$POSE_SOURCE" \
-        -p odom_topic:="$ODOM_TOPIC" -p map_bounds:="$bounds" "${extra[@]}" \
+        -p odom_topic:="$ODOM_TOPIC" -p map_bounds:="$bounds" "${extra[@]}" "${LOC_ARGS[@]}" \
         > "$OUT/localisation.log" 2>&1 &
     LOC=$!
     wait_for "start fixed|odometry origin" "$OUT/localisation.log" 30
@@ -499,7 +515,7 @@ estimate_course() {
 summary() {
     [ -f "$OUT/summary.csv" ] || return 0
     say "Summary: $FAILS FAIL   (results: $OUT)"
-    echo "  car_control, the ZED and the micro-ROS agent stay running (bash $0 down stops them)"
+    echo "  car_control, the ZED and the micro-ROS agent stay running (bash $0 down stops car_control and the agent)"
     grep -E "^(FAIL|NOTE)" "$OUT/summary.csv" | sed 's/^/  /'
     [ -f "$OUT/drives.csv" ] && echo "  drives (time, goal x, y, yaw, estimate s, actual s, ok): $OUT/drives.csv"
 }
@@ -617,8 +633,11 @@ case "${1:-track}" in
     down)   mkdir -p "$OUT"; pkill -INT -f "$OURS"; zero_cmd; sleep 2; pkill -KILL -f "$OURS"
             pkill -INT -f "controller_server|planner_server|bt_navigator|recoveries_server|lifecycle_manager|localisation_watchdog|keepout_mask|cost_service" 2>/dev/null
             zero_cmd; sleep 1
-            pkill -INT -f "$CAR_PROCS"; sleep 5; pkill -KILL -f "$CAR_PROCS"
-            echo "stopped navigation, car_control, the ZED and the micro-ROS agent"; trap - EXIT; exit 0 ;;
+            procs="$CAR_PROCS"; [ "${STOP_ZED:-0}" = 1 ] && procs="$CAR_PROCS|$ZED_PROCS"
+            pkill -INT -f "$procs"; sleep 5; pkill -KILL -f "$procs"
+            if [ "${STOP_ZED:-0}" = 1 ]; then echo "stopped navigation, car_control, the micro-ROS agent and the ZED"
+            else echo "stopped navigation, car_control and the micro-ROS agent; the ZED keeps running (STOP_ZED=1 to stop it)"; fi
+            trap - EXIT; exit 0 ;;
     *)      sed -n '2,50p' "$0"; exit 2 ;;
 esac
 stop_all

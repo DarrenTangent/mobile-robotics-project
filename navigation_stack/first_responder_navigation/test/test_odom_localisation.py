@@ -9,7 +9,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 try:
     from first_responder_navigation.odom_localisation_node import (
-        compose, covariance, empty_grid_size, grid_with_boxes, map_from_odom, parse_boxes)
+        base_from_camera, compose, covariance, empty_grid_size, grid_with_boxes, map_from_odom, parse_boxes)
 except ImportError as e:  # rclpy / tf2_ros missing off the robot
     raise unittest.SkipTest(f"ROS not available: {e}")
 
@@ -34,6 +34,14 @@ class TestOdomLocalisation(unittest.TestCase):
         moved = compose(tf, compose(odom0, (1.0, 0.0, 0.0)))   # 1 m ahead in the car's frame
         self.assertAlmostEqual(moved[0], 0.5 + math.cos(0.3))
         self.assertAlmostEqual(moved[1], -0.2 + math.sin(0.3))
+
+    def test_camera_ahead_of_axle(self):
+        # Camera 0.3 m ahead of base_link; car at (2, 1) facing +y: the axle is 0.3 m behind it in y.
+        x, y, t = base_from_camera((2.0, 1.0, math.pi / 2), 0.3)
+        self.assertAlmostEqual(x, 2.0)
+        self.assertAlmostEqual(y, 0.7)
+        self.assertAlmostEqual(t, math.pi / 2)
+        self.assertEqual(base_from_camera((1.0, 2.0, 0.5), 0.0), (1.0, 2.0, 0.5))
 
     def test_covariance_passes_watchdog(self):
         self.assertIsNone(pose_problem(covariance(0.05, 0.05), 0.15, 0.20))

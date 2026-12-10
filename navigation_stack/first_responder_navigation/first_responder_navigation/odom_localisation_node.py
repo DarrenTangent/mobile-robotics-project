@@ -35,7 +35,7 @@ from geometry_msgs.msg import PoseWithCovarianceStamped, TransformStamped
 from nav_msgs.msg import OccupancyGrid, Odometry
 from rclpy.node import Node
 from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy, qos_profile_sensor_data
-from tf2_ros import Buffer, StaticTransformBroadcaster, TransformListener
+from tf2_ros import Buffer, StaticTransformBroadcaster, TransformBroadcaster, TransformListener
 from visualization_msgs.msg import Marker, MarkerArray
 
 Pose2D = Tuple[float, float, float]
@@ -59,6 +59,12 @@ def inverse(a: Pose2D) -> Pose2D:
     x, y, t = a
     c, s = math.cos(t), math.sin(t)
     return -(c * x + s * y), -(-s * x + c * y), -t
+
+
+def base_from_camera(camera: Pose2D, camera_x: float) -> Pose2D:
+    """Pose of base_link (rear axle centre) from the odometry pose of a camera mounted
+    `camera_x` m ahead of it, facing forward."""
+    return compose(camera, (-camera_x, 0.0, 0.0))
 
 
 def covariance(xy_std: float, yaw_std: float) -> List[float]:
@@ -120,6 +126,12 @@ class OdomLocalisation(Node):
             ("start_y", 0.0),
             ("start_yaw", 0.0),
             ("publish_tf", True),
+            # odom -> base_link from the odometry messages, for a ZED launched with
+            # publish_tf:=false (Perception's launch). camera_x: the odometry's child frame
+            # (the camera) is this far ahead of base_link; base_link -> camera itself must
+            # come from elsewhere (robot_test publishes it as a static transform).
+            ("publish_odom_tf", False),
+            ("camera_x", 0.0),
             ("zero_at_start", True),
             ("xy_std", 0.05),
             ("yaw_std", 0.05),
@@ -143,6 +155,8 @@ class OdomLocalisation(Node):
             raise ValueError("pose_source must be 'odom' or 'tf'")
         self.tf = StaticTransformBroadcaster(self) if p["publish_tf"] and not self.from_tf else None
         self.map_from_odom: Optional[Pose2D] = None   # set at the first odometry message
+        self.odom_tf = TransformBroadcaster(self) if p["publish_odom_tf"] and not self.from_tf else None
+        self.camera_x = float(p["camera_x"])
 
         self.pose_pub = self.create_publisher(PoseWithCovarianceStamped, p["pose_topic"], 10)
         if self.from_tf:
@@ -238,6 +252,14 @@ class OdomLocalisation(Node):
     def _on_odom(self, msg: Odometry) -> None:
         q = msg.pose.pose.orientation
         local = (msg.pose.pose.position.x, msg.pose.pose.position.y, yaw_of(q.z, q.w, q.x, q.y))
+        local = base_from_camera(local, self.camera_x)   # odometry tracks the camera, not the axle
+        if self.odom_tf is not None:
+            t = TransformStamped()
+            t.header.stamp = msg.header.stamp
+            t.header.frame_id, t.child_frame_id = self.p["odom_frame"], self.p["base_frame"]
+            t.transform.translation.x, t.transform.translation.y = local[0], local[1]
+            t.transform.rotation.z, t.transform.rotation.w = math.sin(local[2] / 2), math.cos(local[2] / 2)
+            self.odom_tf.sendTransform(t)
         if self.map_from_odom is None:
             zero = self.p["zero_at_start"] and self.tf is not None
             self.map_from_odom = map_from_odom(self.start, local if zero else (0.0, 0.0, 0.0))
