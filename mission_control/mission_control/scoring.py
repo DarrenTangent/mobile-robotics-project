@@ -36,6 +36,19 @@ def report_value(reports: Sequence[Report]) -> float:
     return TARGET_POINTS / MAX_REPORTS * sum(r.p_class + r.p_position for r in reports)
 
 
+def flat_target_gain(found: int, unvisited: int, report: Report) -> float:
+    """Expected target points from searching one more viewpoint.
+
+    The unfound standees are shared equally among the unvisited viewpoints, each worth
+    the expected value of one `report`. Overlap between views is ignored, so a viewpoint
+    looking at ground already seen is overvalued.
+    """
+    if unvisited <= 0:
+        return 0.0
+    unfound = max(MAX_REPORTS - found, 0)
+    return unfound / unvisited * report_value([report])
+
+
 @dataclass(frozen=True)
 class ExitPolicy:
     """`drive_time_ratios` are equally likely samples of actual / estimated drive time;

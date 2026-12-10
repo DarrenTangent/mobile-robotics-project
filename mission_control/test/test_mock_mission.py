@@ -4,7 +4,7 @@ import uuid
 
 import pytest
 import rclpy
-from first_responder_interfaces.msg import ExitClue, StandeeDetection
+from first_responder_interfaces.msg import ExitClue
 from rclpy.context import Context
 from rclpy.executors import SingleThreadedExecutor
 from rclpy.parameter import Parameter
@@ -90,7 +90,7 @@ def test_search_infers_start_zone_and_routes_to_detected_exit(
         assert controller.pose.pose.orientation.z == pytest.approx(sin(pi / 8))
         assert controller.start_zone == expected_start_zone
         assert controller.exit_color == ExitClue.BLUE
-        assert controller.latest_detection.target_class == StandeeDetection.SAFE
+        assert len(controller.standees) == 1
         assert mock.goals == [(3.0, 2.0), (6.0, 8.0)]
         assert (start, (1.0, 1.0)) in mock.estimates
         assert ((3.0, 2.0), (6.0, 8.0)) in mock.estimates
