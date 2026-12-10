@@ -45,15 +45,19 @@ See the [shared ROS 2 contracts](../first_responder_interfaces/README.md) for de
 | `config/premap.rviz` | RViz layout for the premap drive: grid preview, TF, ZED cloud (off by default), top-down view of `odom` | Done, not yet opened in RViz |
 | `mapping_package/viewpoints.py` | Obstacle faces from an occupancy grid, candidate poses, visibility, greedy cover | Done |
 | `test/test_viewpoints.py`, `test/test_viewpoint_node.py` | Tests for `viewpoints.py`, and the node against the topic contract (skipped without rclpy) | Done |
-| `scripts/viewpoint_node.py` | Run node: plans viewpoints from `/map`, publishes `exploration/viewpoints`. Started by `live_map.launch.py` | Done, not yet run on ROS |
+| `scripts/viewpoint_node.py` | Run node: publishes the fixed list in `config/viewpoints.yaml` (or plans from `/map`) on `exploration/viewpoints`. Started by `live_map.launch.py` | Done, not yet run on ROS |
 
 Planned, in writing order: `walls.py`, `landmarks.py`, `faces.py`, `visibility.py`, `cover.py`, `premap_process.py`, `viewpoint_manager_node.py`.
 
 ## Viewpoints
 
-`viewpoint_node.py` (node name `viewpoints`) turns the map into the poses the Mission Controller drives to. It subscribes to `/map` (reliable, transient local, depth 1), plans with `viewpoints.py` at most `ros.update_rate_hz` times a second when the map changed, and publishes `exploration/viewpoints` (`geometry_msgs/PoseArray`, reliable, transient local, depth 1) in `ros.map_frame`. Each pose is a stopping position of `base_link` with the camera heading as a yaw quaternion. Every message is the full set; a map with no obstacles gives an empty array, which clears the set. The node publishes only when the poses change, and unchanged poses stay bit-identical, so the controller's list of visited viewpoints still matches. If planning fails (`CoverageError`), it logs the error and the last set stays.
+`viewpoint_node.py` (node name `viewpoints`) publishes the poses the Mission Controller drives to on `exploration/viewpoints` (`geometry_msgs/PoseArray`, reliable, transient local, depth 1) in `ros.map_frame`. Each pose is a stopping position of `base_link` with the camera heading as a yaw quaternion; every message is the full set.
 
-`live_map.launch.py` starts it; `viewpoints:=false` leaves it out. Standalone: `ros2 run mapping_package viewpoint_node.py` (parameters `mapping_config`, `arena_config`, default the installed files).
+**Fixed list (default).** The node reads [`config/viewpoints.yaml`](config/viewpoints.yaml) once at startup, publishes it once, and never changes it during the run, even when `live_map` updates `/map` (the node does not subscribe to `/map`). The list was made from the arena map with `viewpoints.py`, keeping only poses the car can drive into and back out of from every start zone under Navigation's Foxy settings (forward only, turning radius 1.08 m, no corner zone kept out). It has 25 poses covering 88 of the 89 obstacle faces. Point the `viewpoints_file` parameter at another file to use a different list; a bad file stops the node with an error.
+
+**Planned from `/map`** (`viewpoints_file:=''`). The node subscribes to `/map` (reliable, transient local, depth 1) and plans with `viewpoints.py` at most `ros.update_rate_hz` times a second when the obstacles changed. A map with no obstacles gives an empty array, which clears the set. The node publishes only when the poses change, and unchanged poses stay bit-identical, so the controller's list of visited viewpoints still matches. If planning fails (`CoverageError`), it logs the error and the last set stays.
+
+`live_map.launch.py` starts it; `viewpoints:=false` leaves it out. Standalone: `ros2 run mapping_package viewpoint_node.py` (parameters `viewpoints_file`, `mapping_config`, `arena_config`, default the installed files).
 
 How `viewpoints.py` plans, on the map as `live_map_node` publishes it (100 occupied, 0 free, -1 unknown):
 
@@ -357,7 +361,7 @@ Each sheet is averaged over several detections taken from different places durin
 | `mapping/premap_grid` | `nav_msgs/OccupancyGrid`, reliable, transient local, depth 1 | `premap_builder` to RViz (Phase 1): live preview in `odom`, 100 occupied, 0 free, -1 unknown |
 | `/zed/zed_node/point_cloud/cloud_registered` | `sensor_msgs/PointCloud2`, sensor-data QoS | ZED wrapper to `premap_builder` (Phase 1); topic set by `ros.cloud_topic` |
 | `/map` | `nav_msgs/OccupancyGrid`, transient local | `nav2_map_server` to Nav2 and Localisation |
-| `exploration/viewpoints` | `geometry_msgs/PoseArray`, reliable, transient local, depth 1 | `viewpoints` (`viewpoint_node.py`) to Mission Controller, in `ros.map_frame`. Full snapshot, replanned when `/map` changes; empty clears the set. See [Viewpoints](#viewpoints) |
+| `exploration/viewpoints` | `geometry_msgs/PoseArray`, reliable, transient local, depth 1 | `viewpoints` (`viewpoint_node.py`) to Mission Controller, in `ros.map_frame`. Full snapshot: the fixed list from `config/viewpoints.yaml`, published once (or replanned when `/map` changes with `viewpoints_file:=''`). See [Viewpoints](#viewpoints) |
 | `mapping/reset_coverage` | `std_srvs/Trigger` | Mission Controller to `viewpoint_manager`, called when an autonomous run starts |
 | `landmarks.yaml` | File | Phase 1 output read by Localisation |
 

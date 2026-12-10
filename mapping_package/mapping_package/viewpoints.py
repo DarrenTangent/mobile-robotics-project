@@ -59,8 +59,9 @@ import math
 from typing import Sequence
 
 from mapping_package.config import ArenaConfig, MappingConfig
-from mapping_package.errors import CoverageError
+from mapping_package.errors import CoverageError, DataFileError
 from mapping_package.geometry import wrap_angle
+from mapping_package.io_utils import load_yaml
 from mapping_package.live_map import Box, smallest_rectangle
 from mapping_package.premap import OCCUPANCY_FREE, OCCUPANCY_OCCUPIED
 import numpy as np
@@ -77,6 +78,7 @@ __all__ = [
     'cut_faces',
     'find_obstacles',
     'greedy_cover',
+    'load_static_viewpoints',
     'obstacles_changed',
     'plan_for_arena',
     'plan_viewpoints',
@@ -484,3 +486,47 @@ def plan_for_arena(
 ) -> ViewpointPlan:
     """Run ``plan_viewpoints`` with the court extent from arena.yaml."""
     return plan_viewpoints(values, resolution_m, origin_xy, court_size(arena), config, keep)
+
+
+# ----------------------------------------------------------- static list
+
+def load_static_viewpoints(
+    path: str, court_m: Sequence[float] | None = None,
+) -> tuple[tuple[float, float, float], ...]:
+    """
+    Read a fixed viewpoint list (``config/viewpoints.yaml``).
+
+    Inputs:  the file path, and optionally the court extent (x, y) from
+             ``court_size``; when given, every position must lie inside it.
+    Outputs: the poses (x, y, yaw) in file order, yaw wrapped to [-pi, pi].
+    Raises:  DataFileError if the file is missing or unreadable, has no
+             ``viewpoints`` list, or an entry is not ``{x, y, yaw}`` with
+             finite numbers inside the court.
+    """
+    data = load_yaml(path)
+    entries = data.get('viewpoints') if isinstance(data, dict) else None
+    if not isinstance(entries, list):
+        raise DataFileError('the file has no viewpoints list',
+                            hint='expected "viewpoints:" then "- {x: .., y: .., yaw: ..}" '
+                                 'entries',
+                            file=path)
+    poses = []
+    for i, entry in enumerate(entries):
+        if not isinstance(entry, dict) or set(entry) != {'x', 'y', 'yaw'}:
+            raise DataFileError(f'viewpoint {i} must have exactly the keys x, y, yaw',
+                                hint='each entry is {x: metres, y: metres, yaw: radians}',
+                                file=path, entry=entry)
+        try:
+            x, y, yaw = (float(entry[k]) for k in ('x', 'y', 'yaw'))
+        except (TypeError, ValueError):
+            x = y = yaw = math.nan
+        if not all(math.isfinite(v) for v in (x, y, yaw)):
+            raise DataFileError(f'viewpoint {i} has a value that is not a finite number',
+                                hint='x and y in metres, yaw in radians', file=path, entry=entry)
+        if court_m is not None and not (0.0 <= x <= court_m[0] and 0.0 <= y <= court_m[1]):
+            raise DataFileError(f'viewpoint {i} lies outside the court',
+                                hint='the list is in the map frame, origin at the court corner; '
+                                     'check arena.yaml matches the map it was made from',
+                                file=path, entry=entry, court_m=list(court_m))
+        poses.append((x, y, float(wrap_angle(yaw))))
+    return tuple(poses)

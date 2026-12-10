@@ -21,13 +21,13 @@ import math
 from pathlib import Path
 
 from mapping_package.config import load_arena_config, load_mapping_config
-from mapping_package.errors import CoverageError
+from mapping_package.errors import CoverageError, DataFileError
 from mapping_package.geometry import wrap_angle
 from mapping_package.live_map import Box
 from mapping_package.premap import OCCUPANCY_FREE, OCCUPANCY_OCCUPIED, OCCUPANCY_UNKNOWN
 from mapping_package.viewpoints import (
-    candidate_positions, court_size, cut_faces, find_obstacles, greedy_cover, MapGrid,
-    obstacles_changed, plan_for_arena, plan_viewpoints)
+    candidate_positions, court_size, cut_faces, find_obstacles, greedy_cover,
+    load_static_viewpoints, MapGrid, obstacles_changed, plan_for_arena, plan_viewpoints)
 import numpy as np
 import pytest
 
@@ -318,3 +318,44 @@ def test_obstacles_changed():
     assert obstacles_changed(a, [box(2.0, 3.0), box(4.0, 6.0, w=0.9)], 0.15)
     assert obstacles_changed(a, a[:1], 0.15)
     assert not obstacles_changed([], [], 0.15)
+
+
+# ------------------------------------------------------------ fixed list
+
+PACKAGE_CONFIG = Path(__file__).resolve().parent.parent / 'config'
+
+
+def test_installed_fixed_list_loads_inside_the_court():
+    arena = load_arena_config(PACKAGE_CONFIG / 'arena.yaml')
+    poses = load_static_viewpoints(PACKAGE_CONFIG / 'viewpoints.yaml', court_size(arena))
+    assert len(poses) == 25
+    assert poses[0] == (2.75, 4.0, pytest.approx(-math.pi / 8, abs=1e-6))
+    assert len(set(poses)) == len(poses)
+
+
+def test_fixed_list_wraps_yaw(tmp_path):
+    path = tmp_path / 'v.yaml'
+    path.write_text('viewpoints:\n  - {x: 1.0, y: 2.0, yaw: 7.0}\n')
+    ((x, y, yaw),) = load_static_viewpoints(path)
+    assert (x, y) == (1.0, 2.0) and yaw == pytest.approx(7.0 - 2 * math.pi)
+
+
+@pytest.mark.parametrize('text', [
+    'other: []\n',
+    'viewpoints: {x: 1}\n',
+    'viewpoints:\n  - {x: 1.0, y: 2.0}\n',
+    'viewpoints:\n  - {x: 1.0, y: 2.0, yaw: 0.0, z: 1}\n',
+    'viewpoints:\n  - {x: .nan, y: 2.0, yaw: 0.0}\n',
+    'viewpoints:\n  - {x: one, y: 2.0, yaw: 0.0}\n',
+    'viewpoints:\n  - {x: 9.0, y: 2.0, yaw: 0.0}\n',
+])
+def test_bad_fixed_list_rejected(tmp_path, text):
+    path = tmp_path / 'v.yaml'
+    path.write_text(text)
+    with pytest.raises(DataFileError):
+        load_static_viewpoints(path, (6.38, 9.72))
+
+
+def test_missing_fixed_list_rejected(tmp_path):
+    with pytest.raises(DataFileError):
+        load_static_viewpoints(tmp_path / 'none.yaml')

@@ -1,0 +1,45 @@
+# Fixed viewpoints for the run, published unchanged by viewpoint_node.py on
+# exploration/viewpoints.  /map may still change during the run; these do not.
+#
+# Map frame (court fixed: origin at the corner inside red, +x along the short
+# wall to yellow, +y along the long wall to green).  x, y in metres: the stopping
+# position of base_link.  yaw in radians: the camera heading.
+#
+# Generated 2026-12-10 from the arena map (arena_map.pgm, 0.05 m, origin
+# -0.5, -0.5) with viewpoints.py at f9a91d7, keeping only poses the car can
+# drive into and back out of from every start zone under navigation's Foxy
+# settings (fix/nav-map-frame: 0.40 x 0.30 m footprint + 0.05 m padding,
+# Smac DUBIN, turning radius 0.9 x 1.2 m, forward only), with no corner zone
+# kept out.  All 700 start-to-viewpoint and viewpoint-to-viewpoint legs were
+# planned with navigation's hybrid_astar model.  Sees 88 of the 89 obstacle
+# faces; the one missed is the right side of the box at (4.85, 2.55), facing
+# the right wall, which no drivable pose sees.
+#
+# Viewpoint 21 (4.25, 9.25) needs the car to swing through the blue zone, so
+# navigation must not keep the corner zones out.
+viewpoints:
+  - {x: 2.75, y: 4.00, yaw: -0.392699}   # 0: -22.5 deg, sees 6 faces
+  - {x: 5.75, y: 7.00, yaw: 2.356194}   # 1: 135.0 deg, sees 6 faces
+  - {x: 4.50, y: 1.00, yaw: 1.178097}   # 2: 67.5 deg, sees 5 faces
+  - {x: 3.00, y: 2.25, yaw: 1.178097}   # 3: 67.5 deg, sees 5 faces
+  - {x: 3.00, y: 3.25, yaw: 1.963495}   # 4: 112.5 deg, sees 5 faces
+  - {x: 4.25, y: 3.25, yaw: 3.141593}   # 5: 180.0 deg, sees 5 faces
+  - {x: 0.75, y: 6.50, yaw: 0.785398}   # 6: 45.0 deg, sees 5 faces
+  - {x: 4.00, y: 7.00, yaw: -1.963495}   # 7: -112.5 deg, sees 5 faces
+  - {x: 2.50, y: 0.75, yaw: 0.785398}   # 8: 45.0 deg, sees 4 faces
+  - {x: 4.75, y: 3.25, yaw: -2.356194}   # 9: -135.0 deg, sees 4 faces
+  - {x: 3.25, y: 3.50, yaw: 0.785398}   # 10: 45.0 deg, sees 4 faces
+  - {x: 6.00, y: 5.50, yaw: -1.570796}   # 11: -90.0 deg, sees 4 faces
+  - {x: 2.50, y: 8.75, yaw: -2.356194}   # 12: -135.0 deg, sees 4 faces
+  - {x: 3.75, y: 9.00, yaw: -0.785398}   # 13: -45.0 deg, sees 4 faces
+  - {x: 0.75, y: 4.50, yaw: -0.785398}   # 14: -45.0 deg, sees 3 faces
+  - {x: 1.00, y: 6.25, yaw: -0.392699}   # 15: -22.5 deg, sees 5 faces
+  - {x: 5.75, y: 6.50, yaw: -2.356194}   # 16: -135.0 deg, sees 4 faces
+  - {x: 1.75, y: 1.00, yaw: 1.963495}   # 17: 112.5 deg, sees 2 faces
+  - {x: 0.50, y: 4.75, yaw: 1.178097}   # 18: 67.5 deg, sees 4 faces
+  - {x: 2.25, y: 6.50, yaw: -2.356194}   # 19: -135.0 deg, sees 4 faces
+  - {x: 0.50, y: 6.75, yaw: 1.178097}   # 20: 67.5 deg, sees 2 faces
+  - {x: 4.25, y: 9.25, yaw: -2.748894}   # 21: -157.5 deg, sees 3 faces
+  - {x: 5.50, y: 2.00, yaw: 1.963495}   # 22: 112.5 deg, sees 1 faces
+  - {x: 2.25, y: 5.25, yaw: 1.178097}   # 23: 67.5 deg, sees 2 faces
+  - {x: 5.75, y: 6.25, yaw: -1.963495}   # 24: -112.5 deg, sees 1 faces
