@@ -61,16 +61,51 @@ The sections above describe the original challenge brief. Use the [27 November s
 | Topic | What the scoring sheet specifies | Section |
 | --- | --- | --- |
 | Search and targets | The arena contains 12 cardboard standees. Classification and localization are scored independently. Target reports still count if the car fails to exit. | §§1, 3.1–3.3, 4.4 |
-| Target reports | Write one onboard file of `(x, y, class)` entries for judges to copy after the run. Use metres in the supplied world frame and a localization tolerance of 0.75 m. Only the first 12 entries count. For duplicate reports, the closest position counts and judges may void conflicting classes. | §§3.3–3.4, 4.3 |
+| Target reports | Write one onboard file of `(x, y, class)` entries for judges to copy after the run. Use metres in the supplied world frame and a localization tolerance of 0.75 m. Only the first 12 entries count. For duplicate reports, the closest position counts and judges may void conflicting classes. **The [latest instruction](#latest-instruction-answer-file-format-and-coordinates) replaces the line format, units and frame.** | §§3.3–3.4, 4.3 |
 | Exit clue and completion | A colored star on one target identifies one of the other three corner zones. Entering the chosen zone ends the run once the whole car is inside. Reaching the correct zone within the cap earns the evacuation bonus. | §§3.1, 3.6, 4.3–4.4 |
 | Timing | The clock starts when the car first moves. Each run is capped at 10 minutes. The session lasts 13 minutes and only its last run counts. A restart clears the answer file and resets the run clock and penalty counts. | §§3.1, 4.2–4.3 |
 | Contact penalties | Each bump into an obstacle, wall, or target costs one point, up to five points per run. A continuous scrape counts as one bump. Moving an object more than 10 cm counts as two. | §4.1 |
 | Arena | About 7 m × 10 m, with four 1.5 m × 1.5 m corner zones. Standees are at least 1 m from any zone. The three to five obstacles have at least 0.8 m of clearance between any two. | §4.4 |
 
+### Latest instruction: answer file format and coordinates
+
+Received 10 December 2026. It replaces the scoring sheet's `(x, y, class)` in metres and its start-zone world frame (§§3.3–3.4). The instruction as given:
+
+> For the coordinate system, the red corner of the room (where the mat corner meets the two walls) is (0,0). +x is along the shorter edge (638cm). +y is along the longer edge. So yellow's edge touching the wall corner is (638, 0). Green is (0, 972), Blue is (638, 972).
+>
+> Please report your targets as a csv file in the following format-
+>
+> ```
+> target_1, x_1, y_1
+> target_2, x_2, y_2
+> ```
+>
+> For example
+>
+> ```
+> INJURED, 24, 37
+> HOSTAGE 130, 248
+> ```
+
+What it means for the answer file:
+
+| Item | Value |
+| --- | --- |
+| File | CSV, one target per line |
+| Line | `CLASS, x, y`: class first, then x and y |
+| Class spelling | Upper case, as in the example: `SAFE`, `INJURED`, `HOSTAGE`, `THREAT` |
+| Units | Whole centimetres. The corner coordinates (638, 972) are in cm. |
+| Origin | (0, 0) at the red corner, where the mat corner meets the two walls |
+| Axes | +x along the short edge to yellow (638, 0); +y along the long edge to green (0, 972); blue at (638, 972) |
+
+The second example line, `HOSTAGE 130, 248`, has no comma after the class. We take that as a typo and write a comma on every line, as in the first example and the template. The 0.75 m tolerance and 12-entry limit from the scoring sheet are assumed to still apply.
+
+`yolo_perception`'s `report_node` writes this format to `~/sar_report/targets.csv` (see its [README](../yolo_model/yolo_perception/README.md#target-report-the-judges-file)).
+
 ### Questions for the course staff
 
 - Can target classes repeat, and will the class distribution be given before the run?
-- What filename, file format, and class spelling or capitalization should the answer file use? How will the world-frame origin and axes be supplied?
+- Is there a required filename for the answer file? The [latest instruction](#latest-instruction-answer-file-format-and-coordinates) gives the format and frame but no name.
 - How do judges match reports to standees for classification when the reported position falls outside the 0.75 m tolerance? Do unmatched entries incur any deduction beyond using one of the first 12 slots?
 - What does the colored star look like at course scale? What are its size, placement, and expected color appearance?
 - If the whole car enters the wrong zone and ends the run, does it earn any exit-time points? The sheet explicitly ties the evacuation bonus to the correct zone.
