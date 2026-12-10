@@ -125,10 +125,10 @@ class OdomLocalisation(Node):
             ("yaw_std", 0.05),
             ("publish_map", True),
             ("map_topic", "/map"),
-            # x_min, y_min, x_max, y_max (m). Arena ~9 x 6.4 m, car starting at a corner
-            # zone centre (0.75 m from both walls), x along the 9 m side, y to the left;
+            # x_min, y_min, x_max, y_max (m). Arena 6.38 x 9.72 m, car starting at a corner
+            # zone centre (0.75 m from both walls), x along the 6.38 m side, y to the left;
             # plus 0.5 m spare on every side.
-            ("map_bounds", [-1.25, -6.15, 8.75, 1.25]),
+            ("map_bounds", [-1.25, -1.25, 6.13, 9.47]),
             ("map_resolution", 0.05),
             ("obstacles", ""),        # virtual boxes "x0,y0,x1,y1; ..." (m, map frame)
         )}

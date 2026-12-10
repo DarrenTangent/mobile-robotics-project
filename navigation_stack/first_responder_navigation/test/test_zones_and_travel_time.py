@@ -67,6 +67,32 @@ class TestZones(unittest.TestCase):
         text = zones_param_file(bounds, exits)
         self.assertEqual(bounds_from_params(yaml.safe_load(text)["/**"]["ros__parameters"]), bounds)
 
+    def test_any_start_zone_in_the_room(self):
+        from first_responder_navigation.zones import ROOM_CORNERS, room_axes
+        # Zone centres in the room seen from above (red bottom-left, x along the 6.38 m wall).
+        room = {c: (0.75 + x * 4.88, 0.75 + y * 8.22) for c, (x, y) in ROOM_CORNERS.items()}
+
+        def turn(p, q, r):
+            return (q[0] - p[0]) * (r[1] - p[1]) - (q[1] - p[1]) * (r[0] - p[0])
+
+        for start in ROOM_CORNERS:
+            for facing in ("short", "long"):
+                bounds, _ = layout_zones(6.38, 9.72, 1.5, start, *room_axes(start, facing))
+                m = {c: centre(b) for c, b in bounds.items()}
+                self.assertEqual(m[start], (0.0, 0.0))                 # the car starts at (0,0)
+                # The map is the room turned and shifted, never mirrored.
+                for a in ROOM_CORNERS:
+                    for b in ROOM_CORNERS:
+                        self.assertAlmostEqual(math.dist(m[a], m[b]), math.dist(room[a], room[b]), places=3)
+                self.assertGreater(turn(m["red"], m["yellow"], m["blue"]), 0, (start, facing))
+        self.assertEqual(room_axes("red"), ("yellow", "green", True, False))
+        # The shipped files are these layouts.
+        for start in ROOM_CORNERS:
+            f = load_yaml(PKG / "config" / f"arena_zones_{start}.yaml")["/**"]["ros__parameters"]
+            self.assertEqual(bounds_from_params(f), layout_zones(6.38, 9.72, 1.5, start, *room_axes(start))[0])
+        self.assertEqual(BOUNDS, bounds_from_params(
+            load_yaml(PKG / "config" / "arena_zones_red.yaml")["/**"]["ros__parameters"]))
+
     def test_layout_rejects_repeated_colours(self):
         with self.assertRaises(ValueError):
             layout_zones(7, 10, 1.5, "red", "red", "blue", True, True)

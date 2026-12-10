@@ -77,19 +77,32 @@ The car reverses **only to recover**. Planned routes stay forward-only (Dubins),
 
 ### Zone file for the day
 
-The map frame follows Mapping's `arena.yaml`: origin at the start-zone centre, x axis towards the `heading_towards` zone. After the start-zone draw:
+The car can start in any of the four zones. (0,0) is always the centre of the start zone, where the car starts. The room is fixed (6.38 × 9.72 m, seen from above):
 
-```bash
-ros2 run first_responder_navigation make_arena_zones --start red --ahead yellow --right green \
-    --width 7.0 --length 10.0 --ahead-wall long -o ~/arena_zones.yaml
+```
+  green +-----------+ blue
+        |           |      9.72 m
+    red +-----------+ yellow
+             6.38 m
 ```
 
-- `--ahead`: Mapping's `heading_towards`.
-- `--left` or `--right`: the zone next to the start on the other wall.
-- `--ahead-wall`: whether `--ahead` lies along the long or the short wall.
-- Court size: use the same measured numbers as Mapping.
+From the start zone, +x points along the short wall to the neighbouring zone, and +y points to the left. There is one ready file per start zone in [config/](config/):
 
-Pass the same file to navigation (`arena_zones:=`) and to the Mission Controller (`--params-file`).
+| Start zone | File | +x towards (Mapping's `heading_towards`) |
+| --- | --- | --- |
+| red | `arena_zones_red.yaml` (also the default `arena_zones.yaml`) | yellow |
+| yellow | `arena_zones_yellow.yaml` | red |
+| green | `arena_zones_green.yaml` | blue |
+| blue | `arena_zones_blue.yaml` | green |
+
+After the draw, pass the start zone's file to navigation (`arena_zones:=` and `start_zone:=`) and to the Mission Controller (`--params-file`). The test scripts take `START_ZONE=blue` and do this for you. To regenerate after measuring the room:
+
+```bash
+ros2 run first_responder_navigation make_arena_zones --all-starts config/ --width 6.38 --length 9.72
+ros2 run first_responder_navigation make_arena_zones --start blue -o ~/arena_zones.yaml   # just one
+```
+
+`--facing long` makes +x run along the long wall instead. To give the axes yourself: `--start red --ahead yellow --left green --ahead-wall short`.
 
 ### Rule checks at launch
 
@@ -177,7 +190,7 @@ bash robot_test.sh check                  # no motion
 bash robot_test.sh wheels                 # car on blocks: forward, left, right, stop
 bash robot_test.sh                        # COURSE=open: loop of quarter turns back to the start mark
 COURSE=detour bash robot_test.sh          # swerve round a virtual box and come back
-COURSE=arena SEED=2 bash robot_test.sh    # the simulator's 9 x 6.4 m arena: viewpoints, then the exit
+COURSE=arena SEED=2 bash robot_test.sh    # the simulator's 6.38 x 9.72 m arena: viewpoints, then the exit
 bash robot_test.sh stop                   # stop navigation, send zero velocity
 bash robot_test.sh down                   # also stop car_control, the ZED and the micro-ROS agent
 ```

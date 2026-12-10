@@ -135,6 +135,33 @@ def layout_zones(court_width: float, court_length: float, zone_size: float, star
     return bounds, exits
 
 
+# The room (organisers' layout, seen from above): red bottom-left, yellow along the
+# short wall (6.38 m) from red, green along the long wall (9.72 m), blue the far corner.
+# Corner of each colour as (along the short wall, along the long wall), 0 or 1.
+ROOM_CORNERS = {"red": (0, 0), "yellow": (1, 0), "green": (0, 1), "blue": (1, 1)}
+
+
+def room_axes(start: str, facing: str = "short", corners: dict = ROOM_CORNERS):
+    """layout_zones arguments for a start in any corner of the room.
+
+    The car starts at `start`'s centre, which is (0,0), and +x points along the
+    `facing` wall ("short" or "long") to the neighbouring zone. Returns
+    (ahead, side, side_is_left, ahead_along_long_wall).
+    """
+    if start not in corners:
+        raise ValueError(f"start must be one of {sorted(corners)}")
+    if facing not in ("short", "long"):
+        raise ValueError("facing must be 'short' or 'long'")
+    sx, sy = corners[start]
+    by_corner = {v: c for c, v in corners.items()}
+    short_nb, long_nb = by_corner[(1 - sx, sy)], by_corner[(sx, 1 - sy)]
+    ahead, side = (short_nb, long_nb) if facing == "short" else (long_nb, short_nb)
+    u = [a - b for a, b in zip(corners[ahead], corners[start])]   # +x in room axes
+    v = [a - b for a, b in zip(corners[side], corners[start])]    # towards the side zone
+    side_is_left = u[0] * v[1] - u[1] * v[0] > 0                  # side lies at +90 deg from +x
+    return ahead, side, side_is_left, facing == "long"
+
+
 def zones_param_file(bounds: dict, exits: dict, comment: str = "") -> str:
     """A ROS 2 parameter file any node can load (wildcard node name)."""
     lines = ["# Corner zones in the map frame (origin: start-zone centre, x towards the ahead zone).",

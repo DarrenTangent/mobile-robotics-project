@@ -21,8 +21,8 @@
 #           Needs TRACK (default 6 x 4.2 m).
 #   detour  one virtual box 2 m ahead: drive past it, then come back round it to the start.
 #           Needs about 6.5 x 4.5 m.
-#   arena   the simulator's arena (SEED=1..) at full size, 9 x 6.4 m, from the shared zone
-#           file: obstacles and standees are virtual, the start is the red zone centre.
+#   arena   the simulator's arena (SEED=1..) at full size, 6.38 x 9.72 m, from the shared zone
+#           file: obstacles and standees are virtual, the start is the START_ZONE centre.
 #           Drills: viewpoints like mission control (MAX_GOALS, default 3), then the exit.
 #
 # Foxglove (rosbridge on the car's domain), 3D panel, fixed frame "map":
@@ -41,6 +41,8 @@
 #                         Navigation never plans outside it.
 #   MIRROR=1              open/detour: everything to the RIGHT instead of the left
 #   SEED=1 MAX_GOALS=3    arena course
+#   START_ZONE=red        the zone the car starts in (red, yellow, green, blue): (0, 0) is its
+#                         centre; uses config/arena_zones_<colour>.yaml
 #   ODOM_TOPIC=/zed/zed_node/odom  CLOUD_TOPIC=/zed/zed_node/point_cloud/cloud_registered  CMD_TOPIC=cmd_vel
 #   DRILL_TIMEOUT=90      s before a drill is cancelled
 #   CAR_DOMAIN=           ROS_DOMAIN_ID of the car (default: unset = 0, as car_control's launch)
@@ -54,6 +56,7 @@ COURSE="${COURSE:-open}"
 TRACK_SET="${TRACK:-}"
 MIRROR="${MIRROR:-0}"
 SEED="${SEED:-1}"
+START_ZONE="${START_ZONE:-red}"
 MAX_GOALS="${MAX_GOALS:-3}"
 OBSTACLES=""
 ODOM_TOPIC="${ODOM_TOPIC:-/zed/zed_node/odom}"
@@ -122,13 +125,13 @@ setup_course() {
 }
 
 arena_course() {  # the simulator's arena SEED as virtual boxes, its viewpoints and exit
-    local zones="$WS/install/first_responder_navigation/share/first_responder_navigation/config/arena_zones.yaml"
-    python3 - "$zones" "$SEED" > "$OUT/arena.txt" <<'PY' || { echo "arena generation failed:"; cat "$OUT/arena.txt"; return 1; }
+    local zones="$ZONES_FILE"
+    python3 - "$zones" "$SEED" "$START_ZONE" > "$OUT/arena.txt" <<'PY' || { echo "arena generation failed:"; cat "$OUT/arena.txt"; return 1; }
 import math, sys, yaml
 from navigation_sim.sim_core import Vehicle, generate_arena, viewpoints
 d = yaml.safe_load(open(sys.argv[1]))["/**"]["ros__parameters"]
 zones = {k[:-len("_zone_bounds")]: tuple(v) for k, v in d.items() if k.endswith("_zone_bounds")}
-a = generate_arena(zones, "red", seed=int(sys.argv[2]))
+a = generate_arena(zones, sys.argv[3], seed=int(sys.argv[2]))
 x0, y0, x1, y1 = a.court
 t = 0.2   # virtual walls just outside the court
 walls = [(x0 - t, y0 - t, x1 + t, y0), (x0 - t, y1, x1 + t, y1 + t), (x0 - t, y0, x0, y1), (x1, y0, x1 + t, y1)]
@@ -221,6 +224,8 @@ preflight_env() {
         fail "mission_controller is running: stop it (it would send goals and set manual_control)"; exit 1
     fi
     ensure_car || exit 1
+    ZONES_FILE="$WS/install/first_responder_navigation/share/first_responder_navigation/config/arena_zones_$START_ZONE.yaml"
+    [ -f "$ZONES_FILE" ] || { echo "no zone file for START_ZONE=$START_ZONE: $ZONES_FILE (red, yellow, green, blue)"; exit 1; }
     write_config
 }
 
@@ -335,7 +340,7 @@ check_robot() {
 
 start_navigation() {
     setsid ros2 launch first_responder_navigation navigation.launch.py \
-        robot_config:="$CONFIG" start_zone:=red > "$OUT/navigation.log" 2>&1 &
+        robot_config:="$CONFIG" arena_zones:="$ZONES_FILE" start_zone:="$START_ZONE" > "$OUT/navigation.log" 2>&1 &
     NAV=$!
     echo "  navigation starting (log: $OUT/navigation.log) ..."
     wait_for "Managed nodes are active" "$OUT/navigation.log" 120

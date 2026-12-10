@@ -7,6 +7,7 @@
 #   bash planning_test.sh bench      # only test 2
 #   bash planning_test.sh mission    # only test 1
 #   SEED=3 bash planning_test.sh     # another simulated arena
+#   START_ZONE=blue bash planning_test.sh   # start in another zone (red, yellow, green, blue)
 #   PLANNING_WS=/opt/team/planning_test_ws bash planning_test.sh ...   # use the shared workspace
 #   bash planning_test.sh clean      # stop simulators / Nav2 left over from an interrupted run
 #
@@ -17,6 +18,7 @@ WS="${PLANNING_WS:-$HOME/planning_test_ws}"   # shared copy: PLANNING_WS=/opt/te
 OUT="$HOME/planning_test_results"
 REPO="https://github.com/DarrenTangent/mobile-robotics-project.git"
 SEED="${SEED:-1}"
+START_ZONE="${START_ZONE:-red}"
 MISSION_TIMEOUT="${MISSION_TIMEOUT:-420}"   # s to wait for the simulated run to end
 export ROS_LOCALHOST_ONLY=1
 export ROS_DOMAIN_ID="${ROS_DOMAIN_ID:-42}"
@@ -63,7 +65,9 @@ start_sim() {  # start_sim <with_mission true|false> <logfile>
         return 1
     fi
     # Own process group (setsid), so stop_sim can stop the launch and every node it started.
-    setsid ros2 launch navigation_sim sim.launch.py seed:="$SEED" with_mission:="$1" > "$2" 2>&1 &
+    local zones="$WS/install/first_responder_navigation/share/first_responder_navigation/config/arena_zones_$START_ZONE.yaml"
+    [ -f "$zones" ] || { fail "no zone file for START_ZONE=$START_ZONE: $zones"; return 1; }
+    setsid ros2 launch navigation_sim sim.launch.py seed:="$SEED" with_mission:="$1" arena_zones:="$zones" > "$2" 2>&1 &
     SIM=$!
     echo "  simulator + navigation starting (log: $2) ..."
     wait_for "Managed nodes are active" "$2" 120
