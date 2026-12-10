@@ -138,6 +138,8 @@ def rig(monkeypatch):
             *[Parameter(name, value=bounds) for name, bounds in MOCK_ZONE_BOUNDS.items()],
             Parameter("blue_exit_pose", value=[6.0, 8.0, 0.0]),
             Parameter("scan_seconds", value=SCAN_SECONDS),
+            # Most flows infer the zone from the pose; the declared-start tests turn this on.
+            Parameter("require_declared_start", value=False),
         ],
     )
     node.navigation.destroy()
@@ -1029,3 +1031,25 @@ def test_declare_through_parameters(rig):
     assert "Unknown start zone 'pink'" in refused.reason
     assert rig.node.get_parameter("start_zone").value == "green"
     assert rig.node.start_zone == ExitClue.GREEN
+
+
+def test_start_needs_a_declared_start_when_required(rig):
+    recording(rig)
+    rig.node.require_declared_start = True
+    publish_viewpoints(rig.node, VIEWPOINTS)
+    publish_pose(rig.node, 0.0, 0.0)  # in red, but only inferred
+    assert rig.node.start() == (False, "Declare the start zone and heading first")
+    assert rig.node.state == READY
+    assert rig.node.declare_start("red", 0)[0]
+    assert start(rig) == "Run 1 started in the red zone"
+
+
+def test_declared_start_is_required_by_default():
+    context = Context()
+    rclpy.init(context=context)
+    try:
+        node = MissionController(context=context, namespace=f"/default_{uuid.uuid4().hex}")
+        assert node.require_declared_start is True
+        node.destroy_node()
+    finally:
+        rclpy.shutdown(context=context)

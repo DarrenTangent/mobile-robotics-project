@@ -31,7 +31,7 @@ def generate_launch_description():
             executable="mission_controller",
             namespace="mock_mission",
             output="screen",
-            parameters=[{**MOCK_ZONE_BOUNDS, "blue_exit_pose": MOCK_EXIT}],
+            parameters=[{**MOCK_ZONE_BOUNDS, "blue_exit_pose": MOCK_EXIT, "require_declared_start": False}],
         ),
         Node(
             package="mission_control",

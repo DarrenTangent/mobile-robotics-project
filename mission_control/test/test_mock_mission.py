@@ -53,6 +53,7 @@ def test_search_infers_start_zone_and_routes_to_detected_exit(
             *[Parameter(name, value=bounds) for name, bounds in MOCK_ZONE_BOUNDS.items()],
             Parameter("blue_exit_pose", value=[6.0, 8.0, 0.0]),
             Parameter("scan_seconds", value=0.2),
+            Parameter("require_declared_start", value=False),
         ],
     )
     executor.add_node(mock)

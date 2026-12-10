@@ -59,7 +59,8 @@ def _setup(context):
         else:
             actions.append(Node(package="mission_control", executable="mission_controller",
                                 name="mission_controller", namespace=ns, output="screen",
-                                parameters=[zones]))
+                                # The simulated pose is true, so the start zone is inferred from it.
+                                parameters=[zones, {"require_declared_start": False}]))
     return actions
 
 

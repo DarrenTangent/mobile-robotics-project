@@ -45,6 +45,7 @@ def rig(monkeypatch):
             Parameter("blue_exit_pose", value=BLUE_EXIT),
             Parameter("exit_headings", value="reference"),
             Parameter("exit_require_containment", value=True),
+            Parameter("require_declared_start", value=False),  # the zone is inferred from the pose
         ],
     )
     node.navigation.destroy()

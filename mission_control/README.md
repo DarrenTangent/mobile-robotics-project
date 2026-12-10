@@ -48,6 +48,12 @@ restarts there. It also latches the declared start on `mission/start_pose`
 declaration and publishes `initialpose` again; clearing it returns to inferring
 the zone from the pose.
 
+By default (`require_declared_start`, true) `mission/start` is refused until a
+start is declared: on the real car localization knows where the car started
+only from the declaration, so a zone inferred from its pose could be wrong, and
+so would every reported standee position. Simulations, whose pose is true, set
+it to false.
+
 ## Start, stop, and reset
 
 The controller waits in READY until `mission/start`. `mission/stop` cancels

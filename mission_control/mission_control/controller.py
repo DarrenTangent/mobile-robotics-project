@@ -102,6 +102,10 @@ class MissionController(Node):
         self.zone_bounds, self.exit_goals = load_zones(self)
         self.scan_seconds = self.declare_parameter("scan_seconds", 0.5).value
         self.pose_timeout = self.declare_parameter("pose_timeout_seconds", 1.0).value
+        # On the real car the start must be declared: localization only knows where the car
+        # started from the declaration, so a zone inferred from its pose can be wrong.
+        # Simulations, whose pose is true, turn this off.
+        self.require_declared_start = self.declare_parameter("require_declared_start", True).value
         self.exit_policy = load_exit_policy(self)
         # Expected chance a found standee scores its class and its position points; the
         # flat search gain multiplies the unfound standees by this report's value.
@@ -245,6 +249,8 @@ class MissionController(Node):
             return "Zone bounds are not configured"
         if not self.pose_ready(monotonic()):
             return "No fresh pose in the map frame"
+        if self.require_declared_start and self.declared_start is None:
+            return "Declare the start zone and heading first"
         if self.start_zone is None:
             return "The car is not inside exactly one start zone"
         if not self.navigation.server_is_ready():

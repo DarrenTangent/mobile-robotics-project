@@ -75,7 +75,9 @@ def _setup(context):
             actions.append(LogInfo(msg="[integration] mission_control is not built here"))
         else:
             actions.append(Node(package="mission_control", executable="mission_controller",
-                                name="mission_controller", output="screen", parameters=[zones]))
+                                name="mission_controller", output="screen",
+                                # The simulated pose is true, so the start zone is inferred from it.
+                                parameters=[zones, {"require_declared_start": False}]))
     return actions
 
 
