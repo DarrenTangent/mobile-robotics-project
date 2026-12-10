@@ -1,6 +1,6 @@
 # Mission dashboard
 
-**Status:** Built on the `feat/mission-control` branch. The arena view is planned.
+**Status:** Built on the `feat/mission-control` branch. The map view shows grids and the robot; zones, viewpoints and detections are planned.
 
 A web page that shows the Mission Controller's state and sends Start, Stop, and Reset. Open it from any laptop or phone on the team's Tailscale network.
 
@@ -25,7 +25,9 @@ A web page that shows the Mission Controller's state and sends Start, Stop, and 
 MissionController ──mission/status──▶ mission_dashboard ──HTTP + SSE over Tailscale──▶ browser
         ▲          (MissionStatus)          │   ▲
         │                                   │   ├── /rosout (controller log lines)
-        │                                   │   └── joy, micro_ros_arduino_subscriber (gamepad debugging)
+        │                                   │   ├── joy, micro_ros_arduino_subscriber (gamepad debugging)
+        │                                   │   ├── /map, mapping/premap_grid, localization/pose, ZED odom (map view)
+        │                                   │   └── /proc and sysfs (the Jetson's CPU, GPU, RAM, temperatures)
         └──── mission/start|stop|reset ◀────┘
                  (std_srvs/Trigger)
 ```
@@ -34,7 +36,7 @@ MissionController ──mission/status──▶ mission_dashboard ──HTTP + S
 2. **`mission_dashboard`** subscribes to `mission/status` and `/rosout`, and for debugging to the gamepad (`joy`) and to `car_control`'s output (`micro_ros_arduino_subscriber`). It serves one static page and a Server-Sent Events (SSE) stream, and turns POST requests into service calls.
 3. **The browser** opens `http://<jetson-tailscale-name>:8080`. It holds no mission logic and renders whatever the stream sends.
 
-The node needs only rclpy and the Python standard library. Nothing new is installed on the Jetson, and the page loads nothing from the internet. rosbridge and Foxglove were rejected because they expose the whole ROS graph without authentication. Foxglove remains useful for map and costmap debugging alongside the dashboard.
+The node needs only rclpy, NumPy (already a ROS 2 dependency, used to reduce large grids) and the Python standard library. Nothing new is installed on the Jetson, and the page loads nothing from the internet. rosbridge and Foxglove were rejected because they expose the whole ROS graph without authentication. Foxglove remains useful for map and costmap debugging alongside the dashboard.
 
 ## Run lifecycle
 
@@ -65,10 +67,13 @@ The controller no longer starts on its own when a pose arrives in a start zone. 
 
 ## Page
 
+- **Title:** First Responder Mission Control.
 - **Header:** the state in a color per state, the phase or outcome, the run ID, and a live or offline badge.
 - **Clock:** elapsed against the deadline, with a progress bar. The page counts up locally between messages.
 - **Cards:** start zone, exit clue and the clues seen, viewpoints attempted. Zones are shown with their color and name.
 - **Ready to start:** the four start inputs.
+- **Map:** the occupancy grids the robot has, one button per topic (`/map` is chosen when present, otherwise the first to arrive). Free is light, occupied black, unknown grey. The robot is drawn as an arrow from the freshest pose whose frame matches the grid's frame: `localization/pose` on `/map` (frame `map`), ZED odometry on the premap grid (frame `odom`). The arrow fades when the pose is older than 2 s. Hovering shows the cursor's coordinates in the grid's frame.
+- **Robot computer:** CPU (overall, per core, load average), GPU, RAM and swap of the machine the dashboard runs on, which is the car's Jetson, and its thermal zones. Bars and temperatures turn amber at 70 % or 80 °C and red at 90 % or 95 °C. Dimmed with a note when no sample has arrived for 3 s.
 - **Run:** Start, Stop, and Reset, each enabled only in the states where it can act. Reset asks for confirmation. The controller's reply is shown beside the buttons.
 - **Gamepad:** for debugging manual driving. Shows whether gamepad messages are arriving, whether manual driving is allowed (PREMAPPING), and whether the driver is sending; the sticks and the R2 trigger; held buttons with PS4 names; raw axes; the last ten presses and releases; and the command the driver sends to the Arduino, unpacked into steering and throttle. Read only: the page cannot drive the car.
 - **Controller log:** the controller's `/rosout` lines at INFO and above, newest first, with a divider at each new run.
@@ -79,8 +84,8 @@ The controller no longer starts on its own when a pose arrives in a start zone. 
 | Method and path | Response |
 | --- | --- |
 | `GET /` | The page. One HTML file with inline CSS and JavaScript. |
-| `GET /events` | SSE stream: `config` once, then `status`, `log`, `gamepad`, `gamepad_event`, `drive`, and `ping` events with JSON bodies. `status`, `gamepad` and `drive` carry the latest value; a slow client skips intermediate ones. `log` and `gamepad_event` are kept in order, the last 50 and 20. |
-| `GET /status` | `{"status": ..., "gamepad": ..., "drive": ..., "commands": bool}`, for scripts and checks. `null` for anything not yet received. |
+| `GET /events` | SSE stream: `config` once, then `status`, `log`, `gamepad`, `gamepad_event`, `drive`, `machine`, `map`, `pose`, and `ping` events with JSON bodies. `status`, `gamepad`, `drive` and `machine` carry the latest value, and `map` and `pose` the latest value per topic (the body names the topic); a slow client skips intermediate ones. `log` and `gamepad_event` are kept in order, the last 50 and 20. |
+| `GET /status` | `{"status": ..., "gamepad": ..., "drive": ..., "machine": ..., "commands": bool}`, for scripts and checks. `null` for anything not yet received. |
 | `POST /mission/start`, `/stop`, `/reset`, `/premap_start`, `/premap_stop` | `{"success": bool, "message": str}`. Requires the header `X-Mission-Dashboard: 1`. `403` without it or when commands are disabled, `503` when the controller is not running, `504` after 3 s without an answer. |
 
 The custom header makes browsers send a CORS preflight, which the server never approves. A page from another site therefore cannot press Start through a teammate's browser.
@@ -95,6 +100,14 @@ The custom header makes browsers send a CORS preflight, which the server never a
 | `controller_name` | `mission_controller` | Whose `/rosout` lines to show, in the dashboard's namespace. |
 | `joy_topic` | `joy` | The gamepad topic. |
 | `drive_topic` | `micro_ros_arduino_subscriber` | `car_control`'s packed command to the Arduino (steering × 1000 + throttle). |
+| `map_topics` | `["/map", "mapping/premap_grid"]` | `nav_msgs/OccupancyGrid` topics to show. Subscribed reliable and transient local, so the publisher must be transient local. |
+| `map_max_cells` | `400` | Larger grids are reduced to this many cells on a side, keeping the most occupied cell of each block. |
+| `map_period` | `1.0` | At most one grid per topic is packed and sent per period. The first grid is sent at once. |
+| `pose_topic` | `localization/pose` | `PoseWithCovarianceStamped` for the robot arrow. Empty turns it off. |
+| `odom_topic` | `/zed/zed_node/odom` | `Odometry` for the robot arrow in `odom`, so it shows on the premap grid. Empty turns it off. |
+| `pose_period` | `0.2` | Seconds between pose updates per topic. |
+| `machine_stats_period` | `1.0` | Seconds between machine stats samples. `0` turns them off. |
+| `gpu_load_path` | `/sys/devices/gpu.0/load` | The Jetson GPU load in tenths of a percent. If it is missing, the page shows the GPU as n/a. |
 
 Everyone on the tailnet can open the page and press its buttons. Use Tailscale ACLs if that is too wide.
 
@@ -113,7 +126,9 @@ The page shows an error until the dashboard node is running. The first HTTPS req
 - HTTP threads never call rclpy. A POST queues a request and triggers a guard condition. The executor thread makes the service call and hands back the reply.
 - Foxy differences handled in code: no `rclpy.try_shutdown`, no `domain_id` argument to `rclpy.init`, `Log.INFO` is a `bytes` constant, and one logging call site cannot log at two severities.
 
-## Arena view (planned)
+## Arena view (partly built)
+
+Built: occupancy grids and the robot pose (see Page). Still planned: the rest of this table.
 
 A top-down view of the arena, drawn in the browser on a `<canvas>`. The server sends raw data only.
 
@@ -131,6 +146,8 @@ The page draws in the `map` frame with x right and y up, scaled to fit the arena
 
 - `test/test_controller_flow.py`: the start conditions, stop in each phase, reset rules, ignoring clues from before a reset, and the status contents through a run.
 - `test/test_dashboard.py`: status JSON, Tailscale address resolution and refusal, the hub, and the HTTP server against stand-in ROS nodes (page, snapshot, SSE stream, log filtering, commands, the header check, disabled commands, and a missing controller).
+- `test/test_map_view.py`: grid packing, block reduction that keeps thin walls, and pose yaw. `test_dashboard.py` also streams a grid and an odometry pose end to end.
+- `test/test_machine_stats.py`: CPU, memory, GPU and thermal parsing against a fake `/proc` and `sys`, and one sample of the real machine.
 - `test/test_mock_mission.py`: a full mock run started through the real `mission/start` service.
 - `first_responder_interfaces`: a late subscriber receives only the current `MissionStatus`.
 
