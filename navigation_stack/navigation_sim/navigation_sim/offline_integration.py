@@ -9,8 +9,8 @@ On one prior map (Mapping's file format) it runs the real code of both packages:
 2. the contract checks of integration_probe (frames, zones on free floor,
    viewpoints inside the court, not in keep-out zones);
 3. Navigation: a Nav2-style global costmap from the map as map_server and the
-   costmap layers would build it (unknown = lethal, inflation 0.55 / 5.0,
-   keep-out zones lethal except the start zone), and the Cost Service's
+   costmap layers would build it (unknown = lethal, inflation 0.55 / 5.0;
+   zones passable), and the Cost Service's
    TravelTimeEstimator with the parameters navigation.launch.py would give it:
    which viewpoints, and which exits, the car can reach from the start.
 
@@ -121,7 +121,8 @@ def mapping_viewpoints(values, res, origin):
     return [(v.x, v.y, v.yaw) for v in plan.viewpoints], plan
 
 
-def run(values, res, origin, zones_file: Path, start: str) -> Tuple[List[Tuple[str, str]], Dict]:
+def run(values, res, origin, zones_file: Path, start: str,
+        zones_keepout: bool = False) -> Tuple[List[Tuple[str, str]], Dict]:
     """All checks on one map. Returns (lines, numbers)."""
     from first_responder_navigation.travel_time import OK
     from first_responder_navigation.zones import exit_poses_from_params
@@ -140,7 +141,8 @@ def run(values, res, origin, zones_file: Path, start: str) -> Tuple[List[Tuple[s
     lines += check_contracts(values, res, origin, "map", ["live_map"], zones, start, vps, "map", ["viewpoints"],
                              start_pose)
     cs, infl = navigation_params(zones_file, start)
-    keepout = [c for c in zones if c != start]
+    # Zones are passable (2026-12-10); zones_keepout=True checks the old keep-out rule.
+    keepout = [c for c in zones if c != start] if zones_keepout else []
     est = estimator_from(cs)
     costs = nav2_costs(values, res, cs["inscribed_radius"], infl["inflation_radius"], infl["cost_scaling_factor"],
                        zone_mask(values, res, origin, zones, keepout))
@@ -157,7 +159,7 @@ def run(values, res, origin, zones_file: Path, start: str) -> Tuple[List[Tuple[s
     for colour, pose in exits.items():
         if colour == start:
             continue
-        lifted = [c for c in zones if c not in (start, colour)]
+        lifted = [c for c in zones if c not in (start, colour)] if zones_keepout else []
         est_e = estimator_from(cs)
         est_e.set_costmap(nav2_costs(values, res, cs["inscribed_radius"], infl["inflation_radius"],
                                      infl["cost_scaling_factor"], zone_mask(values, res, origin, zones, lifted)),

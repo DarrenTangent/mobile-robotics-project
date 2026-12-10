@@ -187,7 +187,8 @@ test_mission() {
     [ "$n" -eq 0 ] || echo "  note: stop box stopped the car $n times"
     n=$(grep -c "Search viewpoint failed" "$log"); [ "$n" -eq 0 ] && pass "no failed viewpoints" \
         || echo "  note: $n viewpoint goals failed (some are expected near walls)"
-    grep -q "WRONG zone" "$log" && fail "entered a WRONG zone: keep-out did not hold"
+    grep -q "WRONG exit" "$log" && fail "finished in the WRONG exit: $(grep -o 'RUN ENDS.*' "$log" | head -1)"
+    grep -q "NOT wholly" "$log" && fail "mission control finished with part of the car outside the exit"
 }
 
 # Ctrl+C on this script does not reach the simulator (own process group), so stop it here,

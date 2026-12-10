@@ -179,7 +179,8 @@ test_mission() {
     n=$(grep -c "Estimates timed out" "$log"); [ "$n" -eq 0 ] && pass "no estimate round timed out" || fail "$n estimate rounds timed out"
     n=$(grep -c "BUMP #" "$log"); [ "$n" -eq 0 ] && pass "no bumps" || fail "$n bumps"
     n=$(grep -c "Search viewpoint failed" "$log"); [ "$n" -eq 0 ] || note "$n viewpoint goals failed"
-    grep -q "WRONG zone" "$log" && fail "entered a WRONG zone: keep-out did not hold"
+    grep -q "WRONG exit" "$log" && fail "finished in the WRONG exit: $(grep -o 'RUN ENDS.*' "$log" | head -1)"
+    grep -q "NOT wholly" "$log" && fail "mission control finished with part of the car outside the exit"
     grep -q "short of fitting inside the zone" "$log" \
         && note "navigation warns its goal tolerance cannot guarantee the whole car on the sheet: mission control must check containment"
 }
