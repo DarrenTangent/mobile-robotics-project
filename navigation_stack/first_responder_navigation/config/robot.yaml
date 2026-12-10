@@ -39,7 +39,7 @@ topics:
   map: /map                     # agreed: absolute, from Mapping
   pose: localization/pose       # agreed: from Localisation (watchdog input)
   exit_clue: perception/exit_clue  # agreed: from Perception (keep-out lift)
-  odom: odom                    # TBD: odometry topic (e.g. ZED visual odometry)
+  odom: /zed/zed_node/odom      # ZED visual odometry (the ZED wrapper's default name)
   pointcloud: /zed/zed_node/point_cloud/cloud_registered  # TBD: depends on the ZED launch
   cmd_vel_out: cmd_vel          # TBD: what the car driver subscribes to (Twist assumed)
 
