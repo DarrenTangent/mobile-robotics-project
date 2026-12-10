@@ -16,6 +16,7 @@ import math
 import queue
 import subprocess
 import threading
+import time
 from collections import deque
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -23,17 +24,18 @@ from pathlib import Path
 from typing import Any, Deque, Dict, List, Optional, Tuple
 
 import rclpy
-from first_responder_interfaces.msg import MissionStatus, ReportedTargets, StandeeDetection
+from first_responder_interfaces.msg import ExitClue, MissionStatus, ReportedTargets, StandeeDetection
 from geometry_msgs.msg import PoseArray, PoseStamped, PoseWithCovarianceStamped
 from nav_msgs.msg import OccupancyGrid, Odometry
 from rcl_interfaces.msg import Log, Parameter, ParameterType, ParameterValue
 from rcl_interfaces.srv import GetParameters, SetParametersAtomically
 from rclpy.node import Node
 from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy, qos_profile_sensor_data
-from sensor_msgs.msg import Joy
+from sensor_msgs.msg import Image, Joy
 from std_msgs.msg import Int32
 from std_srvs.srv import Trigger
 
+from .camera import FrameStore, encode_jpeg, image_to_bgr
 from .controller import STATUS_QOS, shutdown
 from .machine_stats import GPU_LOAD_PATH, MachineStats
 from .map_view import grid_json, pose_json, viewpoints_json
@@ -48,7 +50,9 @@ ZONE_PARAMETERS = [f"{name}_zone_bounds" for name in ZONE_NAMES.values()]
 COMMAND_HEADER = "X-Mission-Dashboard"  # forces a CORS preflight, which we never answer
 COMMAND_TIMEOUT_SECONDS = 3.0
 STREAM_PING_SECONDS = 1.0
-FEED_LENGTHS = {"log": 50, "gamepad_event": 20}
+FEED_LENGTHS = {"log": 50, "gamepad_event": 20, "detection": 30}
+MJPEG_BOUNDARY = "frame"
+CAMERA_INFO_SECONDS = 1.0  # how often the page is told the stream's rate and size
 # Grid publishers (map_server, premap_builder) are transient local, so a late page still
 # gets the last grid. A transient-local subscription cannot match a volatile publisher.
 GRID_QOS = QoSProfile(
@@ -113,6 +117,26 @@ def targets_json(message: ReportedTargets) -> Dict[str, Any]:
             {"x": target.x, "y": target.y, "class": TARGET_CLASSES.get(target.target_class, "UNKNOWN")}
             for target in message.targets
         ],
+    }
+
+
+def standee_json(message: StandeeDetection) -> Dict[str, Any]:
+    stamp = message.header.stamp
+    return {
+        "kind": "standee",
+        "class": TARGET_CLASSES.get(message.target_class, "UNKNOWN"),
+        "frame": message.header.frame_id,
+        "x": round(message.x, 3),
+        "y": round(message.y, 3),
+        "stamp": stamp.sec + stamp.nanosec * 1e-9,
+    }
+
+
+def clue_json(message: ExitClue) -> Dict[str, Any]:
+    return {
+        "kind": "clue",
+        "color": ZONE_NAMES.get(message.color, "unknown"),
+        "stamp": message.stamp.sec + message.stamp.nanosec * 1e-9,
     }
 
 
@@ -296,6 +320,12 @@ class MissionDashboard(Node):
         pose_topic = self.declare_parameter("pose_topic", "localization/pose").value
         odom_topic = self.declare_parameter("odom_topic", "/zed/zed_node/odom").value
         self.pose_period = self.declare_parameter("pose_period", 0.2).value
+        # Camera: perception's annotated image by default ('' turns the stream off).
+        camera_topic = self.declare_parameter("camera_topic", "perception/debug_image").value
+        camera_fps = self.declare_parameter("camera_fps", 5.0).value
+        self.camera_period = 1.0 / camera_fps if camera_fps > 0 else 0.0
+        self.camera_max_width = self.declare_parameter("camera_max_width", 640).value
+        self.camera_quality = self.declare_parameter("camera_quality", 70).value
 
         self.hub = Hub()
         self.buttons: Optional[List[int]] = None
@@ -343,6 +373,20 @@ class MissionDashboard(Node):
         )
         self.zones_request = None
         self.create_subscription(PoseStamped, "mission/start_pose", self.on_start_pose, STATUS_QOS)
+        self.camera = FrameStore()
+        self.camera_topic = camera_topic
+        self.camera_sent = 0.0
+        self.camera_frames: Deque[float] = deque(maxlen=20)
+        self.camera_info_sent = 0.0
+        if camera_topic:
+            self.create_subscription(Image, camera_topic, self.on_camera, qos_profile_sensor_data)
+        self.create_subscription(
+            StandeeDetection, "perception/standee_detections",
+            lambda message: self.hub.add("detection", standee_json(message)), 10,
+        )
+        self.create_subscription(
+            ExitClue, "perception/exit_clue", lambda message: self.hub.add("detection", clue_json(message)), 10
+        )
         # Latched by the viewpoint planner (reliable, transient local), like the controller reads it.
         self.create_subscription(
             PoseArray, "exploration/viewpoints",
@@ -358,6 +402,27 @@ class MissionDashboard(Node):
 
     def on_status(self, message: MissionStatus) -> None:
         self.hub.set("status", status_json(message))
+
+    def on_camera(self, message: Image) -> None:
+        now = time.monotonic()
+        if now - self.camera_sent < self.camera_period:
+            return
+        self.camera_sent = now
+        try:
+            jpeg, width, height = encode_jpeg(image_to_bgr(message), self.camera_max_width, self.camera_quality)
+        except (ValueError, ImportError) as error:
+            self.get_logger().warning(f"Camera frame dropped: {error}", throttle_duration_sec=10.0)
+            return
+        self.camera.put(jpeg)
+        self.camera_frames.append(now)
+        if now - self.camera_info_sent >= CAMERA_INFO_SECONDS:
+            self.camera_info_sent = now
+            span = self.camera_frames[-1] - self.camera_frames[0]
+            fps = (len(self.camera_frames) - 1) / span if span > 0 else 0.0
+            self.hub.set("camera", {
+                "topic": self.camera_topic, "width": width, "height": height,
+                "fps": round(fps, 1), "kib": round(len(jpeg) / 1024, 1),
+            })
 
     def on_start_pose(self, message: PoseStamped) -> None:
         self.hub.set("start_pose", start_pose_json(message))
@@ -516,6 +581,7 @@ class MissionDashboard(Node):
 
     def close(self) -> None:
         self.hub.close()
+        self.camera.close()
         if self.server is not None:
             self.server.shutdown()
             self.server.server_close()
@@ -543,11 +609,20 @@ class DashboardHandler(BaseHTTPRequestHandler):
                     "zones": hub.get("zones"),
                     "start_pose": hub.get("start_pose"),
                     "viewpoints": hub.get("viewpoints"),
+                    "camera": hub.get("camera"),
                     "commands": self.dashboard.allow_commands,
                 },
             )
         elif self.path == "/events":
             self.stream()
+        elif self.path == "/camera.jpg":
+            frame = self.dashboard.camera.latest()
+            if frame is None:
+                self.send_json(HTTPStatus.NOT_FOUND, {"message": "No camera frame yet"})
+            else:
+                self.send_bytes(HTTPStatus.OK, frame, "image/jpeg")
+        elif self.path.split("?")[0] == "/camera.mjpg":
+            self.stream_camera()
         else:
             self.send_json(HTTPStatus.NOT_FOUND, {"message": "Not found"})
 
@@ -591,6 +666,26 @@ class DashboardHandler(BaseHTTPRequestHandler):
                     self.send_event(event, body)
                 if not updates:
                     self.send_event("ping", {})
+        except (BrokenPipeError, ConnectionResetError):
+            pass
+
+    def stream_camera(self) -> None:
+        """MJPEG: each new frame as one part of a multipart/x-mixed-replace response."""
+        self.send_response(HTTPStatus.OK)
+        self.send_header("Content-Type", f"multipart/x-mixed-replace; boundary={MJPEG_BOUNDARY}")
+        self.send_header("Cache-Control", "no-cache")
+        self.end_headers()
+        camera, seen = self.dashboard.camera, 0
+        try:
+            while not camera.closed and not self.dashboard.hub.closed:
+                frame, seen = camera.wait(seen, STREAM_PING_SECONDS)
+                if frame is None:
+                    continue
+                self.wfile.write(
+                    f"--{MJPEG_BOUNDARY}\r\nContent-Type: image/jpeg\r\nContent-Length: {len(frame)}\r\n\r\n".encode()
+                    + frame + b"\r\n"
+                )
+                self.wfile.flush()
         except (BrokenPipeError, ConnectionResetError):
             pass
 

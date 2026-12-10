@@ -528,3 +528,15 @@ def test_viewpoints_json_keeps_planning_order_and_heading():
     message.poses = [map_pose(1.0, 2.0, 0.0).pose, map_pose(3.25, 4.5, 1.5708).pose]
     assert viewpoints_json(message) == {"frame": "map", "points": [
         {"x": 1.0, "y": 2.0, "yaw": 0.0}, {"x": 3.25, "y": 4.5, "yaw": 1.5708}]}
+
+
+def test_detection_json():
+    from first_responder_interfaces.msg import ExitClue, StandeeDetection
+    from mission_control.dashboard import clue_json, standee_json
+    standee = StandeeDetection(x=1.23456, y=2.0, target_class=StandeeDetection.HOSTAGE)
+    standee.header.frame_id = "map"
+    standee.header.stamp.sec, standee.header.stamp.nanosec = 10, 500000000
+    assert standee_json(standee) == {
+        "kind": "standee", "class": "HOSTAGE", "frame": "map", "x": 1.235, "y": 2.0, "stamp": 10.5}
+    clue = ExitClue(color=ExitClue.GREEN)
+    assert clue_json(clue) == {"kind": "clue", "color": "green", "stamp": 0.0}

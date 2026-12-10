@@ -116,6 +116,13 @@
   .heading-row input { font: inherit; width: 5.5em; padding: 8px 10px; border-radius: 8px; border: 1px solid var(--line); background: var(--panel); color: var(--text); }
   .heading-row button { min-width: 0; padding: 6px 12px; font-size: 13px; font-weight: 500; }
   #declare_start:not(:disabled) { background: var(--ready); border-color: var(--ready); color: #fff; }
+  .camera-wrap { position: relative; background: #111; border-radius: 8px; overflow: hidden; aspect-ratio: 16 / 9; }
+  #camera-img { display: block; width: 100%; height: 100%; object-fit: contain; }
+  #camera-empty { position: absolute; inset: 0; display: grid; place-items: center; color: #ddd; text-align: center; padding: 20px; font-size: 14px; }
+  #detections { max-height: 220px; margin-top: 10px; }
+  #detections .cls { font-weight: 700; min-width: 6.5em; }
+  .cls.SAFE { color: var(--running); } .cls.INJURED { color: var(--stopping); }
+  .cls.HOSTAGE { color: var(--blue); } .cls.THREAT { color: var(--stopped); }
   [hidden] { display: none !important; }
 </style>
 </head>
@@ -185,6 +192,20 @@
       <span id="map-info"></span>
     </div>
     <div class="sub" id="map-pose"></div>
+  </section>
+
+  <section id="camera">
+    <div class="map-head">
+      <h2 style="margin:0">Camera</h2>
+      <span class="sub" id="camera-info" style="margin-left:auto"></span>
+    </div>
+    <div class="camera-wrap">
+      <img id="camera-img" alt="Camera with YOLO detections">
+      <div id="camera-empty">No camera frames. Start perception with <code>debug_image:=true</code> to see the YOLO boxes here.</div>
+    </div>
+    <h2 style="margin-top:12px">Detections <span class="sub" id="detection-count"></span></h2>
+    <div class="sub" id="detection-empty">No standee or exit clue published yet. Perception publishes a standee once enough frames agree on it.</div>
+    <ol id="detections"></ol>
   </section>
 
   <section>
@@ -331,6 +352,8 @@ const WARM_PERCENT = 70, HOT_PERCENT = 90;
 const WARM_CELSIUS = 80, HOT_CELSIUS = 95;  // Orin throttles near 99 C
 
 const POSE_STALE_MS = 2000;
+const CAMERA_STALE_MS = 3000;   // the camera info event comes every second while frames arrive
+let cameraAt = 0, detectionCount = 0;
 const ZONE_HEX = { red: "#d64545", blue: "#3b7dd8", green: "#3a9d5d", yellow: "#e0b000" };
 let zones = null;       // name -> {min_x, min_y, max_x, max_y}, from the controller
 let startPose = null;   // the declared start {x, y, yaw}, or null
@@ -684,6 +707,43 @@ $("map-canvas").addEventListener("mouseleave", () => { $("map-cursor").textConte
 window.addEventListener("resize", drawMap);
 setInterval(drawMap, 1000);  // refresh ages and the stale robot
 
+function cameraConnect() {
+  // A fresh URL each time, so a reconnect is not served from cache.
+  $("camera-img").src = `/camera.mjpg?t=${Date.now()}`;
+}
+$("camera-img").addEventListener("error", () => setTimeout(cameraConnect, 2000));
+
+function renderCamera(info) {
+  const first = !cameraAt;
+  cameraAt = Date.now();
+  $("camera-info").textContent = `${info.topic} · ${info.width}×${info.height} · ${info.fps} fps · ${info.kib} KiB/frame`;
+  if (first) cameraConnect();
+}
+
+function addDetection(entry) {
+  const item = document.createElement("li");
+  const time = document.createElement("time");
+  time.textContent = new Date(entry.stamp * 1000).toLocaleTimeString([], { hour12: false });
+  const label = document.createElement("span");
+  const detail = document.createElement("span");
+  if (entry.kind === "clue") {
+    label.className = "cls";
+    zone(label, entry.color, entry.color);
+    detail.textContent = "exit clue";
+  } else {
+    label.className = `cls ${entry.class}`;
+    label.textContent = entry.class;
+    detail.textContent = `(${entry.x.toFixed(2)}, ${entry.y.toFixed(2)}) m in ${entry.frame}`;
+  }
+  item.append(time, label, detail);
+  const list = $("detections");
+  list.prepend(item);
+  while (list.children.length > 30) list.lastChild.remove();
+  detectionCount += 1;
+  $("detection-count").textContent = String(detectionCount);
+  $("detection-empty").hidden = true;
+}
+
 function renderMachine(m) {
   meter("cpu", m.cpu_percent);
   meter("gpu", m.gpu_percent);
@@ -807,6 +867,9 @@ function tick() {
   }
   $("pad-link").classList.toggle("ok", now - gamepadAt < PAD_STALE_MS);
   $("drive-link").classList.toggle("ok", now - driveAt < DRIVE_STALE_MS);
+  const cameraUp = cameraAt && now - cameraAt < CAMERA_STALE_MS;
+  $("camera-empty").hidden = Boolean(cameraUp);
+  if (cameraAt && !cameraUp) $("camera-empty").textContent = "No camera frames for 3 s.";
   const machineUp = machineAt && now - machineAt < MACHINE_STALE_MS;
   $("machine").classList.toggle("stale-machine", !machineUp);
   $("machine-note").hidden = Boolean(machineUp);
@@ -879,6 +942,8 @@ events.addEventListener("pose", (e) => {
   const grid = grids[mapLayer];
   if (grid && grid.grid.frame === pose.frame) drawMap();
 });
+events.addEventListener("camera", (e) => { seen(); renderCamera(JSON.parse(e.data)); });
+events.addEventListener("detection", (e) => { seen(); addDetection(JSON.parse(e.data)); });
 events.addEventListener("viewpoints", (e) => {
   seen();
   viewpoints = JSON.parse(e.data);
