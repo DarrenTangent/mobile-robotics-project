@@ -33,7 +33,7 @@ from . import dubins
 try:  # optional C search; same results as the Python one
     from scipy.sparse import csr_matrix
     from scipy.sparse.csgraph import dijkstra as _csgraph_dijkstra
-except ImportError:  # pragma: no cover - depends on the machine
+except (ImportError, AttributeError):  # pragma: no cover - missing, or an old scipy that breaks on newer numpy
     csr_matrix = _csgraph_dijkstra = None
 
 LETHAL, INSCRIBED, UNKNOWN = 254, 253, 255
