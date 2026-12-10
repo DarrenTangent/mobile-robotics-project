@@ -2,14 +2,19 @@ import math
 import time
 import unittest
 
-import launch_testing.actions
 import pytest
-import rclpy
-from launch import LaunchDescription
-from launch_ros.actions import Node
-from rclpy.qos import DurabilityPolicy, HistoryPolicy, QoSProfile, ReliabilityPolicy
 
-from geometry_msgs.msg import PoseWithCovarianceStamped
+# Needs a sourced ROS 2 workspace; skip under plain pytest without ROS.
+pytest.importorskip('rclpy')
+pytest.importorskip('launch_testing')
+
+import launch_testing.actions  # noqa: E402
+import rclpy  # noqa: E402
+from launch import LaunchDescription  # noqa: E402
+from launch_ros.actions import Node  # noqa: E402
+from rclpy.qos import DurabilityPolicy, HistoryPolicy, QoSProfile, ReliabilityPolicy  # noqa: E402
+
+from geometry_msgs.msg import PoseWithCovarianceStamped  # noqa: E402
 
 # Contract: reliable, volatile, keep last 10
 CONTRACT_QOS = QoSProfile(
