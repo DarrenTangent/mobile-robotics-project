@@ -1,0 +1,30 @@
+<?xml version="1.0"?>
+<package format="3">
+  <name>navigation_sim</name>
+  <version>0.1.0</version>
+  <description>Stand-in world for testing the navigation stack end to end without the car or the other packages (ROS 2 Humble). Never launch with the real car.</description>
+  <maintainer email="todo@example.com">Darren</maintainer>
+  <license>LicenseRef-NotSpecified</license>
+
+  <depend>rclpy</depend>
+  <depend>first_responder_interfaces</depend>
+  <depend>geometry_msgs</depend>
+  <depend>nav_msgs</depend>
+  <depend>sensor_msgs</depend>
+  <depend>std_msgs</depend>
+  <depend>visualization_msgs</depend>
+
+  <exec_depend>first_responder_navigation</exec_depend>
+  <exec_depend condition="$ROS_DISTRO != foxy">tf2_ros_py</exec_depend>
+  <exec_depend condition="$ROS_DISTRO == foxy">tf2_ros</exec_depend>
+  <exec_depend>launch</exec_depend>
+  <exec_depend>launch_ros</exec_depend>
+  <exec_depend>ament_index_python</exec_depend>
+  <exec_depend>python3-numpy</exec_depend>
+
+  <test_depend>python3-pytest</test_depend>
+
+  <export>
+    <build_type>ament_python</build_type>
+  </export>
+</package>

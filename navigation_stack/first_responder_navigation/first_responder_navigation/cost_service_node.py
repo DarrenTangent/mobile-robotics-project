@@ -57,6 +57,8 @@ class CostService(Node):
             ("time_scale", 1.0),
             ("fixed_overhead_s", 0.0),
             ("cache_size", 8),
+            ("approach_length", 0.9),
+            ("body_offsets", [0.0, 0.15]),
         )}
         self.frame = p["global_frame"]
         model = SpeedModel(p["max_linear_vel"], p["min_regulated_vel"], p["inscribed_radius"],
@@ -65,13 +67,17 @@ class CostService(Node):
         self.estimator = TravelTimeEstimator(
             model, p["minimum_turning_radius"], time_scale=p["time_scale"],
             fixed_overhead_s=p["fixed_overhead_s"], start_escape_radius=p["start_escape_radius"],
-            cache_size=int(p["cache_size"]))
+            cache_size=int(p["cache_size"]), approach_length=p["approach_length"],
+            body_offsets=p["body_offsets"])
 
         latched = QoSProfile(depth=1, reliability=ReliabilityPolicy.RELIABLE,
                              durability=DurabilityPolicy.TRANSIENT_LOCAL)
         self.create_subscription(Costmap, p["costmap_topic"], self._on_costmap, latched)
         self.create_service(EstimateTravelTime, "navigation/estimate_travel_time", self._on_request)
-        self.get_logger().info(f"Cost Service ready, waiting for {p['costmap_topic']}")
+        self.get_logger().info(f"Cost Service ready ({self.estimator.backend} search), "
+                               f"waiting for {p['costmap_topic']}")
+        if self.estimator.backend == "python":
+            self.get_logger().warn("SciPy not found: searches are much slower (apt install python3-scipy)")
 
     def _on_costmap(self, msg: Costmap):
         md = msg.metadata
@@ -106,4 +112,5 @@ def main(args=None):
         pass
     finally:
         node.destroy_node()
-        rclpy.try_shutdown()
+        if rclpy.ok():  # Foxy has no rclpy.try_shutdown
+            rclpy.shutdown()

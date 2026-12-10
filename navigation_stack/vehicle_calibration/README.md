@@ -1,4 +1,4 @@
-# vehicle_calibration (ROS 2 Humble)
+# vehicle_calibration (ROS 2 Foxy and Humble)
 
 Measures the car for [../math_model](../math_model/). It drives **supervised test runs** at each speed in a list, records odometry, and writes the points straight into the math_model CSV formats.
 
@@ -12,6 +12,24 @@ Measures the car for [../math_model](../math_model/). It drives **supervised tes
 - `speeds`: the speeds to test, one run each, e.g. `[0.3, 0.6, 0.9, 1.2]`.
 - `time_interval`: a speed-vs-time point every 0.25 s.
 - `speed_interval`: an acceleration or deceleration point for every 0.2 m/s speed band, computed as `a = Δv / Δt` across the band.
+
+## With Ryan's car_control driver (the real car)
+
+`car_control` turns `cmd_vel` into **throttle steps**, not speeds:
+
+| `linear.x` (m/s) | Throttle |
+| --- | --- |
+| exactly 0 | 100 (stop) |
+| 0 to 0.1 | **unchanged: keeps the last throttle** |
+| 0.1–0.5 | 104 |
+| 0.5–1.0 | 105 |
+| above 1.0 | **unchanged: keeps the last throttle** |
+
+So there are only **two forward levels** to calibrate. The default `speeds: [0.3, 0.7]` does one run each. Never use speeds in the "unchanged" rows.
+
+It also follows `cmd_vel` only while `mission/manual_control` is false or silent. Don't run mission control during calibration.
+
+Use the car's normal ROS domain, the one `car_control` and the ZED run on. Don't `source ~/rtest.sh`: that is the isolated simulator domain.
 
 ## Run it on the car
 
@@ -67,10 +85,10 @@ This node has **no obstacle sensing**. It trusts odometry and nothing else.
 
 | Item | Default | Why it matters |
 | --- | --- | --- |
-| `cmd_topic` / message type | `cmd_vel`, `geometry_msgs/Twist` | The car driver's interface isn't agreed yet. |
+| `cmd_topic` / message type | `cmd_vel`, `geometry_msgs/Twist` | Confirmed in `car_control`'s source. |
 | How Twist becomes throttle and steering | Speed in `linear.x`. For full lock, `angular.z = speed × full_lock_curvature` (5 /m), which assumes the driver turns curvature into steering and clamps it at full lock. | If the driver maps differently, turn runs won't be at full lock. |
 | Braking | A zero command | If the ESC coasts on zero instead of braking, the decel curves measure coasting. That's still what Nav2 gets when it commands zero, but check it. |
-| `odom_topic` | `odom` | Depends on the ZED launch. Set `speed_source: position` if its twist is always zero. |
+| `odom_topic` | `/zed/zed_node/odom` | What `car_control`'s launch uses. Set `speed_source: position` if its twist is always zero. |
 
 ## How it was checked
 

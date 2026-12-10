@@ -16,12 +16,18 @@ from first_responder_navigation.params import (  # noqa: E402
 
 NAV2 = load_yaml(PKG / "config" / "nav2_params.yaml")
 ROBOT = load_yaml(PKG / "config" / "robot.yaml")
+ZONES = load_yaml(PKG / "config" / "arena_zones.yaml")
 BT = PKG / "behavior_trees" / "navigate_no_spin.xml"
 
 
-def build(nav2=None, robot=None, **kw):
-    kw.setdefault("start_zone", "red")
-    return build_params(nav2 or NAV2, robot or ROBOT, bt_xml=str(BT), **kw)
+def build(nav2=None, robot=None, zones=None, **kw):
+    return build_params(nav2 or NAV2, robot or ROBOT, zones or ZONES, bt_xml=str(BT), **kw)
+
+
+def zones_with(**changes):
+    z = copy.deepcopy(ZONES)
+    z["/**"]["ros__parameters"].update(changes)
+    return z
 
 
 def _walk(obj):
@@ -43,7 +49,10 @@ class TestBuild(unittest.TestCase):
     def test_values_come_from_robot_yaml(self):
         params, _ = build()
         smac = params["planner_server"]["ros__parameters"]["GridBased"]
-        self.assertEqual(smac["minimum_turning_radius"], ROBOT["vehicle"]["minimum_turning_radius"])
+        v = ROBOT["vehicle"]
+        self.assertAlmostEqual(smac["minimum_turning_radius"],
+                               v["minimum_turning_radius"] * v["turning_radius_margin"], places=4)
+        self.assertGreater(smac["minimum_turning_radius"], v["minimum_turning_radius"])  # steering headroom
         self.assertIsInstance(smac["minimum_turning_radius"], float)
         fp = params["local_costmap"]["local_costmap"]["ros__parameters"]["footprint"]
         self.assertEqual(fp, params["global_costmap"]["global_costmap"]["ros__parameters"]["footprint"])
@@ -80,9 +89,11 @@ class TestBuild(unittest.TestCase):
                          "/robot/keepout_filter_mask")
         self.assertIn("robot", wrap_namespace(params, "/robot"))
 
-    def test_arena_origin_override(self):
-        params, _ = build(arena_origin=[1.0, 2.0, 0.5])
-        self.assertEqual(params["keepout_mask"]["ros__parameters"]["origin_in_map"], [1.0, 2.0, 0.5])
+    def test_start_zone_optional(self):
+        params, _ = build()
+        self.assertEqual(params["keepout_mask"]["ros__parameters"]["start_zone"], "")
+        params, _ = build(start_zone="blue")
+        self.assertEqual(params["keepout_mask"]["ros__parameters"]["start_zone"], "blue")
 
     def test_unknown_placeholder_rejected(self):
         nav2 = copy.deepcopy(NAV2)
@@ -133,15 +144,26 @@ class TestRules(unittest.TestCase):
         self.assertRejected(nav2=self._nav2_with(
             "controller_server.ros__parameters.general_goal_checker.xy_goal_tolerance", 0.5))
 
+    def test_exit_pose_near_zone_edge_rejected(self):
+        b = ZONES["/**"]["ros__parameters"]["yellow_zone_bounds"]
+        self.assertRejected(zones=zones_with(yellow_exit_pose=[b[2] - 0.2, (b[1] + b[3]) / 2, 0.0]))
+
+    def test_long_car_rejected_at_exit(self):
+        robot = copy.deepcopy(ROBOT)
+        robot["vehicle"]["length"] = 1.2
+        self.assertRejected(robot=robot)
+
+    def test_missing_zone_rejected(self):
+        z = copy.deepcopy(ZONES)
+        del z["/**"]["ros__parameters"]["green_zone_bounds"]
+        self.assertRejected(zones=z)
+
     def test_inflation_factor_must_match_controller(self):
         self.assertRejected(nav2=self._nav2_with(
             "controller_server.ros__parameters.FollowPath.inflation_cost_scaling_factor", 3.0))
 
-    def test_start_zone_and_corners(self):
+    def test_bad_start_zone(self):
         self.assertRejected(start_zone="purple")
-        robot = copy.deepcopy(ROBOT)
-        robot["arena"]["corners"]["top_right"] = "red"   # red twice, yellow missing
-        self.assertRejected(robot=robot)
 
     def test_short_stop_polygon_warns(self):
         robot = copy.deepcopy(ROBOT)
@@ -155,7 +177,7 @@ class TestBehaviourTree(unittest.TestCase):
         check_bt_xml(BT, ROBOT)
 
     def test_spin_rejected(self):
-        text = BT.read_text(encoding="utf-8").replace('<Wait wait_duration="2"/>', '<Spin spin_dist="1.57"/>')
+        text = BT.read_text(encoding="utf-8").replace('<Wait server_timeout="1000" wait_duration="2"/>', '<Spin spin_dist="1.57"/>')
         tmp = Path(__file__).with_name("_tmp_spin.xml")
         tmp.write_text(text, encoding="utf-8")
         try:
