@@ -30,7 +30,11 @@ import numpy as np
 import pytest
 
 MAPPING_YAML = Path(__file__).resolve().parent.parent / 'config' / 'mapping.yaml'
-SHIPPED = load_mapping_config(MAPPING_YAML)
+_LOADED = load_mapping_config(MAPPING_YAML)
+# Heading correction is off in the shipped mapping.yaml (it hurt on the real
+# court); these tests turn it on with the values it was tuned with.
+SHIPPED = dataclasses.replace(_LOADED, heading=dataclasses.replace(
+    _LOADED.heading, search_yaw_deg=2.0, relock_frames=30))
 # stride 1 so the tests control exactly which points are used; the grid
 # range equal to the cloud range unless a test says otherwise.
 CFG = dataclasses.replace(SHIPPED, cloud=dataclasses.replace(

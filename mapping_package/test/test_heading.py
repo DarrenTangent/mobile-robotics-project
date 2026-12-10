@@ -25,7 +25,11 @@ from mapping_package.heading import (
 import numpy as np
 import pytest
 
-CFG = load_mapping_config(Path(__file__).resolve().parent.parent / 'config' / 'mapping.yaml')
+_LOADED = load_mapping_config(Path(__file__).resolve().parent.parent / 'config' / 'mapping.yaml')
+# Heading correction is off in the shipped mapping.yaml (it hurt on the real
+# court); these tests turn it on with the values it was tuned with.
+CFG = dataclasses.replace(_LOADED, heading=dataclasses.replace(
+    _LOADED.heading, search_yaw_deg=2.0, relock_frames=30))
 HEADING = CFG.heading
 BIN = CFG.grid.resolution_m
 

@@ -31,7 +31,11 @@ import pytest
 
 CONFIG_DIR = Path(__file__).resolve().parent.parent / 'config'
 ARENA = load_arena_config(CONFIG_DIR / 'arena.yaml')
-SHIPPED = load_mapping_config(CONFIG_DIR / 'mapping.yaml')
+_LOADED = load_mapping_config(CONFIG_DIR / 'mapping.yaml')
+# Heading correction is off in the shipped mapping.yaml (it hurt on the real
+# court); these tests turn it on with the values it was tuned with.
+SHIPPED = dataclasses.replace(_LOADED, heading=dataclasses.replace(
+    _LOADED.heading, search_yaw_deg=2.0, relock_frames=30))
 # A small camera keeps the tests fast; the shape of the cloud is the same.
 SMALL = dataclasses.replace(TwinCamera().scaled(64, 36), noise_per_m2=0.0)
 

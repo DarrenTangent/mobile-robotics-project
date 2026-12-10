@@ -40,12 +40,12 @@ cloud:
 # Each premap frame is turned so its wall points line up with the court axes (the walls
 # form a rectangle), which removes odom heading drift.  search_yaw_deg 0 turns this off.
 heading:
-  search_yaw_deg: 2.0      # [TUNE] largest heading error looked for per frame
+  search_yaw_deg: 0.0      # [TUNE] largest heading error looked for per frame
   min_points: 30           # frames with fewer obstacle points are not turned
   gain: 0.6                # [TUNE] fraction of each frame's heading error corrected (averages out noise)
   min_contrast: 0.25       # [TUNE] frames whose axis peak is this little above the sharpness search_yaw_deg either side are not turned
   lock_frames: 5           # [TUNE] recent frames pooled to find the court axis (and to recover a large error)
-  relock_frames: 30        # [TUNE] after this many frames with the peak on the window edge and none turned, re-lock or recover (0 turns this off)
+  relock_frames: 0         # [TUNE] after this many frames with the peak on the window edge and none turned, re-lock or recover (0 turns this off)
 
 # ---------------------------------------------------------------- walls
 walls:
