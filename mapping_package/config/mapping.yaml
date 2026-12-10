@@ -1,0 +1,111 @@
+# Parameters for the mapping package.  Units are in the key names.
+#
+# Every key is required: the code has no hidden defaults, so this file is the
+# single source of truth.  Unknown keys are rejected, so a typo cannot be
+# silently ignored.
+#
+# Tags on comments:
+#   [CHECK]  value not yet verified on the real robot or arena; confirm it.
+#   [TUNE]   starting value; tune it from real recordings.
+
+# ---------------------------------------------------------------- robot
+robot:
+  radius_m: 0.25           # [CHECK] radius of a circle around the whole car, measure it
+  clearance_margin_m: 0.10 # extra gap kept between the car and obstacles when choosing viewpoints
+  camera_height_m: 0.135   # camera lens height above the floor, measured on the car
+  # The camera is tilted up about 11.5 deg (ZED odom pitch at start). The premap builder removes roll and pitch using TF, which needs the ZED odom to be gravity aligned (unverified).
+  camera_x_m: 0.0          # [CHECK] camera position forward of base_link origin
+  camera_y_m: 0.0          # [CHECK] camera position left of base_link origin
+
+# ----------------------------------------------------------------- grid
+grid:
+  resolution_m: 0.05       # cell edge length
+  half_size_m: 14.0        # premap grid spans -half_size..+half_size around the start; must be at least the court diagonal
+  p_hit: 0.70              # occupancy probability after one laser hit in a cell
+  p_miss: 0.40             # occupancy probability after a ray passes through a cell
+  p_min: 0.12              # lowest probability a cell can reach (clamp)
+  p_max: 0.97              # highest probability a cell can reach (clamp)
+  p_free: 0.35             # at or below this a cell counts as free
+  p_occupied: 0.75         # at or above this a cell counts as occupied; between is unknown
+
+# ---------------------------------------------------------------- cloud
+cloud:
+  stride: 4                # [TUNE] keep every Nth point; the ZED cloud is only 320x180, so 1 may suit better
+  min_range_m: 0.3         # [CHECK] ignore points closer than this; 0.3 m is from memory, confirm the ZED 2i minimum depth
+  max_range_m: 8.0         # [TUNE] ignore points farther than this; the heading correction uses points up to here (it needs far walls)
+  grid_max_range_m: 4.0    # [TUNE] only points this close are marked in the grid (stereo depth is noisy far away; far hits overwrote clear cells)
+  obstacle_z_min_m: 0.05   # [TUNE] points this high above the floor or more are obstacles (no upper limit: the map is 2D); keep above floor noise
+
+# -------------------------------------------------------------- heading
+# Each premap frame is turned so its wall points line up with the court axes (the walls
+# form a rectangle), which removes odom heading drift.  search_yaw_deg 0 turns this off.
+heading:
+  search_yaw_deg: 0.0      # [TUNE] largest heading error looked for per frame
+  min_points: 30           # frames with fewer obstacle points are not turned
+  gain: 0.6                # [TUNE] fraction of each frame's heading error corrected (averages out noise)
+  min_contrast: 0.25       # [TUNE] frames whose axis peak is this little above the sharpness search_yaw_deg either side are not turned
+  lock_frames: 5           # [TUNE] recent frames pooled to find the court axis (and to recover a large error)
+  relock_frames: 0         # [TUNE] after this many frames with the peak on the window edge and none turned, re-lock or recover (0 turns this off)
+
+# ---------------------------------------------------------------- walls
+walls:
+  ransac_threshold_m: 0.05 # [TUNE] a point within this distance of a line counts as part of the wall
+  ransac_iterations: 500   # random line guesses per wall
+  min_inliers: 50          # fewest points a wall needs to be accepted
+  size_warn_m: 0.03        # [TUNE] fitted court size, after scale, differs from arena.yaml by more than this: warning
+  size_error_m: 0.10       # [TUNE] ... by more than this: error (length and width scaled differently)
+  scale_warn: 0.02         # [TUNE] odom distance scale (fitted size / arena.yaml) off 1 by more than this: warning
+  scale_error: 0.08        # [TUNE] ... by more than this: error
+  angle_tolerance_deg: 3.0 # [TUNE] walls must be parallel or square to each other within this
+  start_margin_m: 1.5      # [TUNE] the premap start may be this much farther from its court corner than the zone diagonal (the camera is not where the zone is; smeared walls); arena run 2026-12-10 needed about 1.3
+
+# ------------------------------------------------------------ landmarks
+landmarks:
+  wall_exclusion_band_m: 0.15      # ignore occupied cells this close to a wall when finding obstacles
+  min_obstacle_area_m2: 0.01       # smaller blobs are noise, not obstacles
+  cone_max_size_m: 0.45            # [CHECK] measure the real cones and boxes; obstacles no wider than this are labelled cones, others boxes
+
+# ------------------------------------------------------------- live_map
+# During the run, live_map_node starts from the prior map (/prior_map) and corrects it
+# from the camera: each obstacle blob in it becomes a rectangle, which is moved and resized
+# to the faces the camera sees, dropped when seen as free floor; solid blobs the prior map
+# lacks are added as rectangles.  The walls and everything outside the court never change.
+live_map:
+  max_range_m: 3.0         # [TUNE] only points this close are used (pose error grows with range)
+  wall_band_m: 0.30        # [TUNE] new obstacles are not looked for this close inside a wall (smeared wall points)
+  box_search_m: 0.40       # [TUNE] farthest a box may be moved from where the prior map has it
+  box_search_deg: 15.0     # [TUNE] largest turn of a box from how the prior map has it
+  box_step_deg: 5.0        # turn step of the box search
+  box_keep_m: 0.10         # [TUNE] a box found this close to where the prior map has it ...
+  box_keep_deg: 5.0        # [TUNE] ... and turned no more than this is not moved by the pose search (pose noise)
+  box_min_cells: 6         # occupied camera cells a box needs before it is moved
+  box_switch_cells: 3      # a new box pose must score this many cells better than the current one (stops jitter)
+  missing_free_fraction: 0.7  # [TUNE] a box is dropped when this fraction of its cells is seen free and it is not found nearby
+  new_min_area_m2: 0.02    # [TUNE] smaller unmatched blobs are noise, not new obstacles
+  new_clearance_m: 0.15    # blobs this close to a box are part of that box, not new
+  publish_period_s: 1.0    # how often /map is rebuilt and published
+
+# ----------------------------------------------------------- visibility
+visibility:
+  yolo_range_m: 3.0        # [CHECK] farthest a standee can be classified; measure once YOLO is trained
+  hfov_deg: 66.0           # ZED 2i depth image field of view from camera_info (fx 245.4 at 320 px wide: 66.2 deg)
+  fov_margin_deg: 10.0     # a face must be this far inside the edge of the view to count as seen
+  max_incidence_deg: 60.0  # largest angle between the line of sight and the face's outward direction
+
+# ----------------------------------------------------------- candidates
+candidates:
+  spacing_m: 0.25          # distance between candidate viewpoint positions
+  n_headings: 16           # headings tried at each position
+  face_length_m: 0.30      # obstacle outlines are cut into faces about this long
+  max_blind_fraction: 0.20 # error if more than this fraction of faces cannot be seen from anywhere
+
+# ------------------------------------------------------------------ ros
+ros:
+  update_rate_hz: 5.0      # how often viewpoint_manager checks which faces were seen
+  tf_max_age_s: 0.5        # skip a cycle if the newest pose is older than this
+  status_period_s: 5.0     # how often each node logs its status line
+  map_frame: map           # [CHECK] must match the frame name Localisation and Navigation use
+  odom_frame: odom         # [CHECK] must match the odom frame the ZED or odometry publishes
+  premap_frame: premap     # premap grid frame: odom with the heading correction; premap_builder publishes odom -> premap
+  base_frame: base_link    # [CHECK] with: ros2 run tf2_tools view_frames
+  cloud_topic: /zed/zed_node/point_cloud/cloud_registered   # [CHECK] with: ros2 topic list; also check it has an rgb field and note its frame
