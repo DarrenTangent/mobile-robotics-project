@@ -1,4 +1,4 @@
-ekf_localisation:
+localization_node:
   ros__parameters:
     update_rate_hz: 15.0
     global_frame: map
@@ -10,6 +10,7 @@ ekf_localisation:
     landmark_topic: sensor/landmark_observations
     cmd_vel_topic: cmd_vel
     odom_topic: /zed/zed_node/odom
+    vo_topic: /zed/zed_node/odom
     imu_topic: /zed/zed_node/imu/data
     map_topic: /map
 
@@ -28,7 +29,7 @@ ekf_localisation:
     noise_scale: 2.0
 
     # ZED2 gyro (heading)
-    use_imu: false
+    use_imu: true
     gyro_sigma: 0.01
     gyro_bias: 0.0                # measure while stationary
 

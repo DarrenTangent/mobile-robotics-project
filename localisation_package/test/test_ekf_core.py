@@ -93,6 +93,6 @@ def test_bearing_innovation_wraps_across_pi():
 def test_covariance_floor_prevents_collapse():
     f = EKFilterCore(PARAMS)
     for _ in range(2000):                       # 2000 updates at rest
-        f.predict({'speed': 0.0, 'steer': 0.0}, 0.03)
+        f.predict(0.03, {'speed': 0.0, 'steer': 0.0})
         f.update_vo(VOObservation(0.0, 0.0, 0.0))
     assert f.P[0, 0] > 1e-6                     # did not collapse to ~0

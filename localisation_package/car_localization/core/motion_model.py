@@ -65,3 +65,52 @@ class BaseMotionModel:
                self.noise_xy * d + 5e-4,
                self.noise_yaw * d + 5e-4)
         return MotionIncrement(dist, 0.0, dth, sig, 'base')
+    
+class IMUMotionModel:
+    """Heading increment from the gyro, distance from wheel speed."""
+
+    def __init__(self, gyro_sigma=0.01, gyro_bias=0.0, bias_sigma=0.002,
+                 noise_xy=0.05, max_gap=0.1):
+        self.gyro_sigma = gyro_sigma      # rad/s, white noise per sample
+        self.bias = gyro_bias             # rad/s, subtracted from every sample
+        self.bias_sigma = bias_sigma      # rad/s, residual bias uncertainty
+        self.noise_xy = noise_xy          # fraction of distance travelled
+        self.max_gap = max_gap            # ignore gaps longer than this (s)
+        self._dth = 0.0                   # heading accumulated since last take()
+        self._dt = 0.0                    # time covered by those samples
+        self._last_t = None
+        self._last_w = 0.0
+
+    # ---------------- gyro buffer ----------------
+    def add_sample(self, wz: float, stamp_s: float):
+        """wz: yaw rate about +z (rad/s, left turn positive). Trapezoidal integration."""
+        if self._last_t is not None:
+            gap = stamp_s - self._last_t
+            if 0.0 < gap < self.max_gap:
+                self._dth += (0.5 * (wz + self._last_w) - self.bias) * gap
+                self._dt += gap
+        self._last_t, self._last_w = stamp_s, wz
+
+    def take(self):
+        """Returns (heading increment, time covered) and clears the buffer."""
+        out = (self._dth, self._dt)
+        self._dth, self._dt = 0.0, 0.0
+        return out
+
+    def update_bias(self, wz: float, stationary: bool, alpha=0.01):
+        """Slowly learn the bias while the car is stopped."""
+        if stationary:
+            self.bias += alpha * (wz - self.bias)
+
+    # ---------------- increment ----------------
+    def increment(self, vx, dt, dth_gyro, gyro_dt):
+        """Returns a MotionIncrement, or None if the gyro stream was too patchy."""
+        if gyro_dt < 0.5 * dt:
+            return None                   # caller falls back to BaseMotionModel
+        dth = dth_gyro * (dt / gyro_dt)   # scale to the filter's step length
+        dist = vx * dt
+        d = abs(dist)
+        sig = (self.noise_xy * d + 5e-4,
+               self.noise_xy * d + 5e-4,
+               math.hypot(self.gyro_sigma, self.bias_sigma) * dt + 5e-4)
+        return MotionIncrement(dist, 0.0, dth, sig, 'imu')

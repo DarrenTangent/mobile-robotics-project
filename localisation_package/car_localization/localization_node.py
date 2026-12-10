@@ -13,7 +13,7 @@ from nav_msgs.msg import OccupancyGrid, Odometry
 from sensor_msgs.msg import Imu
 from std_msgs.msg import Float32MultiArray
 
-from car_localization.core.motion_model import BaseMotionModel, VOMotionModel, propagate
+from car_localization.core.motion_model import BaseMotionModel, IMUMotionModel, propagate
 from car_localization.core.sensor_model import LandmarkObservation, LandmarkSensorModel, VOSensorModel, VOObservation
 
 
@@ -28,12 +28,11 @@ class EKFilterCore:
     def __init__(self, params: dict):
         self.params = params
 
-        self.base = BaseMotionModel(params['wheelbase'],
-                                          params['process_noise_std'],
-                                          params['process_noise_yaw'])
-        # self.vo = VOMotionModel(params['noise_scale'],params['min_sigma'])
-        self.vo_sensor = VOSensorModel(sigma_xy=params['vo_sigma_xy'], sigma_yaw=params['vo_sigma_yaw'],
-                        gate_chi2=params['vo_gate_chi2'], cam_in_base=params['vo_cam_in_base'])
+        self.vo_sensor = VOSensorModel(
+            sigma_xy=params.get('vo_sigma_xy', 0.05),
+            sigma_yaw=params.get('vo_sigma_yaw', 0.03),
+            gate_chi2=params.get('vo_gate_chi2', 11.34),
+            cam_in_base=params.get('vo_cam_in_base', (0.0, 0.0, 0.0)))
         self.sensor = LandmarkSensorModel(
             params['landmarks'],
             range_sigma_a=params['range_sigma_a'],
@@ -43,10 +42,15 @@ class EKFilterCore:
             min_range=params['min_range'],
             max_range=params['max_range'])
         self.use_imu = params['use_imu']
+        if self.use_imu:
+            self.imu = IMUMotionModel(params.get('gyro_sigma', 0.01),
+                          params.get('gyro_bias', 0.0))
+        self.base = BaseMotionModel(params['wheelbase'],
+                                            params['process_noise_std'],
+                                            params['process_noise_yaw'])
 
         self.state = None
         self.P = None
-        self._last_vo = self.get_clock().now()
         self.reset()
 
     def reset(self, initial_state=None, initial_cov=None):
@@ -68,17 +72,21 @@ class EKFilterCore:
         """Replace the landmark map {id: (x, y)}. Call this from whatever source you choose."""
         self.sensor.landmarks = landmarks
 
-    # def add_imu_sample(self, wz: float, stamp_s: float):
-    #     if self.use_imu:
-    #         self.gyro.add_sample(wz, stamp_s)
+    def add_imu_sample(self, wz: float, stamp_s: float):
+        if self.use_imu:
+            self.imu.add_sample(wz, stamp_s)
 
-    def predict(self, dt: float, control: dict = None, odom: dict = None):
+    def predict(self, dt: float, control: dict = None):
         """control = {'speed': m/s, 'steer': rad}. Heading comes from the gyro if usable."""
-
-        if control is not None:
+        inc=None
+        if self.use_imu:
+            g, g_dt = self.imu.take()
+            inc = self.imu.increment(control['speed'], dt, g, g_dt)
+            self.imu.update_bias(self.imu._last_w, abs(control['speed']) < 0.01)
+        if inc is None:
             inc = self.base.increment(control['speed'], control['steer'], dt)
-        if odom is not None:
-            inc = self.vo_sensor.increment(odom['dx'], odom['dy'], odom['dth'], odom['cov'])
+        # if odom is not None:
+        #     inc = self.vo_sensor.increment(odom['dx'], odom['dy'], odom['dth'], odom['cov'])
         
         qxy, qth = 1e-5, 1e-5
         self.P = self.P + np.diag([qxy * dt, qxy * dt, qth * dt])
@@ -88,10 +96,13 @@ class EKFilterCore:
     def update(self, measurement):
         """measurement: one LandmarkObservation or a list of them. Returns UpdateResults."""
         obs_list = measurement if isinstance(measurement, (list, tuple)) else [measurement]
+        before = self.state.copy()
         results = []
         for obs in obs_list:
             self.state, self.P, res = self.sensor.update(self.state, self.P, obs)
             results.append(res)
+        if any(r.accepted for r in results):
+            self.vo_sensor.apply_correction(before, self.state)
         return results
 
     def estimate(self):
@@ -103,7 +114,7 @@ class EKFilterCore:
 # ======================================================================
 class EKFilterNode(Node):
     def __init__(self):
-        super().__init__('ekf_localisation')
+        super().__init__('localization_node')
 
         # ---- Parameters (declared with defaults) ----
         self.declare_parameter('update_rate_hz', 30.0)
@@ -144,7 +155,7 @@ class EKFilterNode(Node):
         self.declare_parameter('min_range', 0.3)
         self.declare_parameter('max_range', 9.0)
         self.declare_parameter('use_vo', True)
-        # self.declare_parameter('vo_topic', '/zed/zed_node/odom')       # check with ros2 topic list
+        self.declare_parameter('vo_topic', '/zed/zed_node/odom')       # check with ros2 topic list
         self.declare_parameter('vo_sigma_xy', 0.05)
         self.declare_parameter('vo_sigma_yaw', 0.03)
         self.declare_parameter('vo_gate_chi2', 11.34)
@@ -215,6 +226,9 @@ class EKFilterNode(Node):
                                  self._on_control, self.default_qos)
         self.create_subscription(Odometry, gp('odom_topic').value,
                                  self._on_odom, self.sensor_qos)
+        if gp('use_vo').value:
+            self.create_subscription(Odometry, gp('vo_topic').value,
+                             self._on_vo, self.sensor_qos)
         self.create_subscription(Imu, gp('imu_topic').value,
                                  self._on_imu, self.sensor_qos)
         self.create_subscription(OccupancyGrid, gp('map_topic').value,
@@ -232,6 +246,7 @@ class EKFilterNode(Node):
 
         # ---- Timer ----
         self.last_time = self.get_clock().now()
+        self._last_vo = self.last_time
         self.create_timer(1.0 / self.update_rate, self._on_timer)
 
         self.get_logger().info(
@@ -259,24 +274,27 @@ class EKFilterNode(Node):
         self.latest_cmd = (msg.linear.x, msg.angular.z)
 
     def _on_odom(self, msg: Odometry):
-        """Measured speed for the dynamics, plus the odom pose for the map->odom transform."""
+        """Speed for prediction and the odom pose for map->odom."""
+        self.latest_speed = msg.twist.twist.linear.x
+        p = msg.pose.pose
+        self.odom_pose = (p.position.x, p.position.y, quat_to_yaw(p.orientation))
+
+    def _on_vo(self, msg: Odometry):
         now = self.get_clock().now()
         if (now - self._last_vo).nanoseconds < 0.2e9:
             return
         self._last_vo = now
-        self.latest_speed = msg.twist.twist.linear.x
         p = msg.pose.pose
-        self.odom_pose = (p.position.x, p.position.y, quat_to_yaw(p.orientation))
-        
-        obs = VOObservation(self.odom_pose[0], self.odom_pose[1], self.odom_pose[2],)
-        res = self.filter.update_vo(obs)
+        res = self.filter.update_vo(
+            VOObservation(p.position.x, p.position.y, quat_to_yaw(p.orientation)))
         if not res.accepted:
-            self.get_logger().debug(f'VO rejected: {res.reason}', throttle_duration_sec=2.0)
+            self.get_logger().debug(f'VO rejected: {res.reason}',
+                                    throttle_duration_sec=2.0)
 
     def _on_imu(self, msg: Imu):
         t = msg.header.stamp.sec + msg.header.stamp.nanosec * 1e-9
         # TODO: confirm the sign on the car: turning LEFT must give positive angular_velocity.z
-        # self.filter.add_imu_sample(msg.angular_velocity.z, t)
+        self.filter.add_imu_sample(msg.angular_velocity.z, t)
 
     def _on_map(self, msg: OccupancyGrid):
         self.grid = msg

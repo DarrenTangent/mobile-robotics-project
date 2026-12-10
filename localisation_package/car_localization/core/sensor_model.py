@@ -149,6 +149,17 @@ class VOSensorModel:
         """R: the VO covariance if provided, else the default, both inflated."""
         R = obs.cov if obs.cov is not None else self.R_default
         return np.array(R, dtype=float) * self.cov_inflation
+    
+    def apply_correction(self, before, after):
+        """Move the anchor by a correction another update applied to the state.
+
+        before / after: the filter state [x, y, yaw] just before and just after
+        the update (in the map frame).
+        """
+        if self.T_map_vo is None:
+            return
+        corr = se2_mul(tuple(after[:3]), se2_inv(tuple(before[:3])))
+        self.T_map_vo = se2_mul(corr, self.T_map_vo)
 
     def update(self, state, P, obs):
         if self.T_map_vo is None:
