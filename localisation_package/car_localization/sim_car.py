@@ -7,8 +7,10 @@ from geometry_msgs.msg import Twist, PoseWithCovarianceStamped
 from nav_msgs.msg import Odometry, OccupancyGrid
 from std_msgs.msg import Float32MultiArray
 
+from car_localization.core import arena
+
 L, V, DELTA, DT = 0.172, 0.4, 0.25, 0.05
-LMS = {0: (0.0, 0.0), 1: (7.0, 0.0), 2: (7.0, 10.0), 3: (0.0, 10.0)}
+LMS = arena.LANDMARKS                   # {ExitClue colour code: (x, y)}
 
 class SimCar(Node):
     def __init__(self):
@@ -33,8 +35,8 @@ class SimCar(Node):
     def _publish_map(self):
         g = OccupancyGrid()
         g.header.frame_id = 'map'
-        g.info.resolution, g.info.width, g.info.height = 0.1, 70, 100
-        g.data = [0] * (70 * 100)
+        g.info.resolution, g.info.width, g.info.height = 0.1, 64, 98   # 6.38 x 9.72 m court
+        g.data = [0] * (64 * 98)
         g.data[0] = -1                                  # an unknown cell
         self.map.publish(g)
 

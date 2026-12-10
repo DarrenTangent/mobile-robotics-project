@@ -12,6 +12,7 @@ from nav_msgs.msg import OccupancyGrid, Odometry
 from sensor_msgs.msg import Imu
 from std_msgs.msg import Float32MultiArray
 
+from car_localization.core import arena
 from car_localization.core.ekf import EKFilterCore
 from car_localization.core.sensor_model import LandmarkObservation, VOObservation
 
@@ -52,10 +53,12 @@ class EKFilterNode(Node):
         self.declare_parameter('gyro_sigma', 0.01)                          # rad/s
         self.declare_parameter('gyro_bias', 0.0)                            # rad/s
 
-        # landmark map (parallel arrays), same frame as the occupancy grid
-        self.declare_parameter('landmark_ids', [0, 1, 2, 3])
-        self.declare_parameter('landmark_x', [0.0, 7.0, 7.0, 0.0])
-        self.declare_parameter('landmark_y', [0.0, 0.0, 10.0, 10.0])
+        # landmark map (parallel arrays) in the map frame: ids are the ExitClue
+        # colour codes Perception reports, positions the corner-zone sheet centres
+        lm_ids, lm_x, lm_y = arena.landmark_arrays()
+        self.declare_parameter('landmark_ids', lm_ids)
+        self.declare_parameter('landmark_x', lm_x)
+        self.declare_parameter('landmark_y', lm_y)
 
         # sensor model
         self.declare_parameter('range_sigma_a', 0.05)

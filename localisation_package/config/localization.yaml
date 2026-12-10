@@ -33,10 +33,15 @@ localization_node:
     gyro_sigma: 0.01
     gyro_bias: 0.0                # measure while stationary
 
-    # Landmark map (same frame as the occupancy grid) #Get from Kiran after pre-mapping
-    landmark_ids: [0, 1, 2, 3]
-    landmark_x: [0.0, 7.0, 7.0, 0.0]
-    landmark_y: [0.0, 0.0, 10.0, 10.0]
+    # Landmark map in the map frame (mapping_package/config/arena.yaml: origin
+    # at the red corner, +x red -> yellow along the 6.38 m wall, +y towards
+    # green along the 9.72 m wall). Landmarks are the centres of the corner
+    # zone sheets (0.76 m along x, 1.07 m along y). Ids are the ExitClue
+    # colour codes Perception publishes:
+    #             red    blue   green  yellow
+    landmark_ids: [1,     2,     3,     4]
+    landmark_x:   [0.38,  6.00,  0.38,  6.00]
+    landmark_y:   [0.535, 9.185, 9.185, 0.535]
 
     # Landmark sensor model
     range_sigma_a: 0.05
