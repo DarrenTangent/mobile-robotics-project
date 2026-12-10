@@ -177,7 +177,7 @@ class TestBehaviourTree(unittest.TestCase):
         check_bt_xml(BT, ROBOT)
 
     def test_spin_rejected(self):
-        text = BT.read_text(encoding="utf-8").replace('<Wait wait_duration="2"/>', '<Spin spin_dist="1.57"/>')
+        text = BT.read_text(encoding="utf-8").replace('<Wait server_timeout="1000" wait_duration="2"/>', '<Spin spin_dist="1.57"/>')
         tmp = Path(__file__).with_name("_tmp_spin.xml")
         tmp.write_text(text, encoding="utf-8")
         try:
