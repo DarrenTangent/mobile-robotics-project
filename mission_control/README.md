@@ -77,6 +77,12 @@ the report node's current-run count. It counts distinct standee detections until
 a report arrives. The dashboard shows each reported class and position and marks
 the targets on a map in the same frame.
 
+## Practice with remote control
+
+Use the [RC test instructions](rc-test.md) to drive the real car through a mission
+with a gamepad. The controller picks a mock search viewpoint, reads live perception
+and selects an exit. The operator drives each leg and confirms arrival.
+
 ## Run with mocks
 
 On the Jetson, from the repository checkout:
