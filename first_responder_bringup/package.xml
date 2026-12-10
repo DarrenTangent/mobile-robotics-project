@@ -1,0 +1,20 @@
+<?xml version="1.0"?>
+<package format="3">
+  <name>first_responder_bringup</name>
+  <version>0.1.0</version>
+  <description>Launch files that start the First Responder robot: ZED with the base_link TF, the premap phase and the run stack.</description>
+  <maintainer email="noreply@example.com">First Responder team</maintainer>
+  <license>Apache-2.0</license>
+
+  <exec_depend>launch</exec_depend>
+  <exec_depend>launch_ros</exec_depend>
+  <exec_depend>tf2_ros</exec_depend>
+  <exec_depend>zed_wrapper</exec_depend>
+
+  <!-- The other packages are looked up only when their launch toggle is on,
+       so they are not hard dependencies: a machine can launch a subset. -->
+
+  <export>
+    <build_type>ament_python</build_type>
+  </export>
+</package>

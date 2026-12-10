@@ -1,0 +1,17 @@
+# ZED wrapper overrides, passed as ros_params_override_path to
+# zed_wrapper/launch/zed_camera.launch.py (zed-ros2-wrapper humble-v4.0.8).
+# That file loads this one last, so these values win over common.yaml,
+# <camera_model>.yaml and the launch-argument overrides.
+#
+# TF: the wrapper publishes odom -> <camera_name>_camera_link (publish_tf)
+# and map -> odom (publish_map_tf).  Localisation owns map -> odom, so the
+# ZED must not publish it (one publisher per transform, contracts README).
+# zed.launch.py also passes publish_map_tf:=false; this file keeps it off
+# if someone launches the wrapper with only this override file.
+/**:
+  ros__parameters:
+    pos_tracking:
+      publish_tf: true        # odom -> zed_camera_link: needed, base_link hangs off it
+      publish_map_tf: false   # map -> odom belongs to Localisation
+      map_frame: 'map'
+      odometry_frame: 'odom'
