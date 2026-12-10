@@ -13,6 +13,7 @@ rosidl_generate_interfaces(${PROJECT_NAME}
   "msg/ReportedTargets.msg"
   "msg/ExitClue.msg"
   "msg/MissionStatus.msg"
+  "msg/SheetDetection.msg"
   "srv/EstimateTravelTime.srv"
   DEPENDENCIES builtin_interfaces geometry_msgs std_msgs
 )
