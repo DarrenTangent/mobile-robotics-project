@@ -12,7 +12,10 @@ Velocity chain:
     -> cmd_vel_smoothed -> collision_monitor -> cmd_vel_safe
     -> localisation_watchdog -> topics.cmd_vel_out (car driver, TBD)
 On Foxy (no velocity_smoother or collision_monitor) the watchdog reads
-cmd_vel_nav and does the smoothing and stop box itself; recoveries_server
+cmd_vel_nav and does the smoothing and stop box itself. With robot.yaml
+reversing.planned, routes may reverse and path_follower (not controller_server's
+RPP, which cannot reverse) drives them: the behaviour tree's FollowPath goes to
+it by server_name, and controller_server stays for the local costmap. recoveries_server
 replaces behavior_server, and keep-out is a costmap static layer instead of a
 costmap filter (config/nav2_params_foxy.yaml).
 
@@ -31,7 +34,8 @@ from launch.actions import DeclareLaunchArgument, LogInfo, OpaqueFunction
 from launch.substitutions import LaunchConfiguration
 from launch_ros.actions import Node
 
-from first_responder_navigation.params import build_params, check_bt_xml, load_yaml, wrap_namespace
+from first_responder_navigation.params import (bt_with_follower, build_params, check_bt_xml, load_yaml,
+                                                reversing_planned, wrap_namespace)
 
 PKG = "first_responder_navigation"
 
@@ -48,6 +52,13 @@ def _setup(context):
 
     robot = load_yaml(robot_path)
     check_bt_xml(bt_xml, robot, distro)
+    reversing = foxy and reversing_planned(robot)
+    if reversing:  # FollowPath goes to path_follower, which can drive reverse sections
+        tree = tempfile.NamedTemporaryFile("w", prefix="nav_bt_", suffix=".xml", delete=False)
+        with tree:
+            tree.write(bt_with_follower(Path(bt_xml).read_text()))
+        bt_xml = tree.name
+        check_bt_xml(bt_xml, robot, distro)
     params, warnings = build_params(load_yaml(nav2_path), robot, load_yaml(zones_path),
                                     start_zone=arg("start_zone"), namespace=namespace, bt_xml=bt_xml,
                                     distro=distro,
@@ -60,6 +71,9 @@ def _setup(context):
     actions.append(LogInfo(msg=f"[navigation] parameters written to {out.name}"))
     actions.append(LogInfo(msg=f"[navigation] {distro}: smoothing and stop box by "
                            + ("localisation_watchdog" if foxy else "Nav2 velocity_smoother + collision_monitor")))
+    actions.append(LogInfo(msg="[navigation] routes: " + (
+        f"may reverse up to {robot['reversing']['max_section']} m (no rear camera), driven by path_follower"
+        if reversing else "forward-only, driven by controller_server (reversing only in BackUp)")))
 
     common = dict(namespace=namespace, output="screen", parameters=[out.name])
     nav_cmd = [("cmd_vel", "cmd_vel_nav")]
@@ -75,6 +89,8 @@ def _setup(context):
         Node(package=PKG, executable="cost_service", name="cost_service", **common),
         Node(package=PKG, executable="localisation_watchdog", name="localisation_watchdog", **common),
     ]
+    if reversing:
+        actions.append(Node(package=PKG, executable="path_follower", name="path_follower", **common))
     if foxy:
         actions.append(Node(package="nav2_recoveries", executable="recoveries_server", name="recoveries_server",
                             remappings=nav_cmd, **common))

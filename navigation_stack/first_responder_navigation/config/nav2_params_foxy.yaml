@@ -116,8 +116,32 @@ planner_server:
       non_straight_penalty: 1.2
       change_penalty: 0.1
       cost_penalty: 2.0
-      reverse_penalty: 2.0                          # unused with DUBIN
-      smooth_path: true
+      reverse_penalty: 2.0                          # used only with reversing.planned (REEDS_SHEPP)
+      smooth_path: true                             # forced off with reversing.planned: Foxy's smoother
+                                                    # loses each pose's heading, which marks reverse sections
+
+path_follower:                                    # drives forward AND reverse sections (reversing.planned)
+  ros__parameters:
+    use_sim_time: false
+    action_name: follow_path_reversing              # the behaviour tree's FollowPath server_name
+    cmd_topic: cmd_vel_nav
+    costmap_topic: local_costmap/costmap            # lethal cells (camera + /map)
+    global_costmap_topic: global_costmap/costmap    # reversing: unknown there = blocked (local counts it free)
+    robot_base_frame: "${frames.base_link}"
+    footprint: "${derived.footprint}"
+    rate: 20.0
+    forward_speed: "${speeds.max_linear_vel}"
+    reverse_speed: "${speeds.backup_speed}"         # slow: no rear camera (watchdog: slowest reverse step)
+    reverse_lookahead: 0.4
+    min_turning_radius: "${vehicle.minimum_turning_radius}"
+    approach_dist: 0.5
+    cusp_tolerance: 0.15                            # m from a direction change that counts as reaching it
+    cusp_pause: 0.5                                 # s stopped before changing direction
+    max_reverse_section: "${reversing.max_section}"
+    collision_time: 1.0                             # s of arc checked (whole footprint, unknown = blocked reversing)
+    min_collision_dist: 0.3
+    # lookahead, slow_radius, slow_speed, min_approach_speed, goal tolerances and progress
+    # limits are copied from FollowPath / the goal and progress checkers at launch.
 
 recoveries_server:
   ros__parameters:

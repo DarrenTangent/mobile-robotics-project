@@ -30,6 +30,14 @@ throttle flicker. Instead:
     keeps the current step (no flicker on the boundary);
   - every moving command lands inside a step, never in the driver's 0-0.1 m/s
     "keep the last throttle" gap.
+Reverse has the same steps (the car reverses as fast as it drives forwards),
+mirrored. Going from forward to reverse or back always stops first.
+
+Blind reversing (there is no rear camera): reverse speed is capped at
+max_reverse_velocity and, with throttle steps, never goes above the slowest
+step. Once the car has reversed max_reverse_distance (from the localisation
+pose) or for max_reverse_time, it is stopped until the controller drives
+forwards again: a backstop behind Nav2's BackUp, which on Foxy never times out.
 
 Steering (steering_time_constant > 0): the curvature goes through a low-pass
 filter, so 20 Hz wobble from the controller does not shake the servo. It is
@@ -93,6 +101,10 @@ class GateSettings:
     step_inset: float = 0.01       # m/s: sent speeds stay this far inside a step, never on a boundary
     steering_time_constant: float = 0.0  # s, low-pass on curvature; 0 = off
     pose_grace: float = 0.0        # s a too-uncertain pose may last before stopping
+    # Blind reversing (no rear camera). 0 = no limit.
+    max_reverse_velocity: float = 0.0   # m/s; 0 = same as max_velocity
+    max_reverse_distance: float = 0.0   # m reversed in one go (measured on the pose) before stopping
+    max_reverse_time: float = 0.0       # s reversing in one go before stopping (if no pose position)
     resume_delay: float = 0.0      # s healthy after a safety stop before moving again
 
 
@@ -179,6 +191,9 @@ class Gate:
         self.last_problem = None
         self.throttle_step = 0       # step in use: 0 stopped, k = between speed_steps[k-1] and speed_steps[k]
         self.faster_since = None     # since when the controller has wanted a faster step
+        self.pose_xy = None          # latest localisation position (reverse distance)
+        self.reverse_since = None    # when the controller started asking to reverse
+        self.reverse_from = None     # where the car was then
 
     def problem(self, now: float, v: float | None = None) -> str | None:
         """Why the car must not move, or None. v: the linear speed about to be sent;
@@ -199,6 +214,10 @@ class Gate:
             return f"pose is {now - self.pose_time:.1f} s old"
         if self.pose_issue and not self._in_pose_grace(now):
             return self.pose_issue
+        if (self.target[0] if v is None else v) < 0:
+            reverse = self._reverse_problem(now)
+            if reverse:
+                return reverse
         if self.s.cloud_timeout > 0:
             if self.cloud_time is None:
                 return "no camera point cloud yet"
@@ -210,13 +229,38 @@ class Gate:
                 return f"obstacle in the stop box ({n} points): forward blocked, reversing allowed"
         return None
 
-    def on_pose(self, now: float, cov) -> None:
+    def on_pose(self, now: float, cov, xy=None) -> None:
+        """xy: the pose position, for the reverse distance limit (None: time limit only)."""
         self.pose_time = now
+        self.pose_xy = xy
         self.pose_issue = pose_problem(cov, self.s.max_xy_std, self.s.max_yaw_std)
         if self.pose_issue is None:
             self.pose_bad_since = None
         elif self.pose_bad_since is None:
             self.pose_bad_since = now
+
+    def _reverse_problem(self, now: float):
+        """Why reversing must stop now (no rear camera), or None."""
+        if self.reverse_since is None:
+            return None
+        s = self.s
+        if s.max_reverse_distance > 0 and self.reverse_from is not None and self.pose_xy is not None:
+            d = math.hypot(self.pose_xy[0] - self.reverse_from[0], self.pose_xy[1] - self.reverse_from[1])
+            if d > s.max_reverse_distance:
+                return (f"reversed more than {s.max_reverse_distance:g} m blind (no rear camera): "
+                        "stopped until it drives forwards")
+        if s.max_reverse_time > 0 and now - self.reverse_since > s.max_reverse_time:
+            return (f"reversing for more than {s.max_reverse_time:g} s blind (no rear camera): "
+                    "stopped until it drives forwards")
+        return None
+
+    def _track_reverse(self, now: float, v: float) -> None:
+        """A reverse request starts a new blind-reversing budget; anything else ends it."""
+        if v < 0:
+            if self.reverse_since is None:
+                self.reverse_since, self.reverse_from = now, self.pose_xy
+        else:
+            self.reverse_since = self.reverse_from = None
 
     def _in_pose_grace(self, now: float) -> bool:
         """A too-uncertain pose is tolerated for pose_grace; a malformed one never is."""
@@ -239,6 +283,7 @@ class Gate:
         """A command arrived; returns what to forward."""
         self.cmd_time = now
         self.target = cmd
+        self._track_reverse(now, cmd[0])
         out = self._smoothed(now, cmd)
         return self._send(now, ZERO if self.problem(now, out[0]) else out)
 
@@ -249,6 +294,7 @@ class Gate:
         stale = self.cmd_time is None or now - self.cmd_time > self.s.cmd_timeout
         if stale:
             self.target = ZERO
+            self._track_reverse(now, 0.0)
             if self.last_sent != ZERO:
                 return self._send(now, ZERO)  # commands stopped while moving: the driver would keep going
             return None
@@ -275,14 +321,19 @@ class Gate:
         v_target, w_target = cmd
         if self.s.max_velocity > 0:
             v_target = max(-self.s.max_velocity, min(self.s.max_velocity, v_target))
+        if self.s.max_reverse_velocity > 0:
+            v_target = max(-self.s.max_reverse_velocity, v_target)
         v0 = self.last_sent[0]
         # A long pause counts as one control period, so a restart still ramps from zero.
         dt = 0.0 if self.step_time is None else min(max(now - self.step_time, 0.0), 0.1)
         self._steer(dt, w_target / cmd[0] if abs(v_target) > 1e-3 and abs(cmd[0]) > 1e-3 else None)
-        if self.s.speed_steps and v0 >= 0 and v_target >= 0:
-            v = self._stepped(now, v_target)
-        elif self.s.speed_steps and v0 > 0:
-            v = 0.0  # forward to reverse: stop first, then reverse from zero
+        if self.s.speed_steps:
+            if v0 * v_target < 0:
+                v = 0.0  # changing direction: stop first, then start from zero
+            elif v_target < 0:
+                v = -self._stepped(now, -v_target, top_step=1)  # blind: slowest reverse step only
+            else:
+                v = self._stepped(now, v_target)
         elif self.s.max_accel > 0:
             speeding_up = abs(v_target) > abs(v0) and v_target * v0 >= 0
             step = (self.s.max_accel if speeding_up else (self.s.max_decel or self.s.max_accel)) * dt
@@ -303,13 +354,16 @@ class Gate:
         else:
             self.curvature = wanted
 
-    def _stepped(self, now: float, v_target: float) -> float:
-        """Forward speed to send with a stepped throttle (see the module docstring)."""
+    def _stepped(self, now: float, v_target: float, top_step: int = 0) -> float:
+        """Speed (>= 0, either direction) to send with a stepped throttle (see the module docstring).
+        top_step > 0: never above that step."""
         steps, inset = self.s.speed_steps, self.s.step_inset
         if v_target <= 0:
             self.throttle_step, self.faster_since = 0, None
             return 0.0
         wanted = max(1, sum(1 for b in steps if b <= v_target))
+        if top_step > 0:
+            wanted = min(wanted, top_step)
         step = max(self.throttle_step, 1)   # a start goes straight to the lowest step
         if wanted > step:
             if self.faster_since is None:

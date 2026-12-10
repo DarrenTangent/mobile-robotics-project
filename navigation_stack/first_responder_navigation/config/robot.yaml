@@ -28,7 +28,17 @@ speeds:                         # from ../math_model fits, TBD until measured
   max_backup_distance: 0.5      # m, longest recovery back-up allowed in the behaviour trees (checked)
   throttle_steps: [0.1, 0.5]    # m/s where car_control's throttle step changes (vehicle_calibration README):
                                 # 0.1-0.5 -> 104, 0.5-1.0 -> 105. The watchdog sends whole steps, not a ramp.
+                                # Reverse is the same speeds mirrored (the car reverses as fast as it drives
+                                # forwards), but blind: the watchdog only uses the slowest reverse step.
                                 # [0.0] if the driver ever takes continuous speeds.
+
+reversing:                      # the car reverses as fast as it drives forwards, but has NO rear camera
+  planned: true                 # Foxy: routes may include reverse sections when that is clearly shorter.
+                                # Smac plans Reeds-Shepp, path_follower drives them (Foxy's RPP cannot).
+                                # false: forward-only routes, reversing only in the BackUp recovery.
+  max_section: 1.0              # m, longest reverse in one go; longer planned reversing is refused
+  penalty: 3.0                  # planner cost x this while reversing: only reverse when it clearly saves
+                                # distance (>= 2, checked)
 
 frames:
   map: map                      # agreed: contracts README

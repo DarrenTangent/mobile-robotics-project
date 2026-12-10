@@ -235,6 +235,9 @@ class TestFoxySwitch(unittest.TestCase):
         self.assertNotIn("velocity_smoother", names)
         self.assertEqual(w["speed_steps"], [0.1, 0.5])
         self.assertTrue(all(isinstance(b, float) for b in w["speed_steps"]))
+        self.assertEqual(w["max_reverse_velocity"], ROBOT["speeds"]["backup_speed"])
+        self.assertGreaterEqual(w["max_reverse_distance"], ROBOT["speeds"]["max_backup_distance"])
+        self.assertGreater(w["max_reverse_time"], 0)
 
     def test_unsorted_throttle_steps_refused(self):
         from first_responder_navigation.params import ParamError
@@ -309,6 +312,71 @@ class TestThrottleSteps(unittest.TestCase):
         self.assertEqual(self.drive(g, [(-0.15, 0.0)], t)[0][0], ZERO)
         outs, _ = self.drive(g, [(-0.15, 0.0)] * 10, t + 0.05)
         self.assertAlmostEqual(outs[-1][0], -0.15)
+
+
+class TestBlindReversing(unittest.TestCase):
+    """The car reverses as fast as it drives forwards, but has no rear camera."""
+    S = dict(max_velocity=0.5, speed_steps=[0.1, 0.5], step_up_delay=0.5, step_hysteresis=0.05,
+             max_reverse_velocity=0.15, max_reverse_distance=0.5, max_reverse_time=5.0)
+
+    def run_cmds(self, g, cmds, t0=0.0, x0=0.0, dx=0.0, rate=20.0):
+        """Send commands at rate while the pose moves dx per command along x."""
+        outs, t, x = [], t0, x0
+        for cmd in cmds:
+            t += 1 / rate
+            x += dx
+            g.on_pose(t, GOOD, (x, 0.0))
+            g.on_cloud(t)
+            outs.append(g.on_cmd(t, cmd))
+        return outs, t, x
+
+    def test_reverse_uses_the_mirrored_slowest_step(self):
+        g = gate(**self.S)
+        outs, _, _ = self.run_cmds(g, [(-0.15, 0.0)] * 5)
+        self.assertTrue(all(abs(v + 0.15) < 1e-9 for v, _ in outs), outs)
+
+    def test_reverse_never_reaches_the_fast_step(self):
+        g = gate(**dict(self.S, max_reverse_velocity=0.0))   # even with no speed cap
+        outs, _, _ = self.run_cmds(g, [(-0.8, 0.0)] * 40)     # 2 s asking for fast reverse
+        self.assertTrue(all(-0.49 - 1e-9 <= v < 0 for v, _ in outs), outs)
+
+    def test_slow_reverse_request_is_raised_out_of_the_gap(self):
+        g = gate(**self.S)
+        (v, _), = self.run_cmds(g, [(-0.05, 0.0)])[0]
+        self.assertAlmostEqual(v, -0.11)
+
+    def test_reverse_keeps_the_arc(self):
+        g = gate(**self.S)
+        outs, _, _ = self.run_cmds(g, [(-0.15, 0.075)] * 5)
+        self.assertTrue(all(abs(w / v + 0.5) < 1e-9 for v, w in outs), outs)
+
+    def test_stops_after_reversing_the_distance_limit(self):
+        g = gate(**self.S)
+        outs, t, x = self.run_cmds(g, [(-0.15, 0.0)] * 30, dx=-0.02)   # 0.6 m back
+        self.assertLess(outs[20][0], 0)                                  # 0.42 m: still reversing
+        self.assertEqual(outs[-1], ZERO)                                 # past 0.5 m: stopped
+        self.assertIn("no rear camera", g.problem(t))
+        outs, t, x = self.run_cmds(g, [(-0.15, 0.0)] * 5, t, x)         # still asking: still stopped
+        self.assertTrue(all(o == ZERO for o in outs))
+        outs, _, _ = self.run_cmds(g, [(0.3, 0.0)] * 10, t, x)           # forwards again: allowed
+        self.assertGreater(outs[-1][0], 0)
+
+    def test_time_limit_without_a_position(self):
+        g = gate(**self.S)
+        t = 0.0
+        out = None
+        while t < 5.2:
+            t += 0.05
+            keep_fresh(g, t)                     # pose without a position
+            out = g.on_cmd(t, (-0.15, 0.0))
+        self.assertEqual(out, ZERO)
+
+    def test_each_reverse_gets_a_fresh_budget(self):
+        g = gate(**self.S)
+        _, t, x = self.run_cmds(g, [(-0.15, 0.0)] * 15, dx=-0.02)      # 0.3 m back
+        _, t, x = self.run_cmds(g, [(0.3, 0.0)] * 10, t, x)              # drive forwards
+        outs, _, _ = self.run_cmds(g, [(-0.15, 0.0)] * 15, t, x, dx=-0.02)  # another 0.3 m back
+        self.assertLess(outs[-1][0], 0)
 
 
 class TestSteeringFilter(unittest.TestCase):

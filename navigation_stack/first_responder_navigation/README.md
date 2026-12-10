@@ -1,11 +1,12 @@
 # first_responder_navigation (ROS 2 Humble and Foxy)
 
-The navigation package that runs on the car. It configures Nav2 for a car that can't turn on the spot. Planned routes are forward-only; the car reverses only to recover (see [Reversing](#reversing)). It adds three small nodes:
+The navigation package that runs on the car. It configures Nav2 for a car that can't turn on the spot. On Foxy, planned routes may include short reverse sections when that is clearly shorter. The car has no rear camera, so reversing is slow, short and only into space that has been seen (see [Reversing](#reversing)). It adds these nodes:
 
 | Node | What it does |
 | --- | --- |
 | `cost_service` | Serves `navigation/estimate_travel_time` ([EstimateTravelTime](../../first_responder_interfaces/srv/EstimateTravelTime.srv)). See [How travel time is estimated](#how-travel-time-is-estimated). It never touches the active goal. |
 | `keepout_mask` | Publishes the mask for Nav2's keep-out filter. It works out the start zone from the first pose inside exactly one zone, the same rule as the Mission Controller. Every other zone is keep-out until a valid `perception/exit_clue` for this run arrives, then only that zone is lifted. |
+| `path_follower` | Foxy, `reversing.planned`: drives routes with forward **and** reverse sections, in place of controller_server's RPP, which can't reverse. See [Reversing](#reversing). |
 | `localisation_watchdog` | The last gate before the car. It sends zero velocity when the pose is uncertain or stale, when the camera point cloud is stale (Humble's Collision Monitor ignores stale data rather than stopping), or when commands stop arriving mid-drive (the car driver holds the last command). On Foxy it also smooths commands and runs the stop box ([below](#foxy-the-cars-jetson-nav2-047)). Nav2 then fails the goal. |
 
 Velocity chain:
@@ -58,13 +59,45 @@ ros2 launch first_responder_navigation navigation.launch.py arena_zones:=$HOME/a
 
 ## Reversing
 
-The car reverses **only to recover**. Planned routes stay forward-only (Dubins), because Foxy's controller cannot drive reverse sections of a path: it would drive them forwards.
+The car reverses as fast as it drives forwards, but it has **no rear camera**. Everything below follows from that.
+
+### Planned reverse routes (Foxy, `reversing.planned: true`)
+
+- **Planner:** Smac plans Reeds-Shepp routes (forward and reverse) instead of forward-only Dubins. Reversing costs `reversing.penalty` (3.0) times as much as driving forwards, so the planner only reverses when it clearly saves distance. A typical case is backing out of a spot near a wall instead of driving a long loop. Path smoothing is off, because Foxy's smoother loses each pose's heading, and the heading is what marks a reverse section.
+- **Follower:** Foxy's RPP can't reverse; it would drive a reverse section forwards. So the behaviour tree sends `FollowPath` to `path_follower` (`server_name="follow_path_reversing"`, added at launch). `controller_server` keeps running for the local costmap. The follower:
+  - splits the route where its direction changes;
+  - follows each section with pure pursuit, using a lookahead point ahead of the car or behind it;
+  - at each change of direction, stops for `cusp_pause` (0.5 s), then drives the next section.
+
+  It publishes `/lookahead_point` like RPP does. Its lookahead, speeds, goal tolerances and progress limits are copied from `FollowPath` and the checkers, so there's one place to tune them.
+- **Reverse section limits:**
+  - Reverse sections are driven at `backup_speed` (the watchdog then uses the slowest reverse throttle step).
+  - A route that reverses more than `reversing.max_section` (1.0 m) in one go is refused.
+  - A replanned route that would flip direction mid-section is skipped, so the car finishes the section it's on instead of stop-going. A new goal is always taken.
+- **Blind collision check:** before every command, the follower checks the arc it is about to drive, with the whole footprint:
+  - against the local costmap's lethal cells;
+  - when reversing, also against the **global** costmap, where unknown counts as blocked. Foxy's local costmap counts unknown space as free.
+
+  If the arc is blocked, the follower stops and fails the goal, and the behaviour tree recovers and replans. With no costmap yet, it won't reverse at all. The planner already avoids unknown space (`allow_unknown: false`), so this catches anything that changed since planning.
+- **`reversing.planned: false`:** routes go back to forward-only with RPP; only the BackUp recovery reverses.
+- **Humble:** routes stay forward-only (launch warns). Humble's RPP could reverse (`allow_reversing`), but that isn't set up.
+
+### Recovery (both versions)
 
 - **When:** a goal fails (no path, or the car is stuck). The behaviour tree clears the costmaps, waits 2 s, backs up **0.4 m** straight at 0.15 m/s, then replans. It does this once per goal, then fails the goal back to the Mission Controller.
 - **Limits:** the speed is capped by `speeds.backup_speed` and the distance by `speeds.max_backup_distance` (0.5 m). Launch checks both, and checks that the distance has the right sign for the ROS version.
-- **Safety behind the car:** the camera can't see behind, so BackUp stops early if the local costmap shows a collision. The local costmap now includes Mapping's `/map`, so it knows the walls and obstacles behind the car. Space that was never mapped counts as free there. The car usually backs into the area it just drove through.
-- **Stop box:** it blocks forward motion only. Backing away from an obstacle in front, the usual reason to reverse, is allowed. A bad pose, a stale camera or missing commands still stop the car in either direction.
-- **Travel-time estimates are unchanged:** they still assume forward-only driving, so goals the car could only reach by reversing are still reported as `UNREACHABLE`.
+- **Safety behind the car:** BackUp stops early if the local costmap shows a collision. The local costmap includes Mapping's `/map`, so it knows the walls and obstacles behind the car.
+
+### Watchdog backstop (any reversing)
+
+- **Throttle:** reverse uses the same throttle steps as forward, mirrored, but the watchdog only ever uses the **slowest** reverse step, capped at `backup_speed`. Going between forward and reverse always stops first.
+- **Distance:** once the car has reversed `derived.max_reverse_distance` in one go (the longer of BackUp and `reversing.max_section`, plus 0.1 m), measured on the localisation pose, the watchdog stops it until the controller drives forwards again. Without a pose position the limit is `max_reverse_time`. This matters on Foxy, where BackUp never times out.
+- **Stop box:** it blocks forward motion only. Backing away from an obstacle in front is allowed. A bad pose, a stale camera or missing commands still stop the car in either direction.
+
+### Not changed yet
+
+- **Travel-time estimates** (`cost_service`) and the approach check still assume forward-only driving. Goals the car could reach by reversing may still be reported as `UNREACHABLE`, and times for routes that reverse are overestimates. Both are on the cautious side.
+- **The `hybrid_astar` prototype** is still forward-only.
 
 ## Config
 

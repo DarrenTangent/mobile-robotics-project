@@ -320,6 +320,11 @@ localisation_watchdog:
     # Fewer needless stops:
     pose_grace: 0.3               # s a too-uncertain pose may last before stopping (stale/malformed: at once)
     resume_delay: 0.3             # s all-clear after any safety stop before moving again (no stop-go-stop)
+    # Reversing is blind (no rear camera): slowest reverse throttle step, capped at backup_speed,
+    # and stopped after max_reverse_distance (measured on the pose) or max_reverse_time in one go.
+    max_reverse_velocity: "${speeds.backup_speed}"
+    max_reverse_distance: "${derived.max_reverse_distance}"   # longest BackUp / planned reverse + 0.1 m
+    max_reverse_time: "${derived.max_reverse_time}"
     stop_box_enabled: false
     stop_box: "${derived.stop_polygon}"    # same polygon as collision_monitor's PolygonStop
     stop_max_points: 3            # stop when more points than this are inside (same rule as Humble)

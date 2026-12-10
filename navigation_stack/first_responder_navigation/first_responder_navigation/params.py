@@ -86,7 +86,21 @@ def derive(robot: dict, namespace: str = "") -> dict:
         "max_decel": [-float(s["max_decel"]), 0.0, -round(s["max_decel"] / v["minimum_turning_radius"], 4)],
         "filter_info_topic": ns_topic(namespace, "costmap_filter_info"),
         "mask_topic": ns_topic(namespace, "keepout_filter_mask"),
+        # Backstop for blind reversing when the pose has no position: the longest BackUp at
+        # backup_speed, plus half again.
+        "max_reverse_distance": round(_max_reverse(robot) + 0.1, 4),
+        "max_reverse_time": round(1.5 * (_max_reverse(robot) + 0.1) / s["backup_speed"], 2),
     }
+
+
+def reversing_planned(robot: dict) -> bool:
+    return bool(robot.get("reversing", {}).get("planned", False))
+
+
+def _max_reverse(robot: dict) -> float:
+    """Longest reverse in one go: the BackUp recovery, or a planned reverse section."""
+    s = robot["speeds"]["max_backup_distance"]
+    return max(s, robot["reversing"]["max_section"]) if reversing_planned(robot) else s
 
 
 # --------------------------------------------------------------------------- substitution
@@ -192,8 +206,21 @@ def validate(params: dict, robot: dict, start_zone: str, zones: dict) -> list[st
     elif v.get("turning_radius_margin", 1.0) < 1.1:
         warnings.append("vehicle.turning_radius_margin < 1.1: the controller has little steering left "
                         "to correct errors on the tightest planned turns")
-    if smac["motion_model_for_search"] != "DUBIN":
-        errors.append("planner must use DUBIN (forward only): the camera cannot see behind the car")
+    follower = params.get("path_follower")
+    if smac["motion_model_for_search"] == "REEDS_SHEPP":
+        if not (reversing_planned(robot) and follower):
+            errors.append("planner may plan reverse (REEDS_SHEPP) only with reversing.planned on Foxy, where "
+                          "path_follower drives it: RPP would drive reverse sections forwards")
+        if smac.get("smooth_path", False):
+            errors.append("smooth_path must be off with REEDS_SHEPP: Foxy's smoother loses the headings "
+                          "that mark reverse sections")
+        if smac["reverse_penalty"] < 2.0:
+            errors.append("reversing.penalty must be >= 2: reverse (blind) only when it clearly saves distance")
+        if follower and follower["ros__parameters"]["max_reverse_section"] > 2 * robot["speeds"]["max_backup_distance"] + 1.0:
+            warnings.append("reversing.max_section is long for a car with no rear camera")
+    elif smac["motion_model_for_search"] != "DUBIN":
+        errors.append("planner must use DUBIN (forward only) or REEDS_SHEPP with reversing.planned: "
+                      "the car cannot turn on the spot")
     if smac["allow_unknown"] or not gcm["track_unknown_space"]:
         errors.append("unknown space must not be free: allow_unknown false, track_unknown_space true")
     if rpp.get("allow_reversing", False):  # Foxy's RPP has no such option and never reverses
@@ -210,6 +237,10 @@ def validate(params: dict, robot: dict, start_zone: str, zones: dict) -> list[st
     steps = [b for b in s.get("throttle_steps", [0.0]) if b > 0]
     if steps and steps != sorted(set(steps)):
         errors.append("speeds.throttle_steps must be ascending (m/s); [0.0] for a driver with continuous speeds")
+    elif steps and not steps[0] <= s["backup_speed"] < (steps[1] if len(steps) > 1 else float("inf")):
+        warnings.append(f"speeds.backup_speed {s['backup_speed']} is outside the slowest throttle step "
+                        f"({steps[0]}-{steps[1] if len(steps) > 1 else 'up'} m/s): the watchdog reverses "
+                        "at the slowest step anyway")
 
     if start_zone and start_zone not in ZONE_COLOURS:
         errors.append(f"start_zone must be empty (infer from pose) or one of {ZONE_COLOURS}, got {start_zone!r}")
@@ -320,11 +351,45 @@ def build_params(nav2: dict, robot: dict, zones_file: dict, *, start_zone: str =
         watchdog.update({"smooth": True, "stop_box_enabled": True, "cmd_in_topic": "cmd_vel_nav"})
         lifecycle = _get(params, "lifecycle_manager_navigation.ros__parameters")
         lifecycle["node_names"] = [n for n in lifecycle["node_names"] if n not in OWN_FILTER_NODES]
+    follower = params.get("path_follower")
+    if distro == "foxy" and reversing_planned(robot):
+        smac = _get(params, "planner_server.ros__parameters.GridBased")
+        smac.update({"motion_model_for_search": "REEDS_SHEPP", "smooth_path": False,
+                     "reverse_penalty": float(robot["reversing"]["penalty"])})
+        goal = _get(params, "controller_server.ros__parameters.general_goal_checker")
+        progress = _get(params, "controller_server.ros__parameters.progress_checker")
+        follower["ros__parameters"].update({   # one source of truth with the forward controller
+            "lookahead": float(rpp["lookahead_dist"]),
+            "slow_radius": float(rpp["regulated_linear_scaling_min_radius"]),
+            "slow_speed": float(rpp["regulated_linear_scaling_min_speed"]),
+            "min_approach_speed": float(rpp["min_approach_linear_velocity"]),
+            "xy_goal_tolerance": float(goal["xy_goal_tolerance"]),
+            "yaw_goal_tolerance": float(goal["yaw_goal_tolerance"]),
+            "progress_radius": float(progress["required_movement_radius"]),
+            "progress_time": float(progress["movement_time_allowance"]),
+        })
+    else:
+        params.pop("path_follower", None)   # forward-only: controller_server's RPP drives
+    if distro != "foxy" and reversing_planned(robot):
+        extra_warnings = ["reversing.planned is Foxy-only (path_follower): Humble routes stay forward-only"]
+    else:
+        extra_warnings = []
     if distro == "foxy":
         _get(params, "keepout_mask.ros__parameters").update(
             {"match_map_topic": robot["topics"]["map"], "free_value": -1})
-    warnings = validate(params, robot, start_zone, zones)
+    warnings = validate(params, robot, start_zone, zones) + extra_warnings
     return params, warnings
+
+
+FOLLOWER_ACTION = "follow_path_reversing"
+
+
+def bt_with_follower(xml_text: str, server: str = FOLLOWER_ACTION) -> str:
+    """The behaviour tree with every FollowPath sent to path_follower (server_name)."""
+    import re
+    if "<FollowPath" not in xml_text:
+        raise ParamError("behaviour tree has no FollowPath to send to path_follower")
+    return re.sub(r"<FollowPath(?![^>]*server_name)", f'<FollowPath server_name="{server}"', xml_text)
 
 
 def wrap_namespace(params: dict, namespace: str) -> dict:

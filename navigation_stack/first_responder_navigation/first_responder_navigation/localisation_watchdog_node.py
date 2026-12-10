@@ -47,6 +47,9 @@ class LocalisationWatchdog(Node):
             ("steering_time_constant", 0.0),
             ("pose_grace", 0.0),
             ("resume_delay", 0.0),
+            ("max_reverse_velocity", 0.0),    # blind reversing (no rear camera); 0 = no limit
+            ("max_reverse_distance", 0.0),
+            ("max_reverse_time", 0.0),
             ("stop_box_enabled", False),
             ("stop_box", [0.0]),
             ("stop_max_points", 3),
@@ -73,6 +76,8 @@ class LocalisationWatchdog(Node):
             step_up_delay=p["step_up_delay"], step_hysteresis=p["step_hysteresis"],
             steering_time_constant=p["steering_time_constant"] if p["smooth"] else 0.0,
             pose_grace=p["pose_grace"], resume_delay=p["resume_delay"],
+            max_reverse_velocity=p["max_reverse_velocity"] if p["smooth"] else 0.0,
+            max_reverse_distance=p["max_reverse_distance"], max_reverse_time=p["max_reverse_time"],
             stop_box=stop_box, stop_max_points=p["stop_max_points"],
             stop_min_height=p["stop_min_height"], stop_max_height=p["stop_max_height"],
             stop_bumper_x=p["stop_bumper_x"], stop_latency=p["stop_latency"], stop_decel=p["stop_decel"],
@@ -107,13 +112,16 @@ class LocalisationWatchdog(Node):
             + (f" (throttle steps at {g.speed_steps} m/s, up every {g.step_up_delay:g} s)" if g.speed_steps else "")
             + (f", steering filter {g.steering_time_constant:g} s" if g.steering_time_constant > 0 else "")
             + f", stop box {'on' if stop_box else 'off'}"
-            + f", pose grace {g.pose_grace:g} s, resume after {g.resume_delay:g} s")
+            + f", pose grace {g.pose_grace:g} s, resume after {g.resume_delay:g} s"
+            + (f", reverse at most {g.max_reverse_distance:g} m / {g.max_reverse_time:g} s"
+               if g.max_reverse_distance > 0 or g.max_reverse_time > 0 else ""))
 
     def _now(self) -> float:
         return self.get_clock().now().nanoseconds * 1e-9
 
     def _on_pose(self, msg: PoseWithCovarianceStamped):
-        self.gate.on_pose(self._now(), list(msg.pose.covariance))
+        pos = msg.pose.pose.position
+        self.gate.on_pose(self._now(), list(msg.pose.covariance), (pos.x, pos.y))
 
     def _on_cloud(self, msg):
         if self.tf_buffer is None:

@@ -11,7 +11,7 @@ PKG = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(PKG))
 
 from first_responder_navigation.params import (  # noqa: E402
-    HUMBLE_ONLY, ParamError, build_params, check_bt_xml, load_yaml)
+    HUMBLE_ONLY, ParamError, bt_with_follower, build_params, check_bt_xml, load_yaml)
 from first_responder_navigation.zones import KEEPOUT, bounds_from_params, keepout_mask_on_grid  # noqa: E402
 
 NAV2 = load_yaml(PKG / "config" / "nav2_params.yaml")
@@ -22,8 +22,15 @@ BT_FOXY = PKG / "behavior_trees" / "navigate_no_spin_foxy.xml"
 BT_HUMBLE = PKG / "behavior_trees" / "navigate_no_spin.xml"
 
 
-def build(foxy=None, **kw):
-    return build_params(NAV2, ROBOT, ZONES, bt_xml=str(BT_FOXY), distro="foxy", nav2_foxy=foxy or FOXY, **kw)
+def build(foxy=None, robot=None, **kw):
+    return build_params(NAV2, robot or ROBOT, ZONES, bt_xml=str(BT_FOXY), distro="foxy", nav2_foxy=foxy or FOXY,
+                        **kw)
+
+
+def forward_only():
+    robot = copy.deepcopy(ROBOT)
+    robot["reversing"]["planned"] = False
+    return robot
 
 
 def _walk(obj):
@@ -83,7 +90,11 @@ class TestFoxyParams(unittest.TestCase):
         bad = copy.deepcopy(FOXY)
         bad["planner_server"]["ros__parameters"]["GridBased"]["motion_model_for_search"] = "REEDS_SHEPP"
         with self.assertRaises(ParamError):
-            build(foxy=bad)
+            build(foxy=bad, robot=forward_only())   # reverse planning without the follower
+        robot = copy.deepcopy(ROBOT)
+        robot["reversing"]["penalty"] = 1.0
+        with self.assertRaises(ParamError):
+            build(robot=robot)                       # reversing must cost more than driving forwards
         bad = copy.deepcopy(FOXY)
         bad["recoveries_server"]["ros__parameters"]["recovery_plugins"] = ["spin", "back_up"]
         bad["recoveries_server"]["ros__parameters"]["spin"] = {"plugin": "nav2_recoveries/Spin"}
@@ -126,9 +137,39 @@ class TestBackUpDirection(unittest.TestCase):
             self.assertEqual(lcm["plugins"][0], "static_layer")
             self.assertEqual(lcm["static_layer"]["map_topic"], ROBOT["topics"]["map"])
 
-    def test_planned_routes_stay_forward_only(self):
-        params, _ = build()
+    def test_forward_only_when_reversing_is_off(self):
+        params, _ = build(robot=forward_only())
         self.assertEqual(params["planner_server"]["ros__parameters"]["GridBased"]["motion_model_for_search"], "DUBIN")
+        self.assertNotIn("path_follower", params)
+        self.assertEqual(params["localisation_watchdog"]["ros__parameters"]["max_reverse_distance"],
+                         ROBOT["speeds"]["max_backup_distance"] + 0.1)
+
+    def test_planned_reversing(self):
+        params, _ = build()
+        smac = params["planner_server"]["ros__parameters"]["GridBased"]
+        self.assertEqual((smac["motion_model_for_search"], smac["smooth_path"], smac["reverse_penalty"]),
+                         ("REEDS_SHEPP", False, float(ROBOT["reversing"]["penalty"])))
+        f = params["path_follower"]["ros__parameters"]
+        rpp = params["controller_server"]["ros__parameters"]["FollowPath"]
+        self.assertEqual(f["lookahead"], rpp["lookahead_dist"])
+        self.assertEqual(f["reverse_speed"], ROBOT["speeds"]["backup_speed"])
+        self.assertEqual(f["max_reverse_section"], ROBOT["reversing"]["max_section"])
+        self.assertTrue(all(isinstance(v, (float, str)) for v in f.values() if not isinstance(v, bool)))
+        w = params["localisation_watchdog"]["ros__parameters"]
+        self.assertGreater(w["max_reverse_distance"], f["max_reverse_section"])  # watchdog is the backstop
+
+    def test_humble_stays_forward_only(self):
+        params, warnings = build_params(NAV2, ROBOT, ZONES, bt_xml=str(BT_HUMBLE))
+        self.assertEqual(params["planner_server"]["ros__parameters"]["GridBased"]["motion_model_for_search"], "DUBIN")
+        self.assertNotIn("path_follower", params)
+        self.assertTrue(any("Foxy-only" in w for w in warnings))
+
+    def test_tree_sends_followpath_to_the_follower(self):
+        xml = bt_with_follower(BT_FOXY.read_text())
+        self.assertIn('<FollowPath server_name="follow_path_reversing" path="{path}"', xml)
+        self.assertEqual(bt_with_follower(xml), xml)   # applied once only
+        with self.assertRaises(ParamError):
+            bt_with_follower("<root/>")
 
     def test_wrong_sign_rejected(self):
         with self.assertRaises(ParamError):
