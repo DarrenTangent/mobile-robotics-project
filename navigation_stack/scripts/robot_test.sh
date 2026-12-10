@@ -48,6 +48,8 @@
 #   CAR_DOMAIN=           ROS_DOMAIN_ID of the car (default: unset = 0, as car_control's launch)
 #   CAR_WS=~/ros2_ws      workspace with car_control, zed_wrapper, micro_ros_agent (also /root/ros2_ws, /home/*/ros2_ws)
 #   SERIAL_DEV=/dev/ttyACM0  ZED_MODEL=zed2  ZED_WAIT=180 (s for the ZED to start)
+#   CAMERA_X=0.30 CAMERA_Z=0.10   where the ZED sits from base_link (rear axle centre), m: ahead, up.
+#                         Used only if nothing links the ZED's frame to base_link (MEASURE them).
 #   PLANNING_WS=/opt/team/planning_test_ws   the workspace to use (as planning_test.sh)
 # Results: ~/robot_test_results/<date-time>/
 
@@ -65,6 +67,7 @@ CMD_TOPIC="${CMD_TOPIC:-cmd_vel}"
 DRILL_TIMEOUT="${DRILL_TIMEOUT:-90}"
 SERIAL_DEV="${SERIAL_DEV:-/dev/ttyACM0}"
 ZED_MODEL="${ZED_MODEL:-zed2}"
+CAMERA_X="${CAMERA_X:-0.30}"; CAMERA_Z="${CAMERA_Z:-0.10}"
 ZED_WAIT="${ZED_WAIT:-180}"   # s for the ZED to publish odometry (object detection makes it slow)
 POSE_SOURCE=odom   # "tf" when the ZED publishes map -> odom itself
 
@@ -163,7 +166,7 @@ inside_track() {  # inside_track x y
 }
 
 # ---------------------------------------------------------------------- processes
-LOC=""; NAV=""
+LOC=""; NAV=""; BASE_TF=""
 OURS="first_responder_navigation/lib/first_responder_navigation/odom_localisation|launch first_responder_navigation navigation.launch.py"
 
 zero_cmd() {  # send zero velocity for ~3 s (car_control keeps the last command otherwise)
@@ -182,12 +185,13 @@ stop_group() {  # stop_group <pid>: INT, then TERM, then KILL the whole process 
 }
 
 stop_all() {
-    [ -z "$NAV$LOC" ] && return 0
+    [ -z "$NAV$LOC$BASE_TF" ] && return 0
     echo "  stopping: zero velocity, navigation, localisation ..."
     zero_cmd &
     local z=$!
     stop_group "$NAV"; NAV=""
     stop_group "$LOC"; LOC=""
+    stop_group "$BASE_TF"; BASE_TF=""
     wait "$z" 2>/dev/null
     zero_cmd
     echo "  stopped (logs: $OUT)"
@@ -253,6 +257,42 @@ start_car_part() {  # start_car_part <name> <command...>: own process group, log
     echo "  started $name (log: $OUT/$name.log)"
 }
 
+odom_child_frame() {  # child_frame_id of one odometry message (the ZED's base frame)
+    timeout 15 python3 - "$ODOM_TOPIC" <<'PY'
+import sys, rclpy
+from nav_msgs.msg import Odometry
+from rclpy.qos import qos_profile_sensor_data
+rclpy.init()
+n = rclpy.create_node("robot_test_frame_probe")
+got = []
+n.create_subscription(Odometry, sys.argv[1], got.append, qos_profile_sensor_data)
+while not got:
+    rclpy.spin_once(n, timeout_sec=0.5)
+print(got[0].child_frame_id)
+PY
+}
+
+tf_exists() {  # tf_exists <parent> <child>
+    timeout 6 ros2 run tf2_ros tf2_echo "$1" "$2" 2>/dev/null | grep -q "Translation"
+}
+
+ensure_base_link() {  # navigation needs base_link; the ZED's base frame may be zed_camera_link
+    if tf_exists odom base_link; then pass "TF odom -> base_link"; return 0; fi
+    local cam; cam="$(odom_child_frame)"
+    [ -n "$cam" ] || { fail "no message on $ODOM_TOPIC to read the ZED's frame from"; return 1; }
+    if [ "$cam" = base_link ]; then fail "odometry says base_link but TF has no odom -> base_link (ZED publish_tf off?)"; return 1; fi
+    # base_link is CAMERA_X behind and CAMERA_Z below the camera (camera level, facing forward).
+    setsid ros2 run tf2_ros static_transform_publisher "-$CAMERA_X" 0 "-$CAMERA_Z" 0 0 0 "$cam" base_link \
+        > "$OUT/base_link_tf.log" 2>&1 &
+    BASE_TF=$!
+    sleep 3
+    if tf_exists odom base_link; then
+        note "linked the ZED's $cam to base_link: camera ${CAMERA_X} m ahead, ${CAMERA_Z} m up (CAMERA_X/CAMERA_Z: measure them)"
+    else
+        fail "could not link $cam to base_link (log: $OUT/base_link_tf.log)"; return 1
+    fi
+}
+
 ensure_car() {
     say "The car's software (ROS_DOMAIN_ID=${ROS_DOMAIN_ID:-0}, car workspace: ${CAR_WS:-none found})"
     ros2 daemon stop >/dev/null 2>&1; ros2 daemon start >/dev/null 2>&1   # fresh topic cache on this domain
@@ -294,6 +334,7 @@ ensure_car() {
     has_topic "$CLOUD_TOPIC" && pass "point cloud $CLOUD_TOPIC" \
         || { fail "no $CLOUD_TOPIC (CLOUD_TOPIC=...)"; return 1; }
     has_topic /mission/manual_control && note "/mission/manual_control exists: someone publishes it; car_control ignores cmd_vel while it is true"
+    ensure_base_link || return 1
     # 4. Who owns map -> odom? The ZED wrapper publishes it by default (publish_map_tf).
     if timeout 6 ros2 run tf2_ros tf2_echo map odom 2>/dev/null | grep -q "Translation"; then
         POSE_SOURCE=tf
