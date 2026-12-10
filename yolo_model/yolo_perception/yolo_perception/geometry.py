@@ -75,3 +75,10 @@ def make_transform(translation: Sequence[float], quaternion: Sequence[float]) ->
 def apply(T: np.ndarray, p: np.ndarray) -> np.ndarray:
     """4x4 transform applied to one 3D point."""
     return T[:3, :3] @ p + T[:3, 3]
+
+
+def range_bearing(p_base: np.ndarray) -> Tuple[float, float]:
+    """Point in the robot frame (base_link: x forward, y left, z up) -> (range, bearing) on the floor
+    plane, as Localisation's EKF expects: range in metres from base_link, bearing in radians,
+    positive to the left. Height is ignored (the EKF is 2D)."""
+    return float(np.hypot(p_base[0], p_base[1])), float(np.arctan2(p_base[1], p_base[0]))

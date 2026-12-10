@@ -2,7 +2,7 @@
 
 **Owner:** Koko
 
-ROS 2 node that runs the YOLO model on the ZED 2 camera and publishes the two perception contracts: where each standee is on the map, and the exit colour read from the star.
+ROS 2 node that runs the YOLO model on the ZED 2 camera. It publishes where each standee is on the map, the exit colour read from the star, and the coloured floor sheets (corner exits): for Mapping during premapping, and as landmarks for Localisation.
 
 **Status:** built and tested on a laptop (ROS 2 Jazzy in WSL, plus real ZED recordings without ROS). **Not yet run on the car** (ROS 2 Foxy on the Jetson), with the real ZED wrapper or with real localisation.
 
@@ -12,9 +12,25 @@ ROS 2 node that runs the YOLO model on the ZED 2 camera and publishes the two pe
 | --- | --- | --- | --- |
 | `perception/standee_detections` | `first_responder_interfaces/StandeeDetection` | Every processed frame, one message per card seen | `header.stamp` = image capture time, `header.frame_id` = `map`, `x`, `y` in metres, `target_class` |
 | `perception/exit_clue` | `first_responder_interfaces/ExitClue` | **Once per run**, when the star colour is decided | `stamp` = capture time of the deciding frame, `color` (RED 1, BLUE 2, GREEN 3, YELLOW 4) |
+| `perception/sheet_detections` | `first_responder_interfaces/SheetDetection` (in the contracts PR) | Every processed frame, one message per sheet colour seen | `header.stamp` = capture time, `header.frame_id` = `odom`, `x`, `y` in metres, `color` (1–4 as ExitClue), `confidence` |
+| `sensor/landmark_observations` | `std_msgs/Float32MultiArray` | Every processed frame in which a sheet is seen | Flat `[id, range_m, bearing_rad, ...]` from `base_link`, bearing positive to the left, `id` = sheet colour 1–4. This is the format Localisation's EKF already reads |
 | `perception/debug_image` | `sensor_msgs/Image` | Only with `debug_image:=true` | Camera image with boxes, class, confidence and range, for `rqt_image_view` |
 
-Both contract topics: reliable, volatile, keep last 10, as in the [shared contracts](../../first_responder_interfaces/README.md).
+The contract topics are reliable, volatile, keep last 10, as in the [shared contracts](../../first_responder_interfaces/README.md). The landmark topic keeps the last 5 and works with Localisation's best-effort subscriber.
+
+### Floor sheets (corner exits)
+
+Each `floor_square` box with confidence at least 0.5 goes through the same steps:
+
+1. Read its colour with the floor preset of the colour reader. If the colour can't be read, the box is not reported.
+2. Take the median depth in its centre and turn it into a 3D point in the camera frame.
+3. Turn that point into:
+   - **for Mapping:** x, y in `odom` (`sheet_frame`), since the map does not exist while premapping;
+   - **for Localisation:** range and bearing from `base_link` (`base_frame`), the measurement its EKF uses to correct the car's position against the four known sheet positions.
+
+Each output is skipped on its own when its transform is missing, so one missing TF link does not block the other. Each colour is reported once per frame (the most confident box), and nothing beyond 3 m (`sheet_max_range_m`) is reported.
+
+The exit colour still comes **only** from the star (`perception/exit_clue`). A sheet detection says where a corner square is, not which one is the exit.
 
 ### Standee detections
 
@@ -29,7 +45,7 @@ The class is the model's class (`SAFE` 1, `INJURED` 2, `HOSTAGE` 3, `THREAT` 4) 
 A card is **not** published at all if any of these hold, so there is never a guessed position:
 - there is no depth image, no camera info, or no `map` transform at that time;
 - under 30% of the central area has valid depth (for example closer than about 0.5 m, or too blurred);
-- it is more than 6 m away (`max_range_m`, to be set from the test recording).
+- it is more than 3 m away (`max_range_m`, the same as Mapping's `yolo_range_m`; recheck on the test recording).
 
 The same card is published again in every frame where it is seen. Merging repeated sightings into one standee is the controller's job (contract: "repeated sightings are allowed").
 
@@ -48,7 +64,7 @@ Before each run the vote must start empty, otherwise a star seen during a previo
 | From | What | Notes |
 | --- | --- | --- |
 | ZED wrapper | Left colour image, depth registered to it (32FC1 metres), camera info | Default names `/zed/zed_node/rgb/image_rect_color`, `/zed/zed_node/depth/depth_registered`, `/zed/zed_node/rgb/camera_info`. **Check them on the car** with `ros2 topic list` and set them in [config/perception.yaml](config/perception.yaml). Colour and depth must carry the same stamps (they do in the ZED wrapper). |
-| Localisation (Maryse) | TF `map → odom → base_link` | Looked up at the image capture time, with a 0.1 s wait. |
+| Localisation (Maryse) | TF `map → odom → base_link` | Looked up at the image capture time, with a 0.1 s wait. Standees need `map`, sheets for Mapping need `odom`, landmarks for Localisation need `base_link`. Her EKF already broadcasts `map → odom` (`tf_mode: map_to_odom`). |
 | Whoever owns the robot description | TF `base_link → zed_camera_link` (camera mounting position) | The ZED wrapper publishes its own frames below `zed_camera_link`. **Owner to be agreed.** Without this transform no standee is published. |
 | Mission Control (Ryan) | `mission/status` with `run_id` and `state` | Optional. Resets the star vote per run. |
 
@@ -89,7 +105,7 @@ The design rule matches the mapping package: only `perception_node.py` imports `
 | [star_colour.py](yolo_perception/star_colour.py) | Star and floor-sheet colour reader, and the vote |
 | [image_conv.py](yolo_perception/image_conv.py) | `sensor_msgs/Image` ↔ numpy without `cv_bridge`, and the debug overlay |
 
-`core.py` also reads the colour and position of the floor sheets for Mapping. Nothing publishes them yet: the topic still needs agreeing with Kiran in a contracts PR.
+`perception/sheet_detections` needs `SheetDetection` in `first_responder_interfaces`, which is agreed with Kiran and added in a contracts PR. Until that is merged, the node logs a warning and still sends landmarks to Localisation.
 
 ## Tests
 
@@ -98,23 +114,25 @@ The design rule matches the mapping package: only `perception_node.py` imports `
 cd yolo_model/yolo_perception && python3 -m pytest test -q
 ```
 
-The suite has 29 tests, all passing on ROS 2 Jazzy (Ubuntu 24.04, WSL).
+The suite has 34 tests, all passing on ROS 2 Jazzy (Ubuntu 24.04, WSL), against the latest `main` contracts plus the proposed `SheetDetection`. Without that message, 33 pass and the sheet test is skipped.
 
 | Test | Checks |
 | --- | --- |
 | `test_geometry.py` | Depth median ignores edges, NaN, inf and too-close values; the pinhole model; quaternions, including the camera optical frame |
-| `test_core.py` | A card at a known pixel and depth lands at the right `map` x, y; class thresholds; every "do not publish" case; depth at lower resolution; star decided exactly once, on the 5th reading; reset per run; floor sheet colour |
+| `test_core.py` | A card at a known pixel and depth lands at the right `map` x, y; class thresholds; every "do not publish" case; depth at lower resolution; star decided exactly once, on the 5th reading; reset per run; floor sheet colour, `odom` position, landmark range and bearing, one per colour, and the cases where a sheet is not reported |
 | `test_image_conv.py` | ZED `bgra8` with row padding, `rgb8`, depth `32FC1` and `16UC1` |
-| `test_node_ros.py` | The real node on a ROS graph, with a stand-in detector and fake ZED topics plus a static TF. Checks that `StandeeDetection` arrives in `map` at the right x, y, that a 0.4 `THREAT` arrives as `UNKNOWN`, and that one `ExitClue` RED arrives with its capture stamp, even after more frames. Skipped without ROS. |
+| `test_node_ros.py` | The real node on a ROS graph, with a stand-in detector and fake ZED topics plus a static TF. It uses a static TF chain `map → odom → base_link → camera`. Checks that `StandeeDetection` arrives in `map` at the right x, y, that a 0.4 `THREAT` arrives as `UNKNOWN`, that one `ExitClue` RED arrives with its capture stamp even after more frames, that the landmark message is `[2, range, bearing]` for a blue sheet, and that `SheetDetection` arrives in `odom` at the right x, y. Skipped without ROS. |
 
 [../scripts/check_node_on_svo.py](../scripts/check_node_on_svo.py) runs the same detector and core on recorded ZED clips, with real depth but no ROS. Positions are given relative to the camera, since recordings have no localisation. Results with `v2_synth` on four squash-court clips:
 - The exit was decided correctly within 0.5 s in all 3 clips with a star (RED, BLUE, RED), and there was no decision in the clip without one.
 - Cards were placed 0.5–5 m ahead, as filmed.
+- In two clips all four sheet colours were seen at 1–6 m, each at a consistent bearing. This fits a 6.4 × 9.7 m court; accuracy is not measured yet. With the 3 m limit only the nearer sightings are sent: most sheets were seen at 3.5–4.5 m.
 - Frames took about 45 ms on an RTX 3070.
 
 ## Not done yet
 
 - Run on the Jetson: speed with Foxy, a TensorRT export if it is too slow, and the ZED topic names.
 - Measure position error against taped positions, and set `max_range_m` (Mapping's `yolo_range_m`) from the test recording.
-- Floor sheet topic for Mapping (contracts PR with Kiran).
+- Merge the contracts PR that adds `SheetDetection` and documents the landmark topic.
+- Check on the car that red court lines are never reported as a RED sheet (use `debug_image:=true`). Localisation's EKF gate would reject an outlier, but Mapping's average would not.
 - A contract test with this real node in `first_responder_interfaces/test` (the shared README asks each provider for one).

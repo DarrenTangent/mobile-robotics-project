@@ -52,3 +52,10 @@ def test_optical_to_map_quaternion():
     R = quat_to_matrix(-0.5, 0.5, -0.5, 0.5)
     np.testing.assert_allclose(R @ [0, 0, 1], [1, 0, 0], atol=1e-12)   # forward -> map x
     np.testing.assert_allclose(R @ [1, 0, 0], [0, -1, 0], atol=1e-12)  # right -> map -y
+
+
+def test_range_bearing_positive_to_the_left():
+    from yolo_perception.geometry import range_bearing
+    r, b = range_bearing(np.array([3.0, 3.0, -0.2]))     # ahead and to the left; height ignored
+    assert r == pytest.approx(np.hypot(3, 3)) and b == pytest.approx(np.pi / 4)
+    assert range_bearing(np.array([2.0, -2.0, 0.0]))[1] == pytest.approx(-np.pi / 4)

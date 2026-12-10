@@ -120,7 +120,7 @@ A floor box is mostly wooden floor (hue 11–24, saturation around 100) and wall
 
 Distant sheets seen as thin, faded strips are the usual `UNKNOWN`. The squash court's red floor lines are not sheets: `floor_square` boxes near them can still be wrong, so test the full YOLO → reader chain on a recording before relying on it.
 
-**Not agreed yet:** no topic carries floor squares. A possible message, to be agreed with Kiran in a contracts PR: `perception/floor_squares` with `stamp`, `color` (ExitClue numbering) and `bearing`. It must not use `perception/exit_clue`, which Navigation acts on.
+**Published by the node:** `perception/sheet_detections` (colour and `odom` position, for Mapping; agreed with Kiran, `SheetDetection` added in a contracts PR) and `sensor/landmark_observations` (range and bearing from `base_link`, for Localisation). See [yolo_perception/README.md](yolo_perception/README.md#floor-sheets-corner-exits).
 
 ```powershell
 & $py scripts/eval_star_colour.py --cls floor_square boxes   # add --tune to re-search thresholds
@@ -222,7 +222,7 @@ Can start now:
 - [ ] Run the node on the Jetson: ZED topic names, speed (TensorRT export if needed), TF from Localisation and the camera mount.
 - [ ] Add a contract test with the real node to `first_responder_interfaces/test` (contracts PR).
 - [ ] Label the distant floor sheets in val, so `floor_square` false alarms are measured properly.
-- [x] Floor square colour reader (offline). The topic for Mapping still needs agreeing in a contracts PR.
+- [x] Floor square colour reader, now in the node: `perception/sheet_detections` for Mapping (contract agreed with Kiran; `SheetDetection` added in a contracts PR) and `sensor/landmark_observations` for Localisation's EKF.
 
 Needs new recordings or hardware:
 

@@ -1,7 +1,8 @@
 """The real node on a ROS graph, with a stand-in detector (no model, no GPU, no camera).
 
-Publishes fake ZED colour, depth and camera info plus a static map -> camera transform, then
-checks what arrives on the two contract topics. Skipped when ROS 2 is not sourced.
+Publishes fake ZED colour, depth and camera info plus a static TF chain map -> odom -> base_link
+-> camera, then checks what arrives on the contract topics and the landmark topic. Skipped when
+ROS 2 is not sourced; the sheet check is skipped when SheetDetection is not built.
 """
 import threading
 import time
@@ -10,26 +11,38 @@ import numpy as np
 import pytest
 
 rclpy = pytest.importorskip('rclpy')
-from conftest import K, T_MAP_CAM, det, star_image  # noqa: E402
+from conftest import K, det, star_image  # noqa: E402
 from first_responder_interfaces.msg import ExitClue, StandeeDetection  # noqa: E402
 from geometry_msgs.msg import TransformStamped  # noqa: E402
 from rclpy.executors import MultiThreadedExecutor  # noqa: E402
 from rclpy.node import Node  # noqa: E402
 from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy  # noqa: E402
 from sensor_msgs.msg import CameraInfo, Image  # noqa: E402
+from std_msgs.msg import Float32MultiArray  # noqa: E402
 from tf2_ros import StaticTransformBroadcaster  # noqa: E402
 
 from yolo_perception.image_conv import bgr_to_image_fields  # noqa: E402
-from yolo_perception.perception_node import PARAMS, PerceptionNode  # noqa: E402
+from yolo_perception.perception_node import PARAMS, PerceptionNode, SheetDetection  # noqa: E402
 
 CAM_FRAME = 'zed_left_camera_frame_optical'
 CONTRACT_QOS = QoSProfile(depth=10, reliability=ReliabilityPolicy.RELIABLE, durability=DurabilityPolicy.VOLATILE)
 CARD = (370, 142, 470, 242)
 STAR = (500, 40, 560, 100)
+SHEET = (300, 250, 420, 300)          # blue floor sheet, centre pixel (360, 275)
 
 
 def fake_detector(bgr):
-    return [det('SAFE', 0.9, CARD), det('THREAT', 0.4, (100, 150, 160, 230)), det('star', 0.8, STAR)]
+    return [det('SAFE', 0.9, CARD), det('THREAT', 0.4, (100, 150, 160, 230)), det('star', 0.8, STAR),
+            det('floor_square', 0.8, SHEET)]
+
+
+def static_tf(parent, child, xyz, q=(0.0, 0.0, 0.0, 1.0)):
+    t = TransformStamped()
+    t.header.frame_id, t.child_frame_id = parent, child
+    t.transform.translation.x, t.transform.translation.y, t.transform.translation.z = xyz
+    r = t.transform.rotation
+    r.x, r.y, r.z, r.w = q
+    return t
 
 
 class FakeZed(Node):
@@ -39,16 +52,22 @@ class FakeZed(Node):
         self.pub_img = self.create_publisher(Image, PARAMS['image_topic'], sensor)
         self.pub_depth = self.create_publisher(Image, PARAMS['depth_topic'], sensor)
         self.pub_info = self.create_publisher(CameraInfo, PARAMS['camera_info_topic'], sensor)
+        # Same camera pose as T_MAP_CAM, split like on the car: robot at map (1, 2) facing +x,
+        # camera 0.3 m above base_link with the optical rotation. odom = map here.
         self.tf = StaticTransformBroadcaster(self)
-        t = TransformStamped()
-        t.header.frame_id, t.child_frame_id = 'map', CAM_FRAME
-        t.transform.translation.x, t.transform.translation.y, t.transform.translation.z = T_MAP_CAM[:3, 3]
-        q = t.transform.rotation                       # rotation of T_MAP_CAM (optical -> robot facing +x)
-        q.x, q.y, q.z, q.w = -0.5, 0.5, -0.5, 0.5
-        self.tf.sendTransform(t)
+        self.tf.sendTransform([static_tf('map', 'odom', (0.0, 0.0, 0.0)),
+                               static_tf('odom', 'base_link', (1.0, 2.0, 0.0)),
+                               static_tf('base_link', CAM_FRAME, (0.0, 0.0, 0.3), (-0.5, 0.5, -0.5, 0.5))])
         self.bgr = star_image((30, 30, 220), STAR)    # red star
+        x1, y1, x2, y2 = SHEET
+        self.bgr[y1:y2, x1:x2] = (200, 110, 40)        # blue sheet
         self.depth = np.full((384, 640), 2.0, np.float32)
-        self.received = {'standee': [], 'clue': []}
+        self.received = {'standee': [], 'clue': [], 'sheet': [], 'landmark': []}
+        self.create_subscription(Float32MultiArray, PARAMS['landmark_topic'],
+                                 lambda m: self.received['landmark'].append(m), 5)
+        if SheetDetection is not None:
+            self.create_subscription(SheetDetection, 'perception/sheet_detections',
+                                     lambda m: self.received['sheet'].append(m), CONTRACT_QOS)
         self.create_subscription(StandeeDetection, 'perception/standee_detections',
                                  lambda m: self.received['standee'].append(m), CONTRACT_QOS)
         self.create_subscription(ExitClue, 'perception/exit_clue', lambda m: self.received['clue'].append(m),
@@ -107,3 +126,24 @@ def test_node_publishes_contract_messages(graph):
     assert len(clues) == 1, f'exit clue must be published exactly once, got {len(clues)}'
     assert clues[0].color == ExitClue.RED
     assert clues[0].stamp.sec > 0                      # capture time, so Mission Control can check the run
+
+    # Localisation: [id, range, bearing] from base_link; blue = 2, 0.16 m right of centre at 2 m
+    lm = zed.received['landmark']
+    assert lm, 'no landmark observation received'
+    assert list(lm[-1].data) == pytest.approx([2.0, np.hypot(2.0, 0.16), np.arctan2(-0.16, 2.0)], abs=1e-5)
+
+
+def test_node_publishes_sheet_detections(graph):
+    if SheetDetection is None:
+        pytest.skip('SheetDetection is not in first_responder_interfaces yet (contracts PR pending)')
+    zed, node = graph
+    deadline = time.time() + 10
+    while time.time() < deadline and not zed.received['sheet']:
+        zed.send_frame()
+        time.sleep(0.15)
+    sheets = zed.received['sheet']
+    assert sheets, 'no SheetDetection received'
+    m = sheets[-1]
+    assert m.header.frame_id == 'odom' and m.color == SheetDetection.BLUE
+    assert (m.x, m.y) == pytest.approx((3.0, 1.84), abs=1e-6)
+    assert m.confidence == pytest.approx(0.8)

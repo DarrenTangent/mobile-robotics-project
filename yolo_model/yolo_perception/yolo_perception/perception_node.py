@@ -1,15 +1,21 @@
-"""ROS 2 node: ZED colour + depth -> perception/standee_detections and perception/exit_clue.
+"""ROS 2 node: ZED colour + depth -> standee positions, the exit clue, and the floor sheets.
 
 Subscribes
   <image_topic>        sensor_msgs/Image (ZED left, rectified; bgra8)
   <depth_topic>        sensor_msgs/Image (32FC1 metres, registered to the left image); '' = stars only
   <camera_info_topic>  sensor_msgs/CameraInfo of the colour image
-  TF                   map <- camera optical frame (the image's header.frame_id), at the capture time
+  TF                   map, odom and base_link <- camera optical frame (the image's header.frame_id),
+                       at the capture time; each looked up only when that frame's output is needed
   mission/status       first_responder_interfaces/MissionStatus, optional (if the message exists):
                        a new run_id resets the star vote; no star is read while PREMAPPING
 Publishes (shared contracts, reliable, volatile, keep last 10)
   perception/standee_detections  StandeeDetection: header (capture stamp, frame 'map'), x, y, target_class
   perception/exit_clue           ExitClue: stamp (capture time of the deciding frame), color; once per run
+  perception/sheet_detections    SheetDetection (proposed contract, for Mapping): header (capture stamp,
+                                 frame 'odom'), x, y, color (ExitClue numbering), confidence; one per sheet
+                                 colour seen in a frame. Only if the message exists in first_responder_interfaces.
+  sensor/landmark_observations   std_msgs/Float32MultiArray for Localisation's EKF: flat
+                                 [id, range_m, bearing_rad, ...] from base_link, id = colour code 1..4
   perception/debug_image         sensor_msgs/Image with boxes, only if publish_debug_image is true
 
 All the decisions live in core.py (plain Python, unit tested); this file only moves messages.
@@ -32,17 +38,22 @@ from rclpy.node import Node
 from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy
 from rclpy.time import Time
 from sensor_msgs.msg import CameraInfo, Image
+from std_msgs.msg import Float32MultiArray
 from tf2_ros import Buffer, TransformException, TransformListener
 
-from .core import CoreParams, PerceptionCore, parse_class_conf
+from .core import FLOOR, TARGET_CLASS, CoreParams, PerceptionCore, parse_class_conf
 from .geometry import make_transform
 from .image_conv import bgr_to_image_fields, depth_to_metres, draw_overlay, image_to_bgr
 from .star_colour import CONTRACT_CODE
 
-try:                                            # proposed by Mission Control; not on main yet
+try:                                            # Mission Control's contract (on main since PR #2)
     from first_responder_interfaces.msg import MissionStatus
 except ImportError:
     MissionStatus = None
+try:                                            # added to the shared contracts for Mapping (contracts PR)
+    from first_responder_interfaces.msg import SheetDetection
+except ImportError:
+    SheetDetection = None
 
 CONTRACT_QOS = QoSProfile(depth=10, reliability=ReliabilityPolicy.RELIABLE, durability=DurabilityPolicy.VOLATILE)
 STATUS_QOS = QoSProfile(depth=1, reliability=ReliabilityPolicy.RELIABLE, durability=DurabilityPolicy.TRANSIENT_LOCAL)
@@ -59,7 +70,9 @@ PARAMS = {
     'report_conf': 0.5,                         # card class trusted at/above this, else UNKNOWN
     'class_conf': 'THREAT=0.6',                 # per-class overrides of report_conf
     'star_conf': 0.25,
-    'max_range_m': 6.0,
+    'sheet_conf': 0.5,                          # floor sheets below this are not reported (Mapping uses 0.5)
+    'max_range_m': 3.0,                         # same as Mapping's yolo_range_m
+    'sheet_max_range_m': 3.0,
     'voter_window_s': 3.0,
     'voter_min_votes': 5,
     'voter_min_agree': 0.8,
@@ -67,6 +80,9 @@ PARAMS = {
     'depth_topic': '/zed/zed_node/depth/depth_registered',
     'camera_info_topic': '/zed/zed_node/rgb/camera_info',
     'map_frame': 'map',
+    'sheet_frame': 'odom',                      # frame of SheetDetection x, y (the map does not exist while premapping)
+    'base_frame': 'base_link',                  # frame of landmark range/bearing (Localisation's robot frame)
+    'landmark_topic': 'sensor/landmark_observations',   # '' = do not publish landmarks
     'camera_frame': '',                         # '' = the image's header.frame_id
     'tf_timeout_s': 0.1,
     'sync_slop_s': 0.05,
@@ -88,7 +104,8 @@ class PerceptionNode(Node):
 
         self.core = PerceptionCore(CoreParams(
             report_conf=g['report_conf'], class_conf=parse_class_conf(g['class_conf']), star_conf=g['star_conf'],
-            max_range_m=g['max_range_m'], voter_window_s=g['voter_window_s'],
+            sheet_conf=g['sheet_conf'], max_range_m=g['max_range_m'], sheet_max_range_m=g['sheet_max_range_m'],
+            voter_window_s=g['voter_window_s'],
             voter_min_votes=g['voter_min_votes'], voter_min_agree=g['voter_min_agree']))
         if detector is None:
             from .detector import YoloDetector
@@ -111,6 +128,14 @@ class PerceptionNode(Node):
 
         self.pub_standee = self.create_publisher(StandeeDetection, 'perception/standee_detections', CONTRACT_QOS)
         self.pub_clue = self.create_publisher(ExitClue, 'perception/exit_clue', CONTRACT_QOS)
+        self.pub_sheet = (self.create_publisher(SheetDetection, 'perception/sheet_detections', CONTRACT_QOS)
+                          if SheetDetection is not None else None)
+        if self.pub_sheet is None:
+            self.get_logger().warn('SheetDetection is not in first_responder_interfaces yet: floor sheets go to '
+                                   'Localisation only, not to Mapping (needs the SheetDetection contracts PR)')
+        # Localisation subscribes best effort, depth 5; a reliable publisher is compatible with it.
+        self.pub_landmark = (self.create_publisher(Float32MultiArray, g['landmark_topic'], 5)
+                             if g['landmark_topic'] else None)
         self.pub_debug = (self.create_publisher(Image, 'perception/debug_image', SENSOR_QOS)
                           if g['publish_debug_image'] else None)
 
@@ -158,12 +183,13 @@ class PerceptionNode(Node):
         K[1, :] *= hw[0] / self.info_hw[0]
         return K
 
-    def transform_at(self, frame: str, stamp) -> Optional[np.ndarray]:
+    def transform_at(self, target: str, frame: str, stamp) -> Optional[np.ndarray]:
+        """4x4 camera -> target transform at the capture time, or None (never a stale guess)."""
         try:
-            tf = self.tf_buffer.lookup_transform(self.cfg['map_frame'], frame, Time.from_msg(stamp),
+            tf = self.tf_buffer.lookup_transform(target, frame, Time.from_msg(stamp),
                                                  timeout=Duration(seconds=self.cfg['tf_timeout_s']))
         except TransformException as e:
-            self.get_logger().debug(f'TF {self.cfg["map_frame"]} <- {frame}: {e}')
+            self.get_logger().debug(f'TF {target} <- {frame}: {e}')
             return None
         t, q = tf.transform.translation, tf.transform.rotation
         return make_transform((t.x, t.y, t.z), (q.x, q.y, q.z, q.w))
@@ -182,13 +208,23 @@ class PerceptionNode(Node):
             self.get_logger().error(str(e), throttle_duration_sec=5.0)
             return
         frame = self.cfg['camera_frame'] or img_msg.header.frame_id
-        T = self.transform_at(frame, stamp) if depth is not None else None
         detections = self.detector(bgr)
+        # Look up only the transforms this frame needs: a missing frame (e.g. no map while premapping)
+        # then costs nothing when nothing needs it.
+        T_map = T_sheet = T_base = None
+        if depth is not None:
+            if any(d.name in TARGET_CLASS for d in detections):
+                T_map = self.transform_at(self.cfg['map_frame'], frame, stamp)
+            if any(d.name == FLOOR for d in detections):
+                if self.pub_sheet is not None:
+                    T_sheet = self.transform_at(self.cfg['sheet_frame'], frame, stamp)
+                if self.pub_landmark is not None:
+                    T_base = self.transform_at(self.cfg['base_frame'], frame, stamp)
         with self.lock:
             read_stars = not self.premapping
             result = self.core.process(stamp.sec + stamp.nanosec * 1e-9, bgr,
                                        detections if read_stars else [d for d in detections if d.name != 'star'],
-                                       depth, self.intrinsics_for(bgr.shape[:2]), T)
+                                       depth, self.intrinsics_for(bgr.shape[:2]), T_map, T_sheet, T_base)
 
         for s in result.standees:
             m = StandeeDetection()
@@ -196,6 +232,17 @@ class PerceptionNode(Node):
             m.header.frame_id = self.cfg['map_frame']
             m.x, m.y, m.target_class = s.x, s.y, s.target_class
             self.pub_standee.publish(m)
+        for sh in result.sheets:
+            if self.pub_sheet is not None and sh.x is not None:
+                m = SheetDetection()
+                m.header.stamp = stamp
+                m.header.frame_id = self.cfg['sheet_frame']
+                m.x, m.y, m.color, m.confidence = sh.x, sh.y, sh.color_code, float(sh.conf)
+                self.pub_sheet.publish(m)
+        landmarks = [v for sh in result.sheets if sh.landmark_range is not None
+                     for v in (float(sh.color_code), sh.landmark_range, sh.landmark_bearing)]
+        if self.pub_landmark is not None and landmarks:
+            self.pub_landmark.publish(Float32MultiArray(data=landmarks))
         if result.exit_colour:
             m = ExitClue()
             m.stamp = stamp
@@ -211,6 +258,7 @@ class PerceptionNode(Node):
             self.stats['frames'] += 1
             self.stats['standees published'] += len(result.standees)
             self.stats['star readings'] += len(result.star_colours)
+            self.stats['sheets seen'] += len(result.sheets)
             self.stats.update(result.dropped)
             self.ms_total += (time.monotonic() - now) * 1000
 

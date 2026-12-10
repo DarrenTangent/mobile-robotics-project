@@ -2,7 +2,9 @@
 
     YOLO boxes ─┬─ target cards ─ depth in box ─ camera point ─ map point ─> StandeeDetection (x, y, class)
                 ├─ star ──────── colour reader ─ StarVoter (per run) ──────> ExitClue (once per run)
-                └─ floor_square ─ colour reader ─ depth ─ map point ───────> sheets (no topic yet)
+                └─ floor_square ─ colour reader ─ depth ─ camera point ─┬─> odom point ──> SheetDetection (Mapping)
+                                                                        └─> range, bearing from base_link
+                                                                            ──> landmark observation (Localisation)
 
 Rules that keep wrong data off the contract topics:
   - no depth, no intrinsics or no transform -> the standee is not published (never a guessed position)
@@ -21,8 +23,8 @@ from typing import Dict, List, Optional, Sequence
 import numpy as np
 
 from .detector import Detection
-from .geometry import apply, box_depth, pixel_to_camera, scale_box
-from .star_colour import COLOURS, PRESETS, UNKNOWN, ReaderParams, StarVoter, read_star_in_frame
+from .geometry import apply, box_depth, pixel_to_camera, range_bearing, scale_box
+from .star_colour import COLOURS, CONTRACT_CODE, PRESETS, UNKNOWN, ReaderParams, StarVoter, read_star_in_frame
 
 # Model class name -> StandeeDetection.target_class (0 is UNKNOWN).
 TARGET_CLASS = {'SAFE': 1, 'INJURED': 2, 'HOSTAGE': 3, 'THREAT': 4}
@@ -34,8 +36,9 @@ class CoreParams:
     report_conf: float = 0.5                    # card class trusted at or above this confidence ...
     class_conf: Dict[str, float] = field(default_factory=lambda: {'THREAT': 0.6})   # ... or this, per class
     star_conf: float = 0.25                     # star boxes below this are not read
-    sheet_conf: float = 0.5                     # floor_square boxes below this are not read
-    max_range_m: float = 6.0                    # [TUNE] after measuring range on the test recording
+    sheet_conf: float = 0.5                     # floor_square boxes below this are not read (Mapping uses 0.5)
+    max_range_m: float = 3.0                    # agreed with Mapping's yolo_range_m; recheck on the test recording
+    sheet_max_range_m: float = 3.0              # floor sheets farther than this are not reported
     depth_inner: float = 0.5                    # central fraction of the box used for depth
     min_valid_frac: float = 0.3                 # fraction of that area that must have valid depth
     voter_window_s: float = 3.0
@@ -56,12 +59,17 @@ class Standee:
 
 @dataclass
 class Sheet:
+    """One floor sheet (corner exit square) seen in this frame. x, y are filled when the sheet
+    frame transform (odom) is known; range/bearing when the robot frame (base_link) is known."""
     colour: str                                 # RED / YELLOW / GREEN / BLUE
-    x: float
-    y: float
+    color_code: int                             # 1 RED, 2 BLUE, 3 GREEN, 4 YELLOW (ExitClue numbering)
     conf: float
-    range_m: float
+    range_m: float                              # from the camera
     box: Sequence[float]
+    x: Optional[float] = None                   # in the sheet frame (odom)
+    y: Optional[float] = None
+    landmark_range: Optional[float] = None      # from base_link, metres
+    landmark_bearing: Optional[float] = None    # radians, positive to the left
 
 
 @dataclass
@@ -116,11 +124,45 @@ class PerceptionCore:
             return None
         return apply(T, p_cam), rng
 
+    def _sheet(self, det: Detection, bgr, depth, K, T_sheet_cam, T_base_cam, res: FrameResult):
+        colour = read_star_in_frame(bgr, det.box, self.sheet_params).colour
+        if colour == UNKNOWN:
+            res.dropped['sheet colour unknown'] += 1
+            return None
+        if depth is None or K is None:
+            res.dropped['sheet: no depth or camera info'] += 1
+            return None
+        z, _ = box_depth(depth, scale_box(det.box, bgr.shape[:2], depth.shape[:2]), self.p.depth_inner,
+                         min_valid_frac=self.p.min_valid_frac)
+        if z is None:
+            res.dropped['sheet: bad depth'] += 1
+            return None
+        x1, y1, x2, y2 = det.box
+        p_cam = pixel_to_camera((x1 + x2) / 2, (y1 + y2) / 2, z, K)
+        rng = float(np.linalg.norm(p_cam))
+        if rng > self.p.sheet_max_range_m:
+            res.dropped['sheet: too far'] += 1
+            return None
+        s = Sheet(colour, CONTRACT_CODE[colour], det.conf, rng, det.box)
+        if T_sheet_cam is not None:
+            p = apply(T_sheet_cam, p_cam)
+            s.x, s.y = float(p[0]), float(p[1])
+        else:
+            res.dropped['sheet: no odom transform'] += 1
+        if T_base_cam is not None:
+            s.landmark_range, s.landmark_bearing = range_bearing(apply(T_base_cam, p_cam))
+        else:
+            res.dropped['sheet: no base_link transform'] += 1
+        return s
+
     def process(self, t: float, bgr: np.ndarray, detections: List[Detection], depth: Optional[np.ndarray] = None,
-                K: Optional[np.ndarray] = None, T_map_cam: Optional[np.ndarray] = None) -> FrameResult:
+                K: Optional[np.ndarray] = None, T_map_cam: Optional[np.ndarray] = None,
+                T_sheet_cam: Optional[np.ndarray] = None, T_base_cam: Optional[np.ndarray] = None) -> FrameResult:
         """t: capture time in seconds; bgr: the image YOLO ran on; depth: metres (any resolution);
-        K: 3x3 intrinsics of bgr; T_map_cam: 4x4 camera-optical -> map transform at time t."""
+        K: 3x3 intrinsics of bgr; T_map_cam / T_sheet_cam / T_base_cam: 4x4 camera-optical -> map /
+        odom / base_link transforms at time t (None when unknown; that output is then skipped)."""
         res = FrameResult()
+        best_sheet = {}                         # colour -> Sheet: one per colour per frame, the most confident
         hw = bgr.shape[:2]
         for d in detections:
             if d.name in TARGET_CLASS:
@@ -136,14 +178,10 @@ class PerceptionCore:
                 if decided:
                     res.exit_colour = decided
             elif d.name == FLOOR and d.conf >= self.p.sheet_conf:
-                colour = read_star_in_frame(bgr, d.box, self.sheet_params).colour
-                if colour == UNKNOWN:
-                    res.dropped['sheet colour unknown'] += 1
-                    continue
-                loc = self._locate(d, hw, depth, K, T_map_cam, res)
-                if loc is not None:
-                    p, rng = loc
-                    res.sheets.append(Sheet(colour, float(p[0]), float(p[1]), d.conf, rng, d.box))
+                s = self._sheet(d, bgr, depth, K, T_sheet_cam, T_base_cam, res)
+                if s is not None and (s.colour not in best_sheet or s.conf > best_sheet[s.colour].conf):
+                    best_sheet[s.colour] = s
+        res.sheets = sorted(best_sheet.values(), key=lambda s: s.color_code)
         return res
 
 
