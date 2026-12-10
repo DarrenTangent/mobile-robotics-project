@@ -1,0 +1,72 @@
+localization_node:
+  ros__parameters:
+    update_rate_hz: 15.0
+    global_frame: map
+    odom_frame: odom
+    base_frame: base_link
+    tf_mode: map_to_odom          # map_to_odom | map_to_base | none
+
+    # Topics (TODO confirm names)
+    landmark_topic: sensor/landmark_observations
+    cmd_vel_topic: cmd_vel
+    odom_topic: /zed/zed_node/odom
+    vo_topic: /zed/zed_node/odom
+    imu_topic: /zed/zed_node/imu/data
+    map_topic: /map
+
+    # Start pose in the map frame [x, y, yaw] and 1-sigma uncertainty
+    init_pose: [0.5, 0.5, 0.0]
+    init_std: [0.2, 0.2, 0.2]
+
+    #  dynamics
+    wheelbase: 0.27            # TODO measure on the car (m)
+    max_steer: 0.6
+    process_noise_std: 0.05       # position noise, fraction of distance travelled
+    process_noise_yaw: 0.15       # heading noise, rad per metre
+
+    #ZED2 VO Motion
+    min_sigma: [0.005, 0.005, 0.005]
+    noise_scale: 2.0
+
+    # ZED2 gyro (heading)
+    use_imu: true
+    gyro_sigma: 0.01
+    gyro_bias: 0.0                # measure while stationary
+
+    # Landmark map (same frame as the occupancy grid) #Get from Kiran after pre-mapping
+    landmark_ids: [0, 1, 2, 3]
+    landmark_x: [0.0, 7.0, 7.0, 0.0]
+    landmark_y: [0.0, 0.0, 10.0, 10.0]
+
+    # Landmark sensor model
+    range_sigma_a: 0.05
+    range_sigma_b: 0.01
+    bearing_sigma: 0.03
+    gate_chi2: 9.21
+    min_range: 0.3
+    max_range: 9.0
+
+    #VO Sensor Model
+    use_vo: true
+    vo_sigma_xy: 0.05
+    vo_sigma_yaw: 0.03
+    vo_gate_chi2: 11.34
+    vo_cam_in_base: [0.175, 0.0, 0.0]
+
+    
+    # [x_pos, y_pos, z_pos,
+    #  roll, pitch, yaw,
+    #  x_vel, y_vel, z_vel,
+    #  roll_vel, pitch_vel, yaw_vel,
+    #  x_accel, y_accel, z_accel]
+    odom0_config: [true, true, false,
+                  false, false, true,
+                  true, true, false,
+                  false, false, true,
+                  false, false, false]
+
+    imu0_config: [false, false, false,
+              false, false, false,
+              false, false, false,
+              false, false, true,
+              true, true, false]
