@@ -18,6 +18,8 @@ ROS 2 node that runs the YOLO model on the ZED 2 camera. It publishes where each
 
 The contract topics are reliable, volatile, keep last 10, as in the [shared contracts](../../first_responder_interfaces/README.md). The landmark topic keeps the last 5 and works with Localisation's best-effort subscriber.
 
+A second node in this package, `report_node`, writes **the judges' target file** (see [Target report](#target-report-the-judges-file)).
+
 ### Floor sheets (corner exits)
 
 Each `floor_square` box with confidence at least 0.5 goes through the same steps:
@@ -57,7 +59,38 @@ The same card is published again in every frame where it is seen. Merging repeat
 
 The star needs no depth and no localisation, so the clue works even if TF is missing.
 
-Before each run the vote must start empty, otherwise a star seen during a previous run or premapping would be lost: Mission Control ignores clues captured before its last reset. The node does this by subscribing to `mission/status` (Mission Control's proposed `MissionStatus`): a new `run_id` clears the vote, and no star is read while the state is `PREMAPPING`. **`MissionStatus` is not on `main` yet**; until it is, the node logs a warning and must be restarted before each run.
+Before each run the vote must start empty, otherwise a star seen during a previous run or premapping would be lost: Mission Control ignores clues captured before its last reset. The node does this by subscribing to `mission/status` (Mission Control's `MissionStatus`): a new `run_id` clears the vote, and no star is read while the state is `PREMAPPING`.
+
+## Target report (the judges' file)
+
+The judges read one file from the car after the run ([scoring rules](../../docs/scoring-transcription.txt), section 3.4). `report_node` writes it from `perception/standee_detections`:
+
+```
+INJURED, 24, 37
+HOSTAGE, 410, 655
+```
+
+One line per target: `CLASS, x, y`. Positions are whole centimetres in the **judges' frame**:
+- origin (0, 0) at the red corner, where the mat corner meets the two walls;
+- +x along the short edge (yellow corner at 638, 0);
+- +y along the long edge (green corner at 0, 972; blue at 638, 972).
+
+How the lines are made:
+1. **Group:** each sighting joins the nearest target within 0.5 m (`merge_radius_m`), otherwise it starts a new one. A target's position is the median of its sightings. Targets that drift within 0.5 m of each other are merged, because two lines for one target can be voided.
+2. **Class:** the most common known class among its sightings. `UNKNOWN` sightings help the position but do not vote. A target needs at least 3 known-class sightings (`min_votes`). Targets only ever seen as `UNKNOWN` are left out, unless `unknown_as` names a class for them.
+3. **Order:** only the first 12 lines count, so the best-supported targets come first.
+4. **Frame change:** `map` metres → judges' cm, using `origin_x_m`, `origin_y_m`, `yaw_deg` and `flip_y`. Positions slightly off the court are moved onto its edge; positions more than 50 cm off it are dropped.
+
+When it writes:
+- every 5 s while the list changes;
+- at once when the mission state becomes `STOPPED` or `FINISHED`;
+- when asked: `ros2 service call /perception/write_report std_srvs/srv/Trigger` (the reply lists the lines).
+
+Every write is whole (temporary file, then rename), so a crash never leaves half a file. Sightings count only while the state is `RUNNING` or `STOPPING`. A new `run_id` starts an empty list, and the previous run's file is kept as `targets.run<N>.csv`.
+
+The file goes to `~/sar_report/targets.csv` (`report_path`). It is started by the launch file; `report:=false` turns it off.
+
+> **Team decision needed: where is the map origin?** The defaults assume `map` is the judges' frame in metres: origin at the red corner, +x along the short edge. Mapping's README currently puts the map origin at the start-sheet centre instead. Whichever is chosen, set `origin_x_m`, `origin_y_m` and `yaw_deg` in [config/perception.yaml](config/perception.yaml) to match. The zone positions in Navigation and Mission Control use the same `map` frame.
 
 ## What it needs from the rest of the car
 
@@ -66,7 +99,7 @@ Before each run the vote must start empty, otherwise a star seen during a previo
 | ZED wrapper | Left colour image, depth registered to it (32FC1 metres), camera info | Default names `/zed/zed_node/rgb/image_rect_color`, `/zed/zed_node/depth/depth_registered`, `/zed/zed_node/rgb/camera_info`. **Check them on the car** with `ros2 topic list` and set them in [config/perception.yaml](config/perception.yaml). Colour and depth must carry the same stamps (they do in the ZED wrapper). |
 | Localisation (Maryse) | TF `map → odom → base_link` | Looked up at the image capture time, with a 0.1 s wait. Standees need `map`, sheets for Mapping need `odom`, landmarks for Localisation need `base_link`. Her EKF already broadcasts `map → odom` (`tf_mode: map_to_odom`). |
 | Whoever owns the robot description | TF `base_link → zed_camera_link` (camera mounting position) | The ZED wrapper publishes its own frames below `zed_camera_link`. **Owner to be agreed.** Without this transform no standee is published. |
-| Mission Control (Ryan) | `mission/status` with `run_id` and `state` | Optional. Resets the star vote per run. |
+| Mission Control (Ryan) | `mission/status` with `run_id` and `state` | Optional. Resets the star vote per run; tells `report_node` when sightings count and when the run is over. |
 
 ## Build and run
 
@@ -80,7 +113,32 @@ ros2 launch yolo_perception perception.launch.py weights:=/absolute/path/v2_synt
 # optional: namespace:=<robot namespace>  debug_image:=true
 ```
 
-Python needs `numpy`, `opencv` and `ultralytics` (`pip install ultralytics`). On the Jetson, install NVIDIA's PyTorch wheel for the JetPack version first. The weights file is not in git: ask Koko for `v2_synth_best.pt`.
+### On the Jetson: no PyTorch needed
+
+The node picks how to run the model from the weights file:
+
+| File | Runs with | Install on the Jetson |
+| --- | --- | --- |
+| `.engine` | TensorRT, on the GPU | **Nothing**: TensorRT, CUDA, numpy and OpenCV come with JetPack |
+| `.onnx` | onnxruntime if installed, otherwise OpenCV (CPU, slow) | Nothing (or `onnxruntime-gpu` for speed) |
+| `.pt` | Ultralytics + PyTorch | About 2–3 GB (`ultralytics` and NVIDIA's PyTorch wheel) |
+
+Use the `.engine`. Steps:
+
+1. Get `v2_synth_best.onnx` from Koko (not in git; made with [../scripts/export_onnx.py](../scripts/export_onnx.py)) and copy it to the Jetson.
+2. Build the engine **on the Jetson**, since an engine only runs on the GPU and TensorRT version it was built with. This takes a few minutes and writes one file of about 20 MB:
+   ```bash
+   /usr/src/tensorrt/bin/trtexec --onnx=v2_synth_best.onnx --saveEngine=v2_synth_best.engine --fp16
+   ```
+3. Launch with it:
+   ```bash
+   ros2 launch yolo_perception perception.launch.py weights:=/absolute/path/v2_synth_best.engine
+   ```
+   The first log line says which backend loaded, for example `Loaded ... with tensorrt 8.5.2.2`.
+
+If the engine will not load, run the `.onnx` directly (`weights:=/absolute/path/v2_synth_best.onnx`). It works with no install, but slowly, on the CPU.
+
+On the laptop, Python needs `numpy`, `opencv` and `ultralytics` (`pip install ultralytics`) for the `.pt`.
 
 All parameters, with notes, are in [config/perception.yaml](config/perception.yaml). Lines marked `[TUNE]` are set from the test recording, and `[CHECK]` lines on the car.
 
@@ -94,16 +152,18 @@ If `no transform` keeps growing, the `map`, `base_link` or camera TF is missing.
 
 ## Code
 
-The design rule matches the mapping package: only `perception_node.py` imports `rclpy`, and everything else is plain Python, testable without ROS. The code targets Python 3.8 (Foxy on the Jetson).
+The design rule matches the mapping package: only the two `*_node.py` files import `rclpy`, and everything else is plain Python, testable without ROS. The code targets Python 3.8 (Foxy on the Jetson).
 
 | File | Does |
 | --- | --- |
 | [perception_node.py](yolo_perception/perception_node.py) | ROS plumbing: subscriptions, TF lookup, publishing, health log |
 | [core.py](yolo_perception/core.py) | One frame in, contract-ready results out: class thresholds, depth, map position, star vote, the "never guess" rules |
-| [detector.py](yolo_perception/detector.py) | The YOLO model (Ultralytics; `.pt`, `.onnx` or TensorRT `.engine`), with class-agnostic NMS |
+| [detector.py](yolo_perception/detector.py) | The YOLO model with class-agnostic NMS: TensorRT `.engine` or `.onnx` with only numpy and OpenCV, or `.pt` with Ultralytics |
 | [geometry.py](yolo_perception/geometry.py) | Depth in a box, pinhole model, quaternion → transform |
 | [star_colour.py](yolo_perception/star_colour.py) | Star and floor-sheet colour reader, and the vote |
 | [image_conv.py](yolo_perception/image_conv.py) | `sensor_msgs/Image` ↔ numpy without `cv_bridge`, and the debug overlay |
+| [report_node.py](yolo_perception/report_node.py) | ROS plumbing for the judges' file: subscriptions, write timer, Trigger service |
+| [report.py](yolo_perception/report.py) | Sightings → at most 12 `CLASS, x_cm, y_cm` lines: grouping, class vote, order, frame change, atomic write |
 
 `perception/sheet_detections` needs `SheetDetection` in `first_responder_interfaces`, which is agreed with Kiran and added in a contracts PR. Until that is merged, the node logs a warning and still sends landmarks to Localisation.
 
@@ -114,12 +174,15 @@ The design rule matches the mapping package: only `perception_node.py` imports `
 cd yolo_model/yolo_perception && python3 -m pytest test -q
 ```
 
-The suite has 34 tests, all passing on ROS 2 Jazzy (Ubuntu 24.04, WSL), against the latest `main` contracts plus the proposed `SheetDetection`. Without that message, 33 pass and the sheet test is skipped.
+The suite has 50 tests, all passing on ROS 2 Jazzy (Ubuntu 24.04, WSL), against the latest `main` contracts plus the proposed `SheetDetection`. Without that message, the sheet test is skipped.
 
 | Test | Checks |
 | --- | --- |
 | `test_geometry.py` | Depth median ignores edges, NaN, inf and too-close values; the pinhole model; quaternions, including the camera optical frame |
 | `test_core.py` | A card at a known pixel and depth lands at the right `map` x, y; class thresholds; every "do not publish" case; depth at lower resolution; star decided exactly once, on the 5th reading; reset per run; floor sheet colour, `odom` position, landmark range and bearing, one per colour, and the cases where a sheet is not reported |
+| `test_detector.py` | The torch-free path: letterbox, decoding raw model output back to image pixels, class-agnostic NMS |
+| `test_report.py` | Judges' format in whole cm; sightings merge and vote; separate targets stay separate; too few votes and `UNKNOWN`-only left out; at most 12, best first; offset, rotation and flip; off-court clamp or drop; whole-file write |
+| `test_report_ros.py` | `report_node` on a ROS graph: premapping sightings ignored, file written on `FINISHED`, the Trigger service, and a new run archiving the old file |
 | `test_image_conv.py` | ZED `bgra8` with row padding, `rgb8`, depth `32FC1` and `16UC1` |
 | `test_node_ros.py` | The real node on a ROS graph, with a stand-in detector and fake ZED topics plus a static TF. It uses a static TF chain `map → odom → base_link → camera`. Checks that `StandeeDetection` arrives in `map` at the right x, y, that a 0.4 `THREAT` arrives as `UNKNOWN`, that one `ExitClue` RED arrives with its capture stamp even after more frames, that the landmark message is `[2, range, bearing]` for a blue sheet, and that `SheetDetection` arrives in `odom` at the right x, y. Skipped without ROS. |
 
@@ -134,5 +197,6 @@ The suite has 34 tests, all passing on ROS 2 Jazzy (Ubuntu 24.04, WSL), against 
 - Run on the Jetson: speed with Foxy, a TensorRT export if it is too slow, and the ZED topic names.
 - Measure position error against taped positions, and set `max_range_m` (Mapping's `yolo_range_m`) from the test recording.
 - Merge the contracts PR that adds `SheetDetection` and documents the landmark topic.
-- Check on the car that red court lines are never reported as a RED sheet (use `debug_image:=true`). Localisation's EKF gate would reject an outlier, but Mapping's average would not.
+- Check on the car that red court lines are never reported as a RED sheet (use `debug_image:=true`). Localisation's EKF gate would reject an outlier, but Mapping's average would not. Offline check on saved frames: [../scripts/sheet_colour_check.py](../scripts/sheet_colour_check.py).
+- Agree the map origin with the team and set the report's frame change (see [Target report](#target-report-the-judges-file)); then check one line of the file against a taped position.
 - A contract test with this real node in `first_responder_interfaces/test` (the shared README asks each provider for one).

@@ -61,7 +61,8 @@ STATUS_QOS = QoSProfile(depth=1, reliability=ReliabilityPolicy.RELIABLE, durabil
 SENSOR_QOS = QoSProfile(depth=1, reliability=ReliabilityPolicy.BEST_EFFORT, durability=DurabilityPolicy.VOLATILE)
 
 PARAMS = {
-    'weights': 'models/v2_synth_best.pt',      # .pt, .onnx or TensorRT .engine
+    'weights': 'models/v2_synth_best.pt',      # .engine (TensorRT, no torch), .onnx, or .pt (needs ultralytics)
+    'class_names': 'SAFE,INJURED,HOSTAGE,THREAT,star,floor_square',   # model class order, for .engine/.onnx
     'imgsz': 640,
     'device': '',                               # '' = automatic (GPU if available), or 'cpu', '0'
     'half': False,
@@ -108,10 +109,11 @@ class PerceptionNode(Node):
             voter_window_s=g['voter_window_s'],
             voter_min_votes=g['voter_min_votes'], voter_min_agree=g['voter_min_agree']))
         if detector is None:
-            from .detector import YoloDetector
-            detector = YoloDetector(g['weights'], g['imgsz'], g['min_conf'], g['iou'], g['device'], g['half'])
+            from .detector import load_detector
+            detector = load_detector(g['weights'], g['imgsz'], g['min_conf'], g['iou'], g['device'], g['half'],
+                                     [n.strip() for n in g['class_names'].split(',') if n.strip()])
             detector(np.zeros((384, 640, 3), np.uint8))          # warm-up: first call is slow
-            self.get_logger().info(f"Loaded {g['weights']}: classes {list(detector.names.values())}")
+            self.get_logger().info(f"Loaded {g['weights']} with {detector.backend}: classes {list(detector.names.values())}")
         self.detector = detector
 
         self.lock = threading.Lock()            # core state is shared with the mission-status callback

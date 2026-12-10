@@ -24,6 +24,7 @@ setup(
     entry_points={
         'console_scripts': [
             'perception_node = yolo_perception.perception_node:main',
+            'report_node = yolo_perception.report_node:main',
         ],
     },
 )
