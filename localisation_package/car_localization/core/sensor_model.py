@@ -172,7 +172,7 @@ class VOSensorModel:
         y[2] = wrap(y[2])
 
         if not np.all(np.isfinite(z)):
-            return state, P, VOUpdateResult(-1, y, 0.0, False, 'non-finite VO')
+            return state, P, UpdateResult(-1, y, 0.0, False, 'non-finite VO')
         if math.hypot(y[0], y[1]) > self.max_jump:
             return state, P, UpdateResult(-1, y, 0.0, False, 'jump too large')
 
