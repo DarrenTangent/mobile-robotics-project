@@ -92,6 +92,7 @@ class GateSettings:
     step_hysteresis: float = 0.0   # m/s below a boundary that still keeps the faster step
     step_inset: float = 0.01       # m/s: sent speeds stay this far inside a step, never on a boundary
     steering_time_constant: float = 0.0  # s, low-pass on curvature; 0 = off
+    max_curvature: float = 0.0     # 1/m, the car's full lock: tighter requests are sent at full lock; 0 = off
     pose_grace: float = 0.0        # s a too-uncertain pose may last before stopping
     resume_delay: float = 0.0      # s healthy after a safety stop before moving again
 
@@ -303,6 +304,8 @@ class Gate:
         """Low-pass the curvature toward the controller's (None: keep it). Stopped: no lag."""
         if wanted is None:
             return
+        if self.s.max_curvature > 0:   # past full lock the wheels cannot follow; the filter must not wind up
+            wanted = max(-self.s.max_curvature, min(self.s.max_curvature, wanted))
         tau = self.s.steering_time_constant
         if tau > 0 and self.last_sent != ZERO:
             self.curvature += dt / (tau + dt) * (wanted - self.curvature)

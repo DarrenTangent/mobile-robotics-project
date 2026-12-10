@@ -372,6 +372,25 @@ class TestSteeringFilter(unittest.TestCase):
         v, w = g.on_cmd(0.05, (0.3, 0.3))
         self.assertAlmostEqual(w / v, 1.0)
 
+    def test_tighter_than_full_lock_is_sent_at_full_lock(self):
+        g = gate(**self.S, max_curvature=1 / 0.45)
+        keep_fresh(g, 0.05)
+        v, w = g.on_cmd(0.05, (0.3, -3.0))            # asks for a 0.1 m turn to the right
+        self.assertAlmostEqual(w / v, -1 / 0.45)
+
+    def test_no_windup_past_full_lock(self):
+        # A spike past full lock must not leave the filter there: straightening starts at once.
+        g = gate(**self.S, max_curvature=1 / 0.45)
+        t = 0.0
+        for _ in range(20):
+            t += 0.05
+            keep_fresh(g, t)
+            g.on_cmd(t, (0.3, 3.0))                   # 10 /m, far past full lock
+        t += 0.05
+        keep_fresh(g, t)
+        v, w = g.on_cmd(t, (0.3, 0.0))
+        self.assertLess(w / v, 1 / 0.45 * 0.7)        # already unwinding from full lock, not from 10 /m
+
 
 class TestFewerStops(unittest.TestCase):
     BAD = [0.5 ** 2] * 36

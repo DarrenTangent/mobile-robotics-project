@@ -57,7 +57,7 @@ class LocalisationWatchdog(Node):
             ("stop_decel", 0.0),
             ("stop_margin", 0.05),
             ("stop_min_extension", 0.10),
-            ("car_min_turning_radius", 0.0),   # physical limit; > 0 logs commands tighter than it
+            ("car_min_turning_radius", 0.0),   # physical limit; > 0 logs tighter commands (smooth: and clamps them)
             ("cloud_stride", 4),
             ("base_frame", "base_link"),
         )}
@@ -72,6 +72,8 @@ class LocalisationWatchdog(Node):
             speed_steps=[float(b) for b in p["speed_steps"] if b > 0] if p["smooth"] else [],
             step_up_delay=p["step_up_delay"], step_hysteresis=p["step_hysteresis"],
             steering_time_constant=p["steering_time_constant"] if p["smooth"] else 0.0,
+            max_curvature=(1.0 / p["car_min_turning_radius"]
+                           if p["smooth"] and p["car_min_turning_radius"] > 0 else 0.0),
             pose_grace=p["pose_grace"], resume_delay=p["resume_delay"],
             stop_box=stop_box, stop_max_points=p["stop_max_points"],
             stop_min_height=p["stop_min_height"], stop_max_height=p["stop_max_height"],
