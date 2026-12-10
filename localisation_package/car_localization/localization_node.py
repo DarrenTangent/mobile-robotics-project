@@ -19,6 +19,12 @@ from car_localization.core.sensor_model import LandmarkObservation, VOObservatio
 
 TF_MODES = ('map_to_odom', 'map_to_base', 'none')
 
+# localization/pose contract (first_responder_interfaces/README.md):
+# reliable, volatile, keep last 10
+POSE_QOS = QoSProfile(depth=10, history=HistoryPolicy.KEEP_LAST,
+                      reliability=ReliabilityPolicy.RELIABLE,
+                      durability=DurabilityPolicy.VOLATILE)
+
 
 def quat_to_yaw(q):
     return math.atan2(2.0 * (q.w * q.z + q.x * q.y), 1.0 - 2.0 * (q.y * q.y + q.z * q.z))
@@ -175,7 +181,7 @@ class EKFilterNode(Node):
 
         # ---- Publishers ----
         self.estimate_pub = self.create_publisher(PoseWithCovarianceStamped,
-                                                  'localization/pose', self.default_qos)
+                                                  'localization/pose', POSE_QOS)
         self.innov_pub = self.create_publisher(Float32MultiArray,
                                                'localization/err', self.default_qos)
         self.tf_broadcaster = TransformBroadcaster(self)
