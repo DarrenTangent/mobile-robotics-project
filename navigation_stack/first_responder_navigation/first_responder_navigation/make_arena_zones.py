@@ -15,13 +15,25 @@ Explicit axes, for a different room:
     make_arena_zones --start red --ahead yellow --left green --ahead-wall short
 
 `--origin green` moves (0,0) to that zone's centre instead of the start's.
+
+Mapping's court frame (the integration test, and the run when Mapping's prior map is used):
+
+    make_arena_zones --mapping-arena mapping_package/config/arena.yaml -o arena_zones_court.yaml
+    make_arena_zones --mapping-arena .../arena.yaml --sheet -o ...   # zones = the measured sheets
+
+Origin at the court corner of the first zone in corner_zones_ccw, as Mapping's /map. The
+file is the same whatever the start zone. Zones are --zone-size squares (default 1.5, the
+scoring sheet), or with --sheet the measured sheets (zone_length_m along the long walls:
+[CHECK] the real orientation).
 """
 
 import argparse
 import sys
 from pathlib import Path
 
-from .zones import ZONE_COLOURS, layout_zones, room_axes, zones_param_file
+import yaml
+
+from .zones import ZONE_COLOURS, court_layout, layout_zones, room_axes, zones_param_file
 
 
 def shift_origin(bounds: dict, exits: dict, colour: str):
@@ -46,6 +58,27 @@ def zone_file(start, ahead, side, side_is_left, along_long, args, command):
         "Exit poses are zone centres; navigation checks at launch that the whole car fits."))
 
 
+def court_zone_file(args, command) -> str:
+    """The zone file in Mapping's court frame, from its arena.yaml."""
+    a = yaml.safe_load(Path(args.mapping_arena).expanduser().read_text(encoding="utf-8"))
+    length, width = float(a["court_length_m"]), float(a["court_width_m"])
+    first = width if a["first_wall"] == "short" else length
+    other = length if a["first_wall"] == "short" else width
+    if args.sheet:
+        zl, zw = float(a["zone_length_m"]), float(a["zone_width_m"])
+        # [CHECK] sheet orientation: zone_length_m along the long walls.
+        zone_x, zone_y = (zw, zl) if a["first_wall"] == "short" else (zl, zw)
+    else:
+        zone_x = zone_y = args.zone_size
+    bounds, exits = court_layout(first, other, a["corner_zones_ccw"], zone_x, zone_y)
+    c = a["corner_zones_ccw"]
+    return zones_param_file(bounds, exits, frame=(
+        f"Mapping's court frame: origin {c[0]} corner, +x to {c[1]}, +y to {c[3]}"), comment=(
+        f"Court {first} x {other} m, zones {zone_x} x {zone_y} m; same file for every start zone.\n"
+        f"Generated: make_arena_zones {command}\n"
+        "Exit poses are zone centres; navigation checks at launch that the whole car fits."))
+
+
 def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--start", choices=ZONE_COLOURS, help="start zone colour (drawn on the day)")
@@ -64,9 +97,25 @@ def main(argv=None):
     ap.add_argument("--zone-size", type=float, default=1.5, help="corner zone edge, m (scoring sheet: 1.5)")
     ap.add_argument("--origin", choices=ZONE_COLOURS, help="colour of the zone whose centre is (0,0); "
                                                          "default: the start zone")
+    ap.add_argument("--mapping-arena", metavar="ARENA_YAML",
+                    help="zones in Mapping's court frame, from mapping_package/config/arena.yaml")
+    ap.add_argument("--sheet", action="store_true",
+                    help="with --mapping-arena: zones are the measured sheets, not --zone-size squares")
     ap.add_argument("-o", "--output", default="-", help="output file (default: stdout)")
     args = ap.parse_args(argv)
     command = " ".join(sys.argv[1:] if argv is None else argv)
+
+    if args.mapping_arena:
+        try:
+            text = court_zone_file(args, command)
+        except (ValueError, KeyError, OSError) as e:
+            ap.error(f"{args.mapping_arena}: {e}")
+        if args.output == "-":
+            print(text, end="")
+        else:
+            Path(args.output).write_text(text, encoding="utf-8")
+            print(f"wrote {args.output}")
+        return
 
     if args.all_starts:
         if args.start or args.ahead:

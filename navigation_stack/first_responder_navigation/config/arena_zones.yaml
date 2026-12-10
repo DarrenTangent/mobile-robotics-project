@@ -1,16 +1,17 @@
-# Default zone file = arena_zones_red.yaml (car starts in red). For another start zone use
-# arena_zones_<colour>.yaml; all four: make_arena_zones --all-starts config/
-# Corner zones in the map frame (origin: start-zone centre, x towards the ahead zone).
+# DEFAULT zone file for the run: Mapping's court frame, (0,0) = the red zone's corner (team decision 2026-12-10).
+# arena_zones_<colour>.yaml are the older start-centred files, kept for planning_test.sh / robot_test.sh.
+# Corner zones in the map frame (Mapping's court frame: origin red corner, +x to yellow, +y to green).
 # Same keys as mission_control; load this file into both packages.
-# Start zone: red. +x towards yellow (Mapping's heading_towards: yellow), green to the left.
-# Generated: make_arena_zones --all-starts config
+# Court 6.38 x 9.72 m, zones 1.5 x 1.5 m; same file for every start zone.
+# Generated: make_arena_zones --mapping-arena ../../mapping_package/config/arena.yaml -o config/arena_zones.yaml
 # Exit poses are zone centres; navigation checks at launch that the whole car fits.
 /**:
   ros__parameters:
-    red_zone_bounds: [-0.750, -0.750, 0.750, 0.750]
-    blue_zone_bounds: [4.130, 7.470, 5.630, 8.970]
-    green_zone_bounds: [-0.750, 7.470, 0.750, 8.970]
-    yellow_zone_bounds: [4.130, -0.750, 5.630, 0.750]
-    blue_exit_pose: [4.880, 8.220, 1.035]
-    green_exit_pose: [0.000, 8.220, 2.107]
-    yellow_exit_pose: [4.880, 0.000, -1.035]
+    red_zone_bounds: [0.000, 0.000, 1.500, 1.500]
+    blue_zone_bounds: [4.880, 8.220, 6.380, 9.720]
+    green_zone_bounds: [0.000, 8.220, 1.500, 9.720]
+    yellow_zone_bounds: [4.880, 0.000, 6.380, 1.500]
+    red_exit_pose: [0.750, 0.750, -2.107]
+    blue_exit_pose: [5.630, 8.970, 1.035]
+    green_exit_pose: [0.750, 8.970, 2.107]
+    yellow_exit_pose: [5.630, 0.750, -1.035]

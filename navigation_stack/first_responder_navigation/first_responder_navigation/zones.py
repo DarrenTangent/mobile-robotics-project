@@ -162,9 +162,35 @@ def room_axes(start: str, facing: str = "short", corners: dict = ROOM_CORNERS):
     return ahead, side, side_is_left, facing == "long"
 
 
-def zones_param_file(bounds: dict, exits: dict, comment: str = "") -> str:
+def court_layout(first_wall_m: float, other_wall_m: float, corners_ccw, zone_x: float, zone_y: float):
+    """Zone bounds and exit poses in Mapping's court frame (mapping_package/config/arena.yaml).
+
+    Origin at the court corner of corners_ccw[0]; +x along the first wall (`first_wall_m` long)
+    to corners_ccw[1]; +y along the other wall to corners_ccw[3] (counter-clockwise). Each zone
+    is `zone_x` x `zone_y` in its corner. Every zone gets an exit pose (centre, facing into the
+    corner): the start zone is drawn on the day and is never used as the exit.
+    """
+    corners_ccw = list(corners_ccw)
+    if sorted(corners_ccw) != sorted(ZONE_COLOURS):
+        raise ValueError(f"corners_ccw must list each of {ZONE_COLOURS} once, got {corners_ccw}")
+    if not (first_wall_m > 2 * zone_x and other_wall_m > 2 * zone_y):
+        raise ValueError("the zones must fit twice along each wall")
+    W, L = first_wall_m, other_wall_m
+    corner_xy = dict(zip(corners_ccw, ((0.0, 0.0), (W, 0.0), (W, L), (0.0, L))))
+    bounds, exits = {}, {}
+    for c, (x, y) in corner_xy.items():
+        x0 = 0.0 if x == 0.0 else W - zone_x
+        y0 = 0.0 if y == 0.0 else L - zone_y
+        bounds[c] = (round(x0, 4), round(y0, 4), round(x0 + zone_x, 4), round(y0 + zone_y, 4))
+        zx, zy = x0 + zone_x / 2, y0 + zone_y / 2
+        exits[c] = (round(zx, 4), round(zy, 4), round(math.atan2(zy - L / 2, zx - W / 2), 4))
+    return bounds, exits
+
+
+def zones_param_file(bounds: dict, exits: dict, comment: str = "",
+                     frame: str = "origin: start-zone centre, x towards the ahead zone") -> str:
     """A ROS 2 parameter file any node can load (wildcard node name)."""
-    lines = ["# Corner zones in the map frame (origin: start-zone centre, x towards the ahead zone).",
+    lines = [f"# Corner zones in the map frame ({frame}).",
              "# Same keys as mission_control; load this file into both packages."]
     if comment:
         lines += [f"# {line}" for line in comment.splitlines()]
