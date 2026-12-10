@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from math import isfinite
+from math import degrees, isfinite
 from time import monotonic
 from typing import Any, List, Optional, Tuple
 
@@ -14,6 +14,7 @@ from nav2_msgs.action import NavigateToPose
 from rclpy.action import ActionClient
 from rclpy.node import Node
 from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy
+from rcl_interfaces.msg import SetParametersResult
 from rclpy.task import Future
 from std_msgs.msg import Bool
 from std_srvs.srv import Trigger
@@ -24,10 +25,14 @@ from .state import (
     Dwelling, Estimating, Kind, Navigating, Outcome, Phase, Premapping, Requests, Stopped,
     Stopping, WaitingForStart, describe, lifecycle_state,
 )
-from .zones import ZONE_NAMES, load_zones, zone_containing
+from .zones import ZONE_NAMES, load_zones, map_pose, parse_start, zone_containing
 
 TICK_SECONDS = 0.05
 STATUS_SECONDS = 0.5  # heartbeat, so a silent controller is distinguishable from a quiet one
+# Standard deviations sent with the declared start on initialpose: the car is placed by hand.
+START_XY_STD = 0.1   # m
+START_YAW_STD = 0.1  # rad
+START_PARAMETERS = ("start_zone", "start_heading_deg")
 ESTIMATE_TIMEOUT_SECONDS = 1.0
 RETRY_SECONDS = 0.25  # back-off after a round of estimates finds no usable goal
 PREMAP_START_TIMEOUT_SECONDS = 5.0
@@ -114,6 +119,8 @@ class MissionController(Node):
         self.goal_outstanding = False
         self.clue_epoch_ns = 0  # perception results captured before this belong to an old run
         self.start_zone: Optional[int] = None
+        # (zone, heading in rad) declared by the operator; None: the zone follows the pose.
+        self.declared_start: Optional[Tuple[int, float]] = None
         self.pose: Optional[PoseStamped] = None
         self.pose_received_at: Optional[float] = None
         self.viewpoints: List[PoseStamped] = []
@@ -126,6 +133,10 @@ class MissionController(Node):
         self.status = self.create_publisher(MissionStatus, "mission/status", STATUS_QOS)
         # car_control lets the gamepad drive only while this stays fresh and true.
         self.manual_control = self.create_publisher(Bool, "mission/manual_control", 1)
+        # The declared start: resets localization, and is kept for the dashboard
+        # (an empty frame_id means no declared start).
+        self.initial_pose = self.create_publisher(PoseWithCovarianceStamped, "initialpose", 1)
+        self.start_pose = self.create_publisher(PoseStamped, "mission/start_pose", STATUS_QOS)
         viewpoints_qos = QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL)
         self.create_subscription(
             PoseWithCovarianceStamped, "localization/pose", self.on_pose, 10
@@ -151,6 +162,17 @@ class MissionController(Node):
         self.create_service(Trigger, "mission/premap_stop", self.service(self.premap_stop))
         self.create_timer(TICK_SECONDS, self.tick)
         self.create_timer(STATUS_SECONDS, self.publish_status)
+        # The operator declares the start (dashboard or `ros2 param set`). Declared before the
+        # callback is added, so a value given at launch goes through declare_start below.
+        start_zone = self.declare_parameter("start_zone", "").value
+        start_heading = self.declare_parameter("start_heading_deg", 0.0).value
+        self.add_on_set_parameters_callback(self.on_set_parameters)
+        if start_zone:
+            success, message = self.declare_start(start_zone, start_heading)
+            if not success:
+                self.get_logger().error(f"Start from the launch parameters: {message}")
+        else:
+            self.publish_start_pose()
         self.publish_status()
 
     @property
@@ -246,7 +268,11 @@ class MissionController(Node):
         self.observed_clues = []
         self.exit_color = None
         self.phase = WaitingForStart()
-        if self.pose is not None:
+        if self.declared_start is not None:
+            # A restart puts the car back in its start zone: the same declared start.
+            self.start_zone = self.declared_start[0]
+            self.publish_start_pose(reset_localization=True)
+        elif self.pose is not None:
             self.update_start_zone()
         return True, f"Run {self.run_id} is ready"
 
@@ -335,7 +361,10 @@ class MissionController(Node):
             self.update_start_zone()
 
     def update_start_zone(self) -> None:
-        """Track the zone under the car until a run starts; the run keeps that zone."""
+        """Track the zone under the car until a run starts; the run keeps that zone.
+        A declared start fixes the zone instead."""
+        if self.declared_start is not None:
+            return
         zone = zone_containing(self.zone_bounds, self.pose.pose.position)
         if zone == self.start_zone:
             return
@@ -345,6 +374,70 @@ class MissionController(Node):
         else:
             self.get_logger().info(f"Start zone inferred: {ZONE_NAMES[zone]}")
         self.publish_status()
+
+    # The declared start
+
+    def on_set_parameters(self, parameters) -> SetParametersResult:
+        changes = {p.name: p.value for p in parameters if p.name in START_PARAMETERS}
+        if not changes:
+            return SetParametersResult(successful=True)
+        zone = changes.get("start_zone", self.get_parameter("start_zone").value)
+        heading = changes.get("start_heading_deg", self.get_parameter("start_heading_deg").value)
+        success, message = self.declare_start(zone, heading)
+        # Separate call sites: Foxy's logger rejects one site logging at two levels.
+        if success:
+            self.get_logger().info(f"Declare start: {message}")
+        else:
+            self.get_logger().warning(f"Declare start refused: {message}")
+        return SetParametersResult(successful=success, reason=message)
+
+    def declare_start(self, zone_name: Any, heading_deg: Any) -> Tuple[bool, str]:
+        """Fix the run's start zone and put localization at its centre with the heading
+        (degrees, map frame, counterclockwise from +x). An empty zone name clears it."""
+        if self.state != READY:
+            return False, f"The start can be declared only in READY; run {self.run_id} is {STATE_NAMES[self.state]}"
+        try:
+            zone, yaw = parse_start(zone_name, heading_deg)
+        except ValueError as error:
+            return False, str(error)
+        if zone is None:
+            self.declared_start = None
+            self.start_zone = None
+            if self.pose is not None:
+                self.update_start_zone()
+            self.publish_start_pose()
+            self.publish_status()
+            return True, "Cleared; the start zone follows the car's pose again"
+        if not self.zone_bounds:
+            return False, "Zone bounds are not configured"
+        self.declared_start = (zone, yaw)
+        self.start_zone = zone
+        x, y = self.zone_bounds[zone].center()
+        self.publish_start_pose(reset_localization=True)
+        self.publish_status()
+        return True, (
+            f"Start in the {ZONE_NAMES[zone]} zone at ({x:.2f}, {y:.2f}), heading {degrees(yaw):.0f} deg; "
+            "localization reset to it"
+        )
+
+    def publish_start_pose(self, reset_localization: bool = False) -> None:
+        """Publish the declared start on mission/start_pose (empty frame_id: none) and, if
+        asked, on initialpose so localization restarts from it."""
+        if self.declared_start is None:
+            self.start_pose.publish(PoseStamped())
+            return
+        zone, yaw = self.declared_start
+        pose = map_pose(*self.zone_bounds[zone].center(), yaw)
+        pose.header.stamp = self.get_clock().now().to_msg()
+        self.start_pose.publish(pose)
+        if reset_localization:
+            message = PoseWithCovarianceStamped(header=pose.header)
+            message.pose.pose = pose.pose
+            covariance = [0.0] * 36
+            covariance[0] = covariance[7] = START_XY_STD ** 2
+            covariance[35] = START_YAW_STD ** 2
+            message.pose.covariance = covariance
+            self.initial_pose.publish(message)
 
     def pose_ready(self, now: float) -> bool:
         return self.pose_received_at is not None and now - self.pose_received_at <= self.pose_timeout

@@ -462,3 +462,58 @@ def test_grid_and_pose_are_streamed(served):
     assert by_name["map"]["topic"] == "mapping/premap_grid"
     assert by_name["map"]["counts"] == {"occupied": 1, "free": 2, "unknown": 1}
     assert by_name["pose"] == {"topic": "odom_test", "frame": "odom", "x": 0.5, "y": 0.0, "yaw": 0.0}
+
+
+def double_array(values):
+    from rcl_interfaces.msg import ParameterType, ParameterValue
+    return ParameterValue(type=ParameterType.PARAMETER_DOUBLE_ARRAY, double_array_value=values)
+
+
+def test_zones_json_reads_the_four_zone_parameters_in_order():
+    from mission_control.dashboard import zones_json
+    zones = zones_json([double_array([0.0, 0.0, 1.5, 1.5]), double_array([4.88, 8.22, 6.38, 9.72]),
+                        double_array([0.0, 8.22, 1.5, 9.72]), double_array([4.88, 0.0, 6.38, 1.5])])
+    assert list(zones) == ["red", "blue", "green", "yellow"]
+    assert zones["blue"] == {"min_x": 4.88, "min_y": 8.22, "max_x": 6.38, "max_y": 9.72}
+
+
+def test_zones_json_needs_all_four_valid_zones():
+    from rcl_interfaces.msg import ParameterValue
+    from mission_control.dashboard import zones_json
+    good = double_array([0.0, 0.0, 1.5, 1.5])
+    assert zones_json([good, good, good, ParameterValue()]) is None              # not set
+    assert zones_json([good, good, good, double_array([1.0, 1.0, 0.0, 0.0])]) is None  # empty box
+    assert zones_json([good, good, good, double_array([float("nan")] * 4)]) is None
+
+
+def test_start_pose_json_empty_frame_means_no_declared_start():
+    from geometry_msgs.msg import PoseStamped
+    from mission_control.dashboard import start_pose_json
+    from mission_control.zones import map_pose
+    assert start_pose_json(PoseStamped()) is None
+    pose = map_pose(0.75, 0.75, 1.0)
+    assert start_pose_json(pose) == {
+        "topic": "mission/start_pose", "frame": "map", "x": 0.75, "y": 0.75, "yaw": 1.0}
+
+
+@pytest.mark.parametrize("body, expected", [
+    (b'{"zone": "red", "heading_deg": 90}', ("red", 90.0)),
+    (b'{"zone": "", "heading_deg": 0}', ("", 0.0)),
+    (b'{}', ("", 0.0)),
+])
+def test_parse_declare_start(body, expected):
+    from mission_control.dashboard import parse_declare_start
+    assert parse_declare_start(body) == expected
+
+
+@pytest.mark.parametrize("body, message", [
+    (b"not json", "The request body is not JSON"),
+    (b"[1]", "The request body must be a JSON object"),
+    (b'{"zone": 3}', "zone must be a string"),
+    (b'{"zone": "red", "heading_deg": "north"}', "heading_deg must be a finite number"),
+    (b'{"zone": "red", "heading_deg": true}', "heading_deg must be a finite number"),
+])
+def test_parse_declare_start_refuses_bad_bodies(body, message):
+    from mission_control.dashboard import parse_declare_start
+    with pytest.raises(ValueError, match=message):
+        parse_declare_start(body)

@@ -2,8 +2,11 @@
 
 Serves one page plus a Server-Sent Events stream of `mission/status`, the controller's
 log lines, the load, memory and temperatures of the computer the dashboard runs on, and
-the occupancy grids and robot poses for the map view. Optional POST endpoints call the `mission/start`, `mission/stop`, `mission/reset`,
-`mission/premap_start` and `mission/premap_stop` services. HTTP runs on its own threads;
+the occupancy grids and robot poses for the map view, the four zones (read from the
+controller's parameters) and the declared start. Optional POST endpoints call the
+`mission/start`, `mission/stop`, `mission/reset`, `mission/premap_start` and
+`mission/premap_stop` services, and `mission/declare_start` sets the controller's
+`start_zone` and `start_heading_deg` parameters. HTTP runs on its own threads;
 every ROS call happens on the executor thread.
 """
 from __future__ import annotations
@@ -21,9 +24,10 @@ from typing import Any, Deque, Dict, List, Optional, Tuple
 
 import rclpy
 from first_responder_interfaces.msg import MissionStatus, ReportedTargets, StandeeDetection
-from geometry_msgs.msg import PoseWithCovarianceStamped
+from geometry_msgs.msg import PoseStamped, PoseWithCovarianceStamped
 from nav_msgs.msg import OccupancyGrid, Odometry
-from rcl_interfaces.msg import Log
+from rcl_interfaces.msg import Log, Parameter, ParameterType, ParameterValue
+from rcl_interfaces.srv import GetParameters, SetParametersAtomically
 from rclpy.node import Node
 from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy, qos_profile_sensor_data
 from sensor_msgs.msg import Joy
@@ -34,10 +38,13 @@ from .controller import STATUS_QOS, shutdown
 from .machine_stats import GPU_LOAD_PATH, MachineStats
 from .map_view import grid_json, pose_json
 from .state import STATE_NAMES
-from .zones import ZONE_NAMES
+from .zones import ZONE_NAMES, ZoneBounds
 
 PAGE = Path(__file__).with_name("web") / "index.html"
 COMMANDS = ("start", "stop", "reset", "premap_start", "premap_stop")
+DECLARE_START = "declare_start"
+ZONES_PERIOD_SECONDS = 5.0  # how often the zone bounds are read from the controller
+ZONE_PARAMETERS = [f"{name}_zone_bounds" for name in ZONE_NAMES.values()]
 COMMAND_HEADER = "X-Mission-Dashboard"  # forces a CORS preflight, which we never answer
 COMMAND_TIMEOUT_SECONDS = 3.0
 STREAM_PING_SECONDS = 1.0
@@ -107,6 +114,45 @@ def targets_json(message: ReportedTargets) -> Dict[str, Any]:
             for target in message.targets
         ],
     }
+
+
+def start_pose_json(message: PoseStamped) -> Optional[Dict[str, Any]]:
+    """The declared start, or None when the controller has none (empty frame_id)."""
+    if not message.header.frame_id:
+        return None
+    return pose_json(message.header, message.pose, "mission/start_pose")
+
+
+def zones_json(values: List[ParameterValue]) -> Optional[Dict[str, Dict[str, float]]]:
+    """The four zones from the controller's `<colour>_zone_bounds` parameters, in ZONE_NAMES
+    order, or None if any is missing or invalid."""
+    zones = {}
+    for name, value in zip(ZONE_NAMES.values(), values):
+        bounds = list(value.double_array_value) if value.type == ParameterType.PARAMETER_DOUBLE_ARRAY else []
+        if len(bounds) != 4 or not all(math.isfinite(b) for b in bounds):
+            return None
+        zone = ZoneBounds(*bounds)
+        if not (zone.min_x < zone.max_x and zone.min_y < zone.max_y):
+            return None
+        zones[name] = zone._asdict()
+    return zones if len(zones) == len(ZONE_NAMES) else None
+
+
+def parse_declare_start(body: bytes) -> Tuple[str, float]:
+    """The zone name and heading of a declare_start request body,
+    {"zone": "red", "heading_deg": 90}. Raises ValueError with a message for the operator."""
+    try:
+        request = json.loads(body.decode() or "{}")
+    except (UnicodeDecodeError, ValueError):
+        raise ValueError("The request body is not JSON") from None
+    if not isinstance(request, dict):
+        raise ValueError("The request body must be a JSON object")
+    zone, heading = request.get("zone", ""), request.get("heading_deg", 0)
+    if not isinstance(zone, str):
+        raise ValueError("zone must be a string")
+    if isinstance(heading, bool) or not isinstance(heading, (int, float)) or not math.isfinite(heading):
+        raise ValueError("heading_deg must be a finite number")
+    return zone, float(heading)
 
 
 def gamepad_json(message: Joy) -> Dict[str, Any]:
@@ -215,8 +261,9 @@ class Hub:
 
 
 class CommandRequest:
-    def __init__(self, command: str) -> None:
+    def __init__(self, command: str, arguments: Optional[Tuple[str, float]] = None) -> None:
         self.command = command
+        self.arguments = arguments  # (zone, heading_deg) for declare_start
         self.done = threading.Event()
         self.result: Tuple[int, Dict[str, Any]] = (
             HTTPStatus.GATEWAY_TIMEOUT,
@@ -288,6 +335,16 @@ class MissionDashboard(Node):
         self.command_clients = {
             command: self.create_client(Trigger, f"mission/{command}") for command in COMMANDS
         }
+        # The controller's parameter services: zone bounds to draw, and the declared start.
+        controller_node = f"{self.get_namespace().rstrip('/')}/{controller_name}"
+        self.get_controller_parameters = self.create_client(GetParameters, f"{controller_node}/get_parameters")
+        self.set_controller_parameters = self.create_client(
+            SetParametersAtomically, f"{controller_node}/set_parameters_atomically"
+        )
+        self.zones_request = None
+        self.create_subscription(PoseStamped, "mission/start_pose", self.on_start_pose, STATUS_QOS)
+        self.create_timer(ZONES_PERIOD_SECONDS, self.request_zones)
+        self.request_zones()
         self.pending: "queue.Queue[CommandRequest]" = queue.Queue()
         self.wake = self.create_guard_condition(self.send_pending_commands)
         self.server: Optional[ThreadingHTTPServer] = None
@@ -296,6 +353,25 @@ class MissionDashboard(Node):
 
     def on_status(self, message: MissionStatus) -> None:
         self.hub.set("status", status_json(message))
+
+    def on_start_pose(self, message: PoseStamped) -> None:
+        self.hub.set("start_pose", start_pose_json(message))
+
+    def request_zones(self) -> None:
+        """Read the zone bounds from the controller, so the map shows the zones it uses."""
+        if self.zones_request is not None or not self.get_controller_parameters.service_is_ready():
+            return
+        request = GetParameters.Request(names=ZONE_PARAMETERS)
+        self.zones_request = self.get_controller_parameters.call_async(request)
+        self.zones_request.add_done_callback(self.on_zones)
+
+    def on_zones(self, future) -> None:
+        self.zones_request = None
+        if future.exception() is not None or future.result() is None:
+            return
+        zones = zones_json(future.result().values)
+        if zones is not None and zones != self.hub.get("zones"):
+            self.hub.set("zones", zones)
 
     def on_reported_targets(self, message: ReportedTargets) -> None:
         self.hub.set("reported_targets", targets_json(message))
@@ -351,6 +427,9 @@ class MissionDashboard(Node):
                 request = self.pending.get_nowait()
             except queue.Empty:
                 return
+            if request.command == DECLARE_START:
+                self.send_declare_start(request)
+                continue
             client = self.command_clients[request.command]
             if not client.service_is_ready():
                 request.finish(
@@ -360,6 +439,44 @@ class MissionDashboard(Node):
                 continue
             future = client.call_async(Trigger.Request())
             future.add_done_callback(lambda done, request=request: self.on_reply(done, request))
+
+    def send_declare_start(self, request: CommandRequest) -> None:
+        if not self.set_controller_parameters.service_is_ready():
+            request.finish(
+                HTTPStatus.SERVICE_UNAVAILABLE,
+                {"success": False, "message": "The mission controller is not running"},
+            )
+            return
+        zone, heading = request.arguments
+        parameters = [
+            Parameter(name="start_zone", value=ParameterValue(
+                type=ParameterType.PARAMETER_STRING, string_value=zone)),
+            Parameter(name="start_heading_deg", value=ParameterValue(
+                type=ParameterType.PARAMETER_DOUBLE, double_value=heading)),
+        ]
+        future = self.set_controller_parameters.call_async(
+            SetParametersAtomically.Request(parameters=parameters)
+        )
+        future.add_done_callback(lambda done: self.on_declare_reply(done, request))
+
+    @staticmethod
+    def on_declare_reply(future, request: CommandRequest) -> None:
+        if future.exception() is not None or future.result() is None:
+            request.finish(
+                HTTPStatus.BAD_GATEWAY, {"success": False, "message": "The parameter call failed"}
+            )
+            return
+        result = future.result().result
+        if result.successful:
+            # Foxy drops the reason of a successful set, so say what was asked for.
+            zone, heading = request.arguments
+            message = (
+                f"Start declared: {zone} zone centre, heading {heading:.0f}°; localization reset"
+                if zone else "Declared start cleared; the start zone follows the car's pose"
+            )
+        else:
+            message = result.reason or "Refused"
+        request.finish(HTTPStatus.OK, {"success": result.successful, "message": message})
 
     @staticmethod
     def on_reply(future, request: CommandRequest) -> None:
@@ -373,8 +490,10 @@ class MissionDashboard(Node):
 
     # HTTP threads
 
-    def command(self, command: str) -> Tuple[int, Dict[str, Any]]:
-        request = CommandRequest(command)
+    def command(
+        self, command: str, arguments: Optional[Tuple[str, float]] = None
+    ) -> Tuple[int, Dict[str, Any]]:
+        request = CommandRequest(command, arguments)
         self.pending.put(request)
         self.wake.trigger()
         request.done.wait(COMMAND_TIMEOUT_SECONDS)
@@ -416,6 +535,8 @@ class DashboardHandler(BaseHTTPRequestHandler):
                     "gamepad": hub.get("gamepad"),
                     "drive": hub.get("drive"),
                     "machine": hub.get("machine"),
+                    "zones": hub.get("zones"),
+                    "start_pose": hub.get("start_pose"),
                     "commands": self.dashboard.allow_commands,
                 },
             )
@@ -426,10 +547,9 @@ class DashboardHandler(BaseHTTPRequestHandler):
 
     def do_POST(self) -> None:
         length = int(self.headers.get("Content-Length") or 0)
-        if length:
-            self.rfile.read(length)
+        body = self.rfile.read(length) if length else b""
         command = self.path[len("/mission/"):] if self.path.startswith("/mission/") else None
-        if command not in COMMANDS:
+        if command not in COMMANDS and command != DECLARE_START:
             self.send_json(HTTPStatus.NOT_FOUND, {"success": False, "message": "Not found"})
         elif not self.dashboard.allow_commands:
             self.send_json(
@@ -440,6 +560,13 @@ class DashboardHandler(BaseHTTPRequestHandler):
             self.send_json(
                 HTTPStatus.FORBIDDEN, {"success": False, "message": f"Missing {COMMAND_HEADER}"}
             )
+        elif command == DECLARE_START:
+            try:
+                arguments = parse_declare_start(body)
+            except ValueError as error:
+                self.send_json(HTTPStatus.BAD_REQUEST, {"success": False, "message": str(error)})
+            else:
+                self.send_json(*self.dashboard.command(command, arguments))
         else:
             self.send_json(*self.dashboard.command(command))
 

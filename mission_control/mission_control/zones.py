@@ -1,8 +1,8 @@
 from __future__ import annotations
 
 from collections.abc import Sequence
-from math import atan2, copysign, cos, isfinite, remainder, sin, tau
-from typing import NamedTuple
+from math import atan2, copysign, cos, isfinite, pi, radians, remainder, sin, tau
+from typing import Any, NamedTuple
 
 from first_responder_interfaces.msg import ExitClue
 from geometry_msgs.msg import Point, PoseStamped
@@ -24,6 +24,31 @@ class ZoneBounds(NamedTuple):
 
     def contains(self, point: Point) -> bool:
         return self.min_x <= point.x <= self.max_x and self.min_y <= point.y <= self.max_y
+
+    def center(self) -> tuple[float, float]:
+        return (self.min_x + self.max_x) / 2, (self.min_y + self.max_y) / 2
+
+
+ZONE_COLORS: dict[str, int] = {name: color for color, name in ZONE_NAMES.items()}
+
+
+def parse_start(zone_name: Any, heading_deg: Any) -> tuple[int | None, float]:
+    """The zone colour and the heading in radians, in (-pi, pi], of an operator's start
+    declaration. An empty zone name means none (the start zone follows the pose again).
+    Raises ValueError with a message for the operator."""
+    name = str(zone_name).strip().lower()
+    try:
+        degrees = float(heading_deg)
+    except (TypeError, ValueError):
+        raise ValueError(f"The heading must be a number of degrees, not {heading_deg!r}") from None
+    if not isfinite(degrees):
+        raise ValueError("The heading must be a finite number of degrees")
+    if not name:
+        return None, 0.0
+    if name not in ZONE_COLORS:
+        raise ValueError(f"Unknown start zone {zone_name!r}; use red, blue, green or yellow")
+    yaw = remainder(radians(degrees), tau)
+    return ZONE_COLORS[name], yaw + tau if yaw <= -pi else yaw
 
 
 def map_pose(x: float, y: float, yaw: float) -> PoseStamped:
