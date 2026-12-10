@@ -443,10 +443,13 @@ start_navigation() {
 
 bring_up() { start_localisation && check_robot && start_navigation; }
 
-run_goal() {  # run_goal <label> <x> <y> <yawdeg> <timeout>: 0 if SUCCEEDED
+run_goal() {  # run_goal <label> <x> <y> <yawdeg> <timeout> [cancel_after]: 0 if SUCCEEDED
+    # cancel_after counts from when navigation accepts the goal; the timeout also covers the
+    # Python start, which takes many seconds on a busy Jetson.
     echo "  -> $1: goal ($2, $3, $4 deg)"
+    local extra=(); [ -n "${6:-}" ] && extra=(--cancel-after "$6")
     timeout -s INT "$5" ros2 run first_responder_navigation mock_mission go "$2" "$3" "$4" --deg \
-        --log "$OUT/drives.csv" 2>&1 | tee -a "$OUT/drills.log"
+        --log "$OUT/drives.csv" "${extra[@]}" 2>&1 | tee -a "$OUT/drills.log"
     grep -q "SUCCEEDED" <(tail -3 "$OUT/drills.log")
 }
 
@@ -570,14 +573,15 @@ cmd_wheels() {
     say "Wheels-up test: the car must be ON BLOCKS, wheels clear of the ground"
     [ "$(ask "car on blocks? [y/N]:")" = y ] || { echo "  not on blocks: stopping"; exit 1; }
     bring_up || return 1
-    # Odometry does not move on blocks, so navigation keeps asking; each goal is cancelled after 6 s.
-    run_goal "forward" 2.0 0.0 0 6
+    # Odometry does not move on blocks, so navigation keeps asking; each goal is cancelled 6 s
+    # after navigation accepted it (60 s limit for the whole step, Python starts slowly).
+    run_goal "forward" 2.0 0.0 0 60 6
     local r; r="$(ask "did the wheels turn FORWARD (car would drive towards its camera)? [y/n]:")"
     [ "${r:0:1}" = y ] && pass "forward is forward" || fail "wheels: forward command did not drive forward: $r"
-    run_goal "left" 1.2 1.2 90 6
+    run_goal "left" 1.2 1.2 90 60 6
     r="$(ask "did the front wheels steer LEFT? [y/n]:")"
     [ "${r:0:1}" = y ] && pass "left is left" || fail "steering: left command did not steer left: $r"
-    run_goal "right" 1.2 -1.2 -90 6
+    run_goal "right" 1.2 -1.2 -90 60 6
     r="$(ask "did the front wheels steer RIGHT? [y/n]:")"
     [ "${r:0:1}" = y ] && pass "right is right" || fail "steering: right command did not steer right: $r"
     r="$(ask "did the wheels STOP within ~1 s after each goal was cancelled? [y/n]:")"

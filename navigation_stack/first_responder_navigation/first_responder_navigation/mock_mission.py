@@ -143,8 +143,9 @@ class MockMission(Node):
         return out
 
     # ------------------------------------------------------------------ driving
-    def drive(self, goal: PoseStamped) -> Tuple[bool, float]:
-        """NavigateToPose; returns (succeeded, wall seconds). Ctrl-C cancels the goal."""
+    def drive(self, goal: PoseStamped, cancel_after: float = 0.0) -> Tuple[bool, float]:
+        """NavigateToPose; returns (succeeded, wall seconds). Ctrl-C cancels the goal, and so does
+        `cancel_after` > 0 seconds after the goal was accepted (wheels test on blocks)."""
         if not self.nav.wait_for_server(timeout_sec=5.0):
             raise RuntimeError("navigate_to_pose action server is not available")
         goal.header.stamp = self.get_clock().now().to_msg()
@@ -166,8 +167,17 @@ class MockMission(Node):
             print("!! goal rejected")
             return False, 0.0
         result = handle.get_result_async()
+        print(f"   goal accepted{f', cancelling after {cancel_after:.0f} s' if cancel_after > 0 else ''}", flush=True)
         try:
-            rclpy.spin_until_future_complete(self, result)
+            if cancel_after > 0:
+                rclpy.spin_until_future_complete(self, result, timeout_sec=cancel_after)
+                if not result.done():
+                    print("   time up: cancelling goal", flush=True)
+                    cancel = handle.cancel_goal_async()
+                    rclpy.spin_until_future_complete(self, cancel, timeout_sec=3.0)
+                    return False, time.monotonic() - t0
+            else:
+                rclpy.spin_until_future_complete(self, result)
         except KeyboardInterrupt:
             print("\n!! cancelling goal")
             cancel = handle.cancel_goal_async()
@@ -226,14 +236,14 @@ def _log_row(path: Optional[str], row: list) -> None:
             csv.writer(f).writerow(row)
 
 
-def _go(node: MockMission, goal: PoseStamped, log: Optional[str]) -> bool:
+def _go(node: MockMission, goal: PoseStamped, log: Optional[str], cancel_after: float = 0.0) -> bool:
     start = node.start_pose(None)
     est = None
     if start is not None:
         status, est, _ = node.estimate_many([(start, goal)], 2.0)[0]
         print(f"-> {fmt(goal)}   estimate: {status} {'' if est is None else f'{est:.1f} s'}")
     try:
-        ok, actual = node.drive(goal)
+        ok, actual = node.drive(goal, cancel_after)
     finally:
         follow, node.follow = node.follow, None
         if follow is not None:
@@ -249,7 +259,8 @@ def _go(node: MockMission, goal: PoseStamped, log: Optional[str]) -> bool:
 
 
 def cmd_go(node: MockMission, a) -> int:
-    return 0 if _go(node, make_pose(a.x, a.y, math.radians(a.yaw) if a.deg else a.yaw), a.log) else 1
+    return 0 if _go(node, make_pose(a.x, a.y, math.radians(a.yaw) if a.deg else a.yaw), a.log,
+                    a.cancel_after) else 1
 
 
 def cmd_run(node: MockMission, a) -> int:
@@ -295,6 +306,8 @@ def main(argv=None) -> int:
     s.add_argument("yaw", type=float, help="radians (or degrees with --deg)")
     s.add_argument("--deg", action="store_true")
     s.add_argument("--log", help="append estimate vs actual to this CSV")
+    s.add_argument("--cancel-after", type=float, default=0.0,
+                   help="cancel the goal this many seconds after it was accepted (0 = never)")
     s = sub.add_parser("run")
     s.add_argument("--goals", help='"x,y,yaw x,y,yaw ..."; default: exploration/viewpoints (refreshed)')
     s.add_argument("--max-goals", type=int, default=0, help="stop after this many (0 = all)")
