@@ -386,7 +386,8 @@ start_localisation() {
 check_robot() {
     sleep 2
     ros2 run first_responder_navigation check_robot --robot-config "$CONFIG" | tee "$OUT/check_robot.txt"
-    if grep -q "FAIL" "$OUT/check_robot.txt"; then
+    # "[FAIL]" lines, or a summary other than "0 FAIL, ..." (the summary itself contains "FAIL").
+    if grep -qF "[FAIL" "$OUT/check_robot.txt" || ! grep -q "^0 FAIL" "$OUT/check_robot.txt"; then
         fail "check_robot found problems (above)"; return 1
     fi
     pass "check_robot: no FAIL"
