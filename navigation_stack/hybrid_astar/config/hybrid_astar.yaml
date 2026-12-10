@@ -5,9 +5,9 @@
 # so tuned values can be copied into the Nav2 YAML later.
 
 vehicle:
-  length: 0.45                 # m, TBD: bumper to bumper
-  width: 0.30                  # m, TBD: widest point incl. wheels
-  base_link_to_center: 0.15    # m, TBD: base_link (rear axle) -> footprint centre, + is forward
+  length: 0.40                 # m, measured: bumper to bumper, whole car (frame 0.18 x 0.36)
+  width: 0.30                  # m, measured: widest point incl. wheels
+  base_link_to_center: 0.085   # m, ASSUMED axles centred (wheelbase 0.17 / 2): base_link (rear axle) -> footprint centre
   footprint_padding: 0.05      # m, safety margin added on every side
   minimum_turning_radius: 0.90 # m, TBD: R(v_max) from math_model/fit_turning_radius.py, plus margin
 

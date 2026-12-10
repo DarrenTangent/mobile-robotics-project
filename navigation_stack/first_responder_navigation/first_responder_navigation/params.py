@@ -18,8 +18,8 @@ from pathlib import Path
 
 import yaml
 
-ZONE_COLOURS = ("red", "blue", "green", "yellow")
-CORNERS = ("bottom_left", "bottom_right", "top_left", "top_right")
+from .zones import ZONE_COLOURS, bounds_from_params, exit_heading_range, exit_poses_from_params
+
 MAX_PADDED_HALF_WIDTH = 0.4  # m: obstacles are only 0.8 m apart
 _PLACEHOLDER = re.compile(r"^\$\{([A-Za-z0-9_.]+)\}$")
 
@@ -77,6 +77,8 @@ def derive(robot: dict, namespace: str = "") -> dict:
         "padded_half_width": round(half_w, 4),
         "inscribed_radius": round(inscribed_radius(pts, pad), 4),
         "stop_polygon": _rect(front + cm["stop_front_extension"], rear, half_w + cm["side_margin"]),
+        "stop_bumper_x": round(front, 4),
+        "planning_turning_radius": round(v["minimum_turning_radius"] * v.get("turning_radius_margin", 1.0), 4),
         "slowdown_polygon": _rect(front + cm["slowdown_front_extension"], rear, half_w + cm["side_margin"]),
         "max_velocity": [float(s["max_linear_vel"]), 0.0, round(w_max, 4)],
         "min_velocity": [-float(s["backup_speed"]), 0.0, -round(w_max, 4)],
@@ -130,7 +132,43 @@ def _get(params: dict, path: str):
 
 
 # --------------------------------------------------------------------------- validation
-def validate(params: dict, robot: dict, start_zone: str) -> list[str]:
+def zone_params(zones_file: dict) -> dict:
+    """The ros__parameters of a wildcard ("/**") zone file such as config/arena_zones.yaml."""
+    for key, section in (zones_file or {}).items():
+        if isinstance(section, dict) and "ros__parameters" in section:
+            return section["ros__parameters"]
+    raise ParamError("zone file has no '/**: ros__parameters:' section")
+
+
+def exit_fit_problems(vehicle: dict, bounds: dict, exits: dict, xy_tol: float, yaw_tol: float,
+                      margin: float) -> list[str]:
+    """Check the whole (unpadded) car ends inside the exit zone, with `margin` to spare, for
+    every heading the Mission Controller may pick (the quadrant facing the corner) and any
+    stop the goal checker accepts (within xy_tol and yaw_tol of the goal)."""
+    problems = []
+    pts = footprint_points(vehicle)
+    for colour, pose in exits.items():
+        x0, y0, x1, y1 = bounds[colour]
+        lo, hi = exit_heading_range(bounds, pose)
+        worst = math.inf
+        n_yaw = 25
+        for i in range(n_yaw):
+            yaw = lo - yaw_tol + (hi - lo + 2 * yaw_tol) * i / (n_yaw - 1)
+            c, s_ = math.cos(yaw), math.sin(yaw)
+            for k in range(9):  # goal point, and 8 points on the xy tolerance circle
+                ox = pose[0] + (xy_tol * math.cos(k * math.pi / 4) if k else 0.0)
+                oy = pose[1] + (xy_tol * math.sin(k * math.pi / 4) if k else 0.0)
+                for px, py in pts:
+                    wx, wy = ox + c * px - s_ * py, oy + s_ * px + c * py
+                    worst = min(worst, wx - x0, x1 - wx, wy - y0, y1 - wy)
+        if worst < margin:
+            problems.append(f"{colour} exit: the car can end {margin - worst:.3f} m short of fitting inside the zone "
+                            f"(goal tolerance {xy_tol} m / {yaw_tol} rad, margin {margin} m); "
+                            "move the exit pose towards the zone centre or tighten the goal tolerance")
+    return problems
+
+
+def validate(params: dict, robot: dict, start_zone: str, zones: dict) -> list[str]:
     """Raise ParamError for a broken rule; return warnings for doubtful values."""
     errors, warnings = [], []
     v, s, arena = robot["vehicle"], robot["speeds"], robot["arena"]
@@ -139,7 +177,9 @@ def validate(params: dict, robot: dict, start_zone: str) -> list[str]:
     gcm = _get(params, "global_costmap.global_costmap.ros__parameters")
     lcm = _get(params, "local_costmap.local_costmap.ros__parameters")
     goal = _get(params, "controller_server.ros__parameters.general_goal_checker")
-    behaviors = _get(params, "behavior_server.ros__parameters")
+    # Humble: behavior_server / behavior_plugins. Foxy: recoveries_server / recovery_plugins.
+    behaviors = (params.get("behavior_server") or params["recoveries_server"])["ros__parameters"]
+    behavior_plugins = behaviors.get("behavior_plugins", behaviors.get("recovery_plugins", []))
 
     half_w = v["width"] / 2 + v["footprint_padding"]
     if half_w >= MAX_PADDED_HALF_WIDTH:
@@ -147,31 +187,42 @@ def validate(params: dict, robot: dict, start_zone: str) -> list[str]:
                       "or the 0.8 m gaps between obstacles are impassable")
     if v["minimum_turning_radius"] <= 0:
         errors.append("vehicle.minimum_turning_radius must be > 0")
+    if v.get("turning_radius_margin", 1.0) < 1.0:
+        errors.append("vehicle.turning_radius_margin must be >= 1: plans tighter than the car can turn")
+    elif v.get("turning_radius_margin", 1.0) < 1.1:
+        warnings.append("vehicle.turning_radius_margin < 1.1: the controller has little steering left "
+                        "to correct errors on the tightest planned turns")
     if smac["motion_model_for_search"] != "DUBIN":
         errors.append("planner must use DUBIN (forward only): the camera cannot see behind the car")
     if smac["allow_unknown"] or not gcm["track_unknown_space"]:
         errors.append("unknown space must not be free: allow_unknown false, track_unknown_space true")
-    if rpp["allow_reversing"]:
+    if rpp.get("allow_reversing", False):  # Foxy's RPP has no such option and never reverses
         errors.append("RPP allow_reversing must be false")
     if rpp["use_rotate_to_heading"]:
         errors.append("RPP use_rotate_to_heading must be false: the car cannot turn on the spot")
-    for name in behaviors["behavior_plugins"]:
+    for name in behavior_plugins:
         if "spin" in name.lower() or "spin" in str(behaviors.get(name, {}).get("plugin", "")).lower():
             errors.append(f"behavior '{name}' is a spin: the car cannot turn on the spot")
     csf = {rpp["inflation_cost_scaling_factor"], gcm["inflation_layer"]["cost_scaling_factor"],
            lcm["inflation_layer"]["cost_scaling_factor"]}
     if len(csf) != 1:
         errors.append("RPP inflation_cost_scaling_factor must equal both inflation layers' cost_scaling_factor")
+    steps = [b for b in s.get("throttle_steps", [0.0]) if b > 0]
+    if steps and steps != sorted(set(steps)):
+        errors.append("speeds.throttle_steps must be ascending (m/s); [0.0] for a driver with continuous speeds")
 
-    max_xy = (arena["zone_size"] - v["length"]) / 2 - arena["exit_margin"]
-    if goal["xy_goal_tolerance"] > max_xy:
-        errors.append(f"xy_goal_tolerance {goal['xy_goal_tolerance']} m > {max_xy:.3f} m: "
-                      "the whole car might not end inside the exit zone")
-    if start_zone not in ZONE_COLOURS:
-        errors.append(f"start_zone must be one of {ZONE_COLOURS}, got {start_zone!r}")
-    corners = arena["corners"]
-    if set(corners) != set(CORNERS) or sorted(corners.values()) != sorted(ZONE_COLOURS):
-        errors.append(f"arena.corners must map {CORNERS} to the four colours {ZONE_COLOURS} once each")
+    if start_zone and start_zone not in ZONE_COLOURS:
+        errors.append(f"start_zone must be empty (infer from pose) or one of {ZONE_COLOURS}, got {start_zone!r}")
+    try:
+        bounds = bounds_from_params(zones)
+    except ValueError as e:
+        errors.append(f"zone file: {e}")
+    else:
+        exits = exit_poses_from_params(zones)
+        errors += exit_fit_problems(v, bounds, exits, goal["xy_goal_tolerance"], goal["yaw_goal_tolerance"],
+                                    arena["exit_margin"])
+        if not exits:
+            warnings.append("zone file has no <colour>_exit_pose: exit fit not checked")
 
     if errors:
         raise ParamError("navigation parameters break CLAUDE.md rules:\n  - " + "\n  - ".join(errors))
@@ -189,8 +240,12 @@ def validate(params: dict, robot: dict, start_zone: str) -> list[str]:
     return warnings
 
 
-def check_bt_xml(path, robot: dict) -> None:
-    """The behaviour tree must not spin, and may only back up slowly."""
+def check_bt_xml(path, robot: dict, distro: str = "humble") -> None:
+    """The behaviour tree must not spin, and may only back up slowly and backwards.
+
+    BackUp's sign differs: Humble backs up for a positive backup_dist, Foxy for a
+    negative one (a positive one drives forwards, blind into whatever is ahead).
+    """
     root = ET.parse(path).getroot()
     if any(True for _ in root.iter("Spin")):
         raise ParamError(f"{Path(path).name} contains a Spin node: the car cannot turn on the spot")
@@ -198,15 +253,54 @@ def check_bt_xml(path, robot: dict) -> None:
         speed = float(node.get("backup_speed", "0.025"))
         if speed > robot["speeds"]["backup_speed"]:
             raise ParamError(f"BackUp speed {speed} in {Path(path).name} exceeds speeds.backup_speed")
+        dist = float(node.get("backup_dist", "0.15" if distro == "humble" else "-0.15"))
+        if abs(dist) > robot["speeds"]["max_backup_distance"]:
+            raise ParamError(f"BackUp distance {abs(dist)} m in {Path(path).name} exceeds speeds.max_backup_distance")
+        if (dist <= 0) if distro == "humble" else (dist >= 0):
+            raise ParamError(f"BackUp backup_dist {dist} in {Path(path).name} would not reverse on {distro}: "
+                             f"use a {'positive' if distro == 'humble' else 'negative'} distance")
 
 
 # --------------------------------------------------------------------------- entry point
-def build_params(nav2: dict, robot: dict, *, start_zone: str, namespace: str = "",
-                 arena_origin=None, bt_xml: str = "") -> tuple[dict, list[str]]:
-    """Return (final parameter dict, warnings). Raises ParamError on a broken rule."""
+DISTROS = ("humble", "foxy")
+OWN_FILTER_NODES = ("velocity_smoother", "collision_monitor")
+HUMBLE_ONLY = ("behavior_server", "velocity_smoother", "collision_monitor", "costmap_filter_info_server")
+
+
+def merge_foxy(nav2: dict, foxy: dict) -> dict:
+    """The Foxy parameter set: nav2_params.yaml without its Humble-only sections, with
+    every section of nav2_params_foxy.yaml replacing the one of the same name."""
+    out = {k: copy.deepcopy(v) for k, v in nav2.items() if k not in HUMBLE_ONLY}
+    out.update(copy.deepcopy(foxy))
+    return out
+
+
+def build_params(nav2: dict, robot: dict, zones_file: dict, *, start_zone: str = "", namespace: str = "",
+                 bt_xml: str = "", own_filters: bool = False, distro: str = "humble",
+                 nav2_foxy: dict = None) -> tuple[dict, list[str]]:
+    """Return (final parameter dict, warnings). Raises ParamError on a broken rule.
+
+    distro "foxy": nav2_foxy (config/nav2_params_foxy.yaml) replaces the Nav2 server
+    sections, the watchdog stands in for the missing smoother and collision monitor
+    (own_filters is forced on), and keepout_mask draws on the /map grid for the
+    keep-out static layer.
+
+    own_filters: the localisation watchdog smooths and runs the stop box instead of
+    Nav2's velocity_smoother and collision_monitor (Foxy has neither). Those two are
+    then dropped from the lifecycle manager, and the watchdog reads cmd_vel_nav.
+
+    zones_file is the parsed shared zone file (config/arena_zones.yaml); the launch
+    file also passes it to keepout_mask directly.
+    """
+    if distro not in DISTROS:
+        raise ParamError(f"distro must be one of {DISTROS}, got {distro!r}")
+    if distro == "foxy":
+        if nav2_foxy is None:
+            raise ParamError("distro foxy needs nav2_foxy (config/nav2_params_foxy.yaml)")
+        nav2 = merge_foxy(nav2, nav2_foxy)
+        own_filters = True
     robot = copy.deepcopy(robot)
-    if arena_origin is not None:
-        robot["arena"]["origin_in_map"] = [float(x) for x in arena_origin]
+    zones = zone_params(zones_file)
     ctx = {**robot, "derived": derive(robot, namespace),
            "launch": {"start_zone": start_zone, "bt_xml": bt_xml}}
     params = substitute(copy.deepcopy(nav2), ctx)
@@ -221,17 +315,15 @@ def build_params(nav2: dict, robot: dict, *, start_zone: str, namespace: str = "
         "cost_scaling_gain": float(rpp["cost_scaling_gain"]),
         "inflation_cost_scaling_factor": float(rpp["inflation_cost_scaling_factor"]),
     })
-    a = robot["arena"]
-    keepout = _get(params, "keepout_mask.ros__parameters")
-    keepout.update({
-        "arena_width": float(a["width"]),
-        "arena_length": float(a["length"]),
-        "zone_size": float(a["zone_size"]),
-        "origin_in_map": [float(x) for x in a["origin_in_map"]],
-        **{f"corner_{c}": a["corners"][c] for c in CORNERS},
-    })
-
-    warnings = validate(params, robot, start_zone)
+    if own_filters:
+        watchdog = _get(params, "localisation_watchdog.ros__parameters")
+        watchdog.update({"smooth": True, "stop_box_enabled": True, "cmd_in_topic": "cmd_vel_nav"})
+        lifecycle = _get(params, "lifecycle_manager_navigation.ros__parameters")
+        lifecycle["node_names"] = [n for n in lifecycle["node_names"] if n not in OWN_FILTER_NODES]
+    if distro == "foxy":
+        _get(params, "keepout_mask.ros__parameters").update(
+            {"match_map_topic": robot["topics"]["map"], "free_value": -1})
+    warnings = validate(params, robot, start_zone, zones)
     return params, warnings
 
 

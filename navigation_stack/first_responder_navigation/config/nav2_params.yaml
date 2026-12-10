@@ -37,8 +37,10 @@ controller_server:
       plugin: "nav2_controller::SimpleGoalChecker"
       stateful: true
       # Whole car inside a zone needs xy <= (zone_size - length)/2 - exit_margin (checked).
-      xy_goal_tolerance: 0.15
-      yaw_goal_tolerance: 0.35
+      xy_goal_tolerance: 0.30                     # max that keeps the whole car in a 1.5 m zone at ANY heading (checked);
+                                                  # accepts the goal before pure pursuit's final approach pins the steering
+      yaw_goal_tolerance: 1.0                     # 57 deg. Exits don't need heading; viewpoints do (camera +-55 deg).
+                                                  # Foxy has one goal checker for both, so this is the compromise.
     FollowPath:
       plugin: "nav2_regulated_pure_pursuit_controller::RegulatedPurePursuitController"
       desired_linear_vel: "${speeds.max_linear_vel}"
@@ -48,7 +50,7 @@ controller_server:
       lookahead_time: 1.5
       use_velocity_scaled_lookahead_dist: false   # no reliable odom speed yet
       transform_tolerance: 0.1
-      min_approach_linear_velocity: 0.05
+      min_approach_linear_velocity: 0.10            # car_control ignores 0 < |v| < 0.1
       approach_velocity_scaling_dist: 0.6
       use_collision_detection: true
       max_allowed_time_to_collision_up_to_carrot: 1.0
@@ -73,7 +75,7 @@ planner_server:
     GridBased:
       plugin: "nav2_smac_planner/SmacPlannerHybrid"
       motion_model_for_search: "DUBIN"              # forward only (checked)
-      minimum_turning_radius: "${vehicle.minimum_turning_radius}"
+      minimum_turning_radius: "${derived.planning_turning_radius}"   # car limit x turning_radius_margin
       angle_quantization_bins: 72
       allow_unknown: false                          # unknown space is not free (checked)
       downsample_costmap: false
@@ -122,8 +124,8 @@ global_costmap:
       use_sim_time: false
       global_frame: "${frames.map}"
       robot_base_frame: "${frames.base_link}"
-      update_frequency: 1.0
-      publish_frequency: 1.0
+      update_frequency: 2.0                         # keep-out lifts show up within ~0.5 s
+      publish_frequency: 2.0
       resolution: 0.05
       footprint: "${derived.footprint}"
       footprint_padding: "${vehicle.footprint_padding}"
@@ -158,9 +160,13 @@ local_costmap:
       height: 3
       resolution: 0.05
       footprint: "${derived.footprint}"
-      footprint_padding: "${vehicle.footprint_padding}"
+      footprint_padding: 0.0                        # BackUp/RPP refuse only on real contact; planning keeps the padding
       always_send_full_costmap: true
-      plugins: ["voxel_layer", "inflation_layer"]
+      plugins: ["static_layer", "voxel_layer", "inflation_layer"]
+      static_layer:                                 # /map: lets BackUp see known obstacles behind the car
+        plugin: "nav2_costmap_2d::StaticLayer"
+        map_topic: "${topics.map}"
+        map_subscribe_transient_local: true
       voxel_layer:
         plugin: "nav2_costmap_2d::VoxelLayer"
         enabled: true
@@ -210,7 +216,7 @@ collision_monitor:
     cmd_vel_in_topic: "cmd_vel_smoothed"
     cmd_vel_out_topic: "cmd_vel_safe"               # -> localisation_watchdog -> car
     transform_tolerance: 0.5
-    source_timeout: 1.0                             # stale camera data stops the car
+    source_timeout: 1.0                             # Humble ignores stale data; localisation_watchdog stops the car
     stop_pub_timeout: 2.0
     polygons: ["PolygonStop", "PolygonSlow"]
     PolygonStop:
@@ -264,10 +270,12 @@ cost_service:
   ros__parameters:
     global_frame: "${frames.map}"
     costmap_topic: global_costmap/costmap_raw
-    minimum_turning_radius: "${vehicle.minimum_turning_radius}"
+    minimum_turning_radius: "${derived.planning_turning_radius}"   # same as the planner
     passable_clearance: "${derived.padded_half_width}"
     inscribed_radius: "${derived.inscribed_radius}"
     start_escape_radius: 0.3      # m, near the start, allow cells closer than passable_clearance
+    approach_length: "${derived.planning_turning_radius}"  # m checked behind each goal (0 disables)
+    body_offsets: [0.0, "${vehicle.base_link_to_center}"]  # points on the car axis that must stay clear
     time_scale: 1.0               # calibrate against measured drive times
     fixed_overhead_s: 0.0         # s, e.g. accelerate + brake time from math_model
     cache_size: 8                 # Dijkstra fields kept per costmap update
@@ -278,17 +286,51 @@ keepout_mask:
     global_frame: "${frames.map}"
     mask_topic: keepout_filter_mask
     exit_clue_topic: "${topics.exit_clue}"
+    pose_topic: "${topics.pose}"
     resolution: 0.05
-    start_zone: "${launch.start_zone}"
+    start_zone: "${launch.start_zone}"   # "" = infer from the first pose inside exactly one zone
     exit_zone: ""                 # set to a colour to lift that zone by hand (testing)
-    # Arena geometry is copied from robot.yaml by params.py.
+    # <colour>_zone_bounds come from the shared arena_zones.yaml.
 
 localisation_watchdog:
   ros__parameters:
     pose_topic: "${topics.pose}"
+    cloud_topic: "${topics.pointcloud}"
     cmd_in_topic: cmd_vel_safe
     cmd_out_topic: "${topics.cmd_vel_out}"
     max_xy_std: 0.15              # m, TBD with Localisation: stop above this
     max_yaw_std: 0.20             # rad, TBD with Localisation
     pose_timeout: 1.0             # s without a pose -> stop
-    stop_rate: 10.0               # Hz, zero commands while unhealthy
+    cloud_timeout: 1.0            # s without a camera point cloud -> stop (0 disables)
+    cmd_timeout: 0.5              # s without commands after moving -> send zero (driver holds the last command)
+    stop_rate: 20.0               # Hz: zero commands while unhealthy, and smoothing steps
+    base_frame: "${frames.base_link}"
+    # Stand-ins for velocity_smoother and collision_monitor, which Foxy lacks. The launch
+    # file's own_filters (default on for Foxy) switches these on and feeds cmd_vel_nav here.
+    smooth: false
+    max_velocity: "${speeds.max_linear_vel}"
+    max_accel: "${speeds.max_accel}"
+    max_decel: "${speeds.max_decel}"
+    # car_control has throttle steps, not speeds: speed up one step at a time, at most every
+    # step_up_delay s; slow down and stop at once; ignore commands < step_hysteresis below a boundary.
+    speed_steps: "${speeds.throttle_steps}"
+    step_up_delay: 0.5            # s: 104 -> 105 only once the controller has wanted it this long
+    step_hysteresis: 0.05         # m/s: e.g. at 105, commands 0.45-0.5 stay at 105 (no flicker)
+    steering_time_constant: 0.1   # s low-pass on steering: stops 20 Hz controller wobble shaking the servo
+    # Fewer needless stops:
+    pose_grace: 0.3               # s a too-uncertain pose may last before stopping (stale/malformed: at once)
+    resume_delay: 0.3             # s all-clear after any safety stop before moving again (no stop-go-stop)
+    stop_box_enabled: false
+    stop_box: "${derived.stop_polygon}"    # same polygon as collision_monitor's PolygonStop
+    stop_max_points: 3            # stop when more points than this are inside (same rule as Humble)
+    # Only points within the braking distance at the current speed (+ margin) count, so a
+    # slow car can still turn away from something close ahead. stop_box is the most it reaches.
+    stop_bumper_x: "${derived.stop_bumper_x}"
+    stop_latency: "${speeds.command_latency}"
+    stop_decel: "${speeds.max_decel}"
+    stop_margin: 0.05
+    stop_min_extension: 0.10
+    car_min_turning_radius: "${vehicle.minimum_turning_radius}"   # logs commands tighter than the car can turn
+    stop_min_height: 0.05         # m above base_link: ignore the floor
+    stop_max_height: 1.5
+    cloud_stride: 4               # use every 4th cloud point (CPU on the Jetson)

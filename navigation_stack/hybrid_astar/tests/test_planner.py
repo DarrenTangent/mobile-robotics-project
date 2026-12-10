@@ -23,7 +23,9 @@ from config import MAX_PADDED_HALF_WIDTH, load_config, validate  # noqa: E402
 from costmap import LETHAL, Costmap  # noqa: E402
 from planner import HybridAStar  # noqa: E402
 
-CFG = load_config()
+# Wall-clock limits make results depend on machine load, so tests rely on the iteration cap instead.
+_LOADED = load_config()
+CFG = replace(_LOADED, planner=replace(_LOADED.planner, max_planning_time=120.0))
 RES = CFG.costmap.resolution
 
 

@@ -7,18 +7,28 @@
 # a CLAUDE.md rule is broken (see README.md).
 
 vehicle:
-  length: 0.45                  # m, TBD: bumper to bumper
-  width: 0.30                   # m, TBD: widest point incl. wheels
-  base_link_to_center: 0.15     # m, TBD: base_link (rear axle) -> footprint centre, + is forward
+  # Measured 2026-12-07: frame 0.18 x 0.36 m; whole car incl. wheels 0.30 x 0.40 m (used below).
+  length: 0.40                  # m, measured: bumper to bumper, whole car
+  width: 0.30                   # m, measured: widest point incl. wheels
+  wheelbase: 0.17               # m, measured: front to rear wheel hub (reference only)
+  base_link_to_center: 0.085    # m, ASSUMED axles centred: wheelbase/2. Confirm: rear axle -> rear bumper should be 0.115
   footprint_padding: 0.05       # m, margin on every side; width/2 + padding must stay < 0.4
-  minimum_turning_radius: 0.90  # m, TBD: R(v_max) from math_model, plus a margin
+  minimum_turning_radius: 0.90  # m, TBD: the car's physical limit, R(v_max) from math_model
+  turning_radius_margin: 1.2    # planner uses radius x this, so the controller has steering left to correct
+                                # errors (at 1.0 a 6 deg error runs ~9 cm wide with the steering pinned)
 
 speeds:                         # from ../math_model fits, TBD until measured
   max_linear_vel: 0.5           # m/s, TBD: moderate cruise speed for RPP
   max_accel: 0.5                # m/s^2, TBD: a0 from fit_acceleration.py
   max_decel: 0.8                # m/s^2, TBD: d0 from fit_acceleration.py (braking)
   command_latency: 0.2          # s, TBD: command -> wheels reaction time
-  backup_speed: 0.05            # m/s, slow reverse for recovery only (camera is blind behind)
+  backup_speed: 0.15            # m/s, slow reverse for recovery only (camera is blind behind).
+                                # car_control ignores |v| < 0.1 (keeps the last throttle), and Foxy's
+                                # BackUp never times out: keep this >= 0.1 so the car really reverses.
+  max_backup_distance: 0.5      # m, longest recovery back-up allowed in the behaviour trees (checked)
+  throttle_steps: [0.1, 0.5]    # m/s where car_control's throttle step changes (vehicle_calibration README):
+                                # 0.1-0.5 -> 104, 0.5-1.0 -> 105. The watchdog sends whole steps, not a ramp.
+                                # [0.0] if the driver ever takes continuous speeds.
 
 frames:
   map: map                      # agreed: contracts README
@@ -40,16 +50,7 @@ collision_monitor:
   side_margin: 0.05             # m beyond the padded sides
   slowdown_ratio: 0.3           # speed multiplier inside the slowdown polygon
 
-# Arena in the map frame. Zone positions are computed from these at launch;
-# the start zone and arena origin are launch arguments on the day.
+# Corner zones come from the shared zone file (config/arena_zones.yaml, the
+# `arena_zones` launch argument), the same file the Mission Controller loads.
 arena:
-  width: 7.0                    # m, along the arena's own x
-  length: 10.0                  # m, along the arena's own y
-  zone_size: 1.5                # m, square corner zones
-  exit_margin: 0.15             # m, kept between the car and the zone edge at the exit goal
-  origin_in_map: [0.0, 0.0, 0.0]  # TBD: [x, y, yaw] of the arena's bottom-left corner in map
-  corners:                      # TBD: which colour is in which corner (seen from the origin)
-    bottom_left: red
-    bottom_right: blue
-    top_left: green
-    top_right: yellow
+  exit_margin: 0.10             # m kept between the car and the zone edge at the exit goal (checked)

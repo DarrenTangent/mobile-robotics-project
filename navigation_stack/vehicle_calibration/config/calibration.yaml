@@ -4,9 +4,12 @@
 calibration_runner:
   ros__parameters:
     test: straight                # straight (accel + brake curves) | turn (turning radius)
-    speeds: [0.3, 0.6, 0.9, 1.2]  # m/s commanded, one run each: these are the speed intervals
-    cmd_topic: cmd_vel            # TBD: the car driver's command topic (geometry_msgs/Twist assumed)
-    odom_topic: odom              # TBD: odometry topic, e.g. from the ZED
+    # m/s commanded, one run each. Ryan's car_control maps cmd_vel to throttle STEPS, not speeds:
+    #   0 < v < 0.1 -> keeps the last throttle (never use), 0.1-0.5 -> 104, 0.5-1.0 -> 105,
+    #   > 1.0 -> keeps the last throttle (never use). So only two forward levels exist:
+    speeds: [0.3, 0.7]            # one run per throttle level (104, 105)
+    cmd_topic: cmd_vel            # car_control's input (geometry_msgs/Twist), confirmed in its source
+    odom_topic: /zed/zed_node/odom  # ZED odometry, as car_control's launch uses. Check: ros2 topic hz /zed/zed_node/odom
     speed_source: twist           # twist, or position if the odometry twist is always zero
     output_dir: ~/calibration     # raw runs in runs/, points in *.csv next to it
     control_rate: 20.0            # Hz

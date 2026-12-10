@@ -1,0 +1,40 @@
+<!--
+  NavigateToPose for a car that cannot turn on the spot (ROS 2 Foxy, Nav2 0.4.7).
+  Same tree as navigate_no_spin.xml except BackUp: in Foxy a NEGATIVE
+  backup_dist drives backwards (a positive one drives forwards). Checked at launch.
+
+  - Replans at 1 Hz.
+  - No Spin anywhere.
+  - On failure: clear costmaps, wait, back up 0.4 m slowly (0.15 m/s) and straight
+    (BackUp stops early if the local costmap, which includes /map, shows a
+    collision behind), replan, retry ONCE, then fail the goal back to the
+    Mission Controller. Planned routes stay forward-only.
+-->
+<root main_tree_to_execute="MainTree">
+  <BehaviorTree ID="MainTree">
+    <RecoveryNode number_of_retries="1" name="NavigateRecovery">
+      <PipelineSequence name="NavigateWithReplanning">
+        <RateController hz="1.0">
+          <!-- No nested retry here. A Wait in this branch crashed Foxy's bt_navigator
+               (segfault, -11) when the 1 Hz replanning interrupted it, and a ClearEntireCostmap
+               made the retry fail ("Starting point in lethal space"). A failed plan goes to
+               the main recovery below instead. -->
+          <ComputePathToPose goal="{goal}" path="{path}" planner_id="GridBased"/>
+        </RateController>
+        <RecoveryNode number_of_retries="1" name="FollowPath">
+          <FollowPath path="{path}" controller_id="FollowPath"/>
+          <ClearEntireCostmap name="ClearLocalCostmap-Context" service_name="local_costmap/clear_entirely_local_costmap"/>
+        </RecoveryNode>
+      </PipelineSequence>
+      <ReactiveFallback name="RecoveryFallback">
+        <GoalUpdated/>
+        <Sequence name="RecoveryActions">
+          <ClearEntireCostmap name="ClearLocalCostmap-Subtree" service_name="local_costmap/clear_entirely_local_costmap"/>
+          <ClearEntireCostmap name="ClearGlobalCostmap-Subtree" service_name="global_costmap/clear_entirely_global_costmap"/>
+          <Wait wait_duration="2"/>
+          <BackUp backup_dist="-0.4" backup_speed="0.15"/>
+        </Sequence>
+      </ReactiveFallback>
+    </RecoveryNode>
+  </BehaviorTree>
+</root>
