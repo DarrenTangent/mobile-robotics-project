@@ -5,7 +5,7 @@ import uuid
 import pytest
 import rclpy
 from action_msgs.msg import GoalStatus
-from first_responder_interfaces.msg import ExitClue, StandeeDetection
+from first_responder_interfaces.msg import ExitClue, ReportedTarget, ReportedTargets, StandeeDetection
 from first_responder_interfaces.srv import EstimateTravelTime
 from geometry_msgs.msg import PoseArray, PoseWithCovarianceStamped
 from rclpy.context import Context
@@ -900,6 +900,22 @@ def test_flat_gain_shares_unfound_standees_among_unvisited_viewpoints(rig):
     assert rig.node.target_gain(viewpoint) == pytest.approx(10 / 2 * 0.5 * 80 / 12)
     rig.node.attempted_viewpoints.append(rig.node.viewpoints[1].pose)
     assert rig.node.target_gain(viewpoint) == pytest.approx(10 * 0.5 * 80 / 12)
+
+
+def test_search_gain_uses_reported_targets_for_the_current_run(rig):
+    start_in_red(rig)
+    detect(rig.node, 1.0, 1.0)
+    detect(rig.node, 3.0, 1.0)
+    viewpoint = rig.node.viewpoints[0]
+    report = ReportedTargets(run_id=rig.node.run_id, targets=[ReportedTarget(x=1.0, y=1.0)])
+    report.header.frame_id = "map"
+    rig.node.on_reported_targets(report)
+    assert rig.node.target_gain(viewpoint) == pytest.approx(11 / 2 * 0.5 * 80 / 12)
+
+    report = ReportedTargets(run_id=rig.node.run_id + 1)
+    report.header.frame_id = "map"
+    rig.node.on_reported_targets(report)
+    assert rig.node.target_gain(viewpoint) == pytest.approx(11 / 2 * 0.5 * 80 / 12)
 
 
 def test_after_the_star_an_early_run_detours_to_search_before_exiting(rig):

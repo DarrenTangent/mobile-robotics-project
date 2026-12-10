@@ -107,6 +107,8 @@
   #map-empty { position: absolute; inset: 0; display: grid; place-items: center; color: #fff; text-align: center; padding: 20px; font-size: 14px; }
   .legend { display: flex; flex-wrap: wrap; gap: 4px 14px; font-size: 12px; color: var(--muted); margin-top: 8px; align-items: center; }
   .legend i { display: inline-block; width: 11px; height: 11px; border-radius: 2px; margin-right: 5px; vertical-align: -1px; border: 1px solid rgba(0,0,0,.2); }
+  #target-list { display: flex; flex-wrap: wrap; gap: 6px 20px; margin: 8px 0 0; padding-left: 24px; font-size: 14px; }
+  #target-list li { padding-right: 6px; font-variant-numeric: tabular-nums; }
   [hidden] { display: none !important; }
 </style>
 </head>
@@ -168,9 +170,16 @@
       <span><i style="background:#111"></i>occupied</span>
       <span><i style="background:#8a8f98"></i>unknown</span>
       <span><i style="background:#2f8a4f"></i>robot</span>
+      <span><i style="background:#7c3aed"></i>reported standee</span>
       <span id="map-info"></span>
     </div>
     <div class="sub" id="map-pose"></div>
+  </section>
+
+  <section>
+    <h2>Reported standees <span id="target-count" class="sub"></span></h2>
+    <div id="target-empty" class="sub">Waiting for the target report.</div>
+    <ol id="target-list" hidden></ol>
   </section>
 
   <section id="machine">
@@ -298,6 +307,7 @@ let mapLayer = null, mapPicked = false, mapView = null;
 
 const $ = (id) => document.getElementById(id);
 let status = null, statusAt = 0, eventAt = 0, lastRun = null, busy = false;
+let targetReport = null;
 let gamepadAt = 0, driveAt = 0, machineAt = 0;
 
 function level(value, warm, hot) {
@@ -357,6 +367,25 @@ function renderLayers() {
   for (const button of box.children) button.classList.toggle("on", button.dataset.topic === mapLayer);
 }
 
+function currentTargets() {
+  return status && targetReport && targetReport.run_id === status.run_id ? targetReport : null;
+}
+
+function renderTargets() {
+  const report = currentTargets();
+  const targets = report ? report.targets : [];
+  $("target-count").textContent = report ? String(targets.length) : "";
+  $("target-empty").hidden = targets.length > 0;
+  $("target-empty").textContent = report ? "No standees have qualified for the report yet." : "Waiting for the target report.";
+  $("target-list").hidden = !targets.length;
+  $("target-list").replaceChildren(...targets.map((target) => {
+    const item = document.createElement("li");
+    item.textContent = `${target.class} · (${target.x.toFixed(2)}, ${target.y.toFixed(2)}) m`;
+    return item;
+  }));
+  drawMap();
+}
+
 function drawMap() {
   const canvas = $("map-canvas");
   const entry = grids[mapLayer];
@@ -385,6 +414,25 @@ function drawMap() {
   context.imageSmoothingEnabled = false;
   context.drawImage(entry.image, 0, 0);
   context.setTransform(1, 0, 0, 1, 0, 0);
+
+  const report = currentTargets();
+  if (report && report.frame === g.frame) {
+    context.font = `bold ${11 * dpr}px system-ui`;
+    context.textAlign = "center";
+    context.textBaseline = "middle";
+    report.targets.forEach((target, index) => {
+      const [x, y] = toCanvas(target.x, target.y);
+      context.beginPath();
+      context.arc(x, y, 9 * dpr, 0, 2 * Math.PI);
+      context.fillStyle = "#7c3aed";
+      context.strokeStyle = "#fff";
+      context.lineWidth = dpr;
+      context.fill();
+      context.stroke();
+      context.fillStyle = "#fff";
+      context.fillText(String(index + 1), x, y);
+    });
+  }
 
   // Robot: the freshest pose in the grid's frame.
   const now = Date.now();
@@ -616,6 +664,11 @@ events.addEventListener("pose", (e) => {
   if (grid && grid.grid.frame === pose.frame) drawMap();
 });
 events.addEventListener("machine", (e) => { seen(); machineAt = Date.now(); renderMachine(JSON.parse(e.data)); });
+events.addEventListener("reported_targets", (e) => {
+  seen();
+  targetReport = JSON.parse(e.data);
+  renderTargets();
+});
 events.addEventListener("status", (e) => {
   seen();
   status = JSON.parse(e.data);
@@ -626,6 +679,7 @@ events.addEventListener("status", (e) => {
     divider.textContent = `run ${status.run_id}`;
     prepend(divider);
   }
+  if (status.run_id !== lastRun) renderTargets();
   lastRun = status.run_id;
   render();
 });

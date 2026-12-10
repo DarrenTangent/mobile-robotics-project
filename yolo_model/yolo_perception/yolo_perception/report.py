@@ -89,6 +89,8 @@ class Entry:
     y_cm: int
     support: int        # sightings behind it (for logs; not written to the file)
     agreement: float    # share of known-class votes that agree with `name`
+    map_x: float
+    map_y: float
 
     def line(self) -> str:
         return f'{self.name}, {self.x_cm}, {self.y_cm}'
@@ -155,17 +157,18 @@ class TargetReport:
         self._merge_close()
         known, unknown_only = [], []
         for tr in self.tracks:
-            pos = self._on_court(*self.to_judges_cm(tr.x, tr.y))
+            x, y = tr.x, tr.y
+            pos = self._on_court(*self.to_judges_cm(x, y))
             if pos is None:
                 continue
             c = tr.best_class()
             if c is not None and tr.known >= self.p.min_votes:
                 known.append((tr.votes[c], tr.known, tr.last_t,
                               Entry(CLASS_NAMES[c], pos[0], pos[1], tr.known + tr.unknown,
-                                    tr.votes[c] / tr.known)))
+                                    tr.votes[c] / tr.known, x, y)))
             elif c is None and self.p.unknown_as and tr.unknown >= self.p.min_votes:
                 unknown_only.append((tr.unknown, 0, tr.last_t,
-                                     Entry(self.p.unknown_as, pos[0], pos[1], tr.unknown, 0.0)))
+                                     Entry(self.p.unknown_as, pos[0], pos[1], tr.unknown, 0.0, x, y)))
         # Most agreeing votes first, then most known votes, then most recently seen.
         known.sort(key=lambda k: k[:3], reverse=True)
         unknown_only.sort(key=lambda k: k[:3], reverse=True)

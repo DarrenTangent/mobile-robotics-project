@@ -9,6 +9,8 @@ find_package(std_msgs REQUIRED)
 
 rosidl_generate_interfaces(${PROJECT_NAME}
   "msg/StandeeDetection.msg"
+  "msg/ReportedTarget.msg"
+  "msg/ReportedTargets.msg"
   "msg/ExitClue.msg"
   "msg/MissionStatus.msg"
   "srv/EstimateTravelTime.srv"

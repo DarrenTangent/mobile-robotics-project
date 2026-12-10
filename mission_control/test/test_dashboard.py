@@ -9,7 +9,7 @@ from types import SimpleNamespace
 
 import pytest
 import rclpy
-from first_responder_interfaces.msg import ExitClue, MissionStatus
+from first_responder_interfaces.msg import ExitClue, MissionStatus, ReportedTarget, ReportedTargets, StandeeDetection
 from rcl_interfaces.msg import Log
 from rclpy.context import Context
 from rclpy.executors import SingleThreadedExecutor
@@ -216,6 +216,7 @@ class StandIn(Node):
     def __init__(self, **kwargs):
         super().__init__("stand_in", **kwargs)
         self.status = self.create_publisher(MissionStatus, "mission/status", STATUS_QOS)
+        self.targets = self.create_publisher(ReportedTargets, "perception/reported_targets", STATUS_QOS)
         self.rosout = self.create_publisher(Log, "/rosout", 10)
         self.joy = self.create_publisher(Joy, "joy", 10)
         self.drive = self.create_publisher(Int32, "micro_ros_arduino_subscriber", 10)
@@ -347,6 +348,25 @@ def test_status_snapshot_and_stream(served):
     assert events[0] == ("config", {"commands": True})
     assert events[1][0] == "status" and events[1][1]["exit_color"] == "blue"
     assert events[2] == ("log", {"stamp": 1_700_000_000.0, "level": "INFO", "text": "Sending exit goal"})
+
+
+def test_reported_targets_are_streamed_and_status_excludes_the_previous_run(served):
+    report = ReportedTargets(run_id=3, targets=[
+        ReportedTarget(x=1.0, y=2.0, target_class=StandeeDetection.HOSTAGE)
+    ])
+    report.header.frame_id = "map"
+    served.stand_in.targets.publish(report)
+    served.stand_in.status.publish(mission_status())
+    hub = served.dashboard.hub
+    wait_for(lambda: hub.get("reported_targets") and hub.get("status"), "target report and mission status")
+
+    expected = {"run_id": 3, "frame": "map", "targets": [{"x": 1.0, "y": 2.0, "class": "HOSTAGE"}]}
+    assert json.loads(get(served.url + "/status")[2])["reported_targets"] == expected
+    assert dict(read_events(served.url, 3))["reported_targets"] == expected
+
+    served.stand_in.status.publish(mission_status(run_id=4, state=MissionStatus.READY))
+    wait_for(lambda: hub.get("status")["run_id"] == 4, "the new run")
+    assert json.loads(get(served.url + "/status")[2])["reported_targets"] is None
 
 
 def test_gamepad_and_driver_output_are_streamed(served):

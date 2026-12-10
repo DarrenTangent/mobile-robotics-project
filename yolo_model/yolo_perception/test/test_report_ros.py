@@ -6,7 +6,7 @@ import time
 import pytest
 
 rclpy = pytest.importorskip('rclpy')
-from first_responder_interfaces.msg import StandeeDetection  # noqa: E402
+from first_responder_interfaces.msg import ReportedTargets, StandeeDetection  # noqa: E402
 from rclpy.executors import MultiThreadedExecutor  # noqa: E402
 from rclpy.node import Node  # noqa: E402
 from rclpy.parameter import Parameter  # noqa: E402
@@ -93,3 +93,21 @@ def test_new_run_archives_old_file_and_starts_fresh(graph):
     mission.detect(2.0, 3.0, StandeeDetection.HOSTAGE)
     assert wait_for(lambda: path.exists() and path.read_text() == 'HOSTAGE, 200, 300\n')
     assert (path.parent / 'targets.run1.csv').read_text() == 'SAFE, 100, 100\n'
+
+
+def test_late_report_subscriber_receives_current_targets_and_reset(graph):
+    mission, path = graph
+    mission.status(1, MissionStatus.RUNNING)
+    time.sleep(0.3)
+    mission.detect(0.24, 0.37, StandeeDetection.INJURED)
+    assert wait_for(lambda: path.exists() and path.read_text() == 'INJURED, 24, 37\n')
+
+    snapshots = []
+    mission.create_subscription(ReportedTargets, 'perception/reported_targets', snapshots.append, STATUS_QOS)
+    assert wait_for(lambda: snapshots and snapshots[-1].run_id == 1 and snapshots[-1].targets)
+    snapshot = snapshots[-1]
+    assert snapshot.header.frame_id == 'map'
+    assert [(t.x, t.y, t.target_class) for t in snapshot.targets] == [(0.24, 0.37, StandeeDetection.INJURED)]
+
+    mission.status(2, MissionStatus.READY)
+    assert wait_for(lambda: snapshots[-1].run_id == 2 and not snapshots[-1].targets)

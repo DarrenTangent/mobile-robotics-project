@@ -20,7 +20,7 @@ from pathlib import Path
 from typing import Any, Deque, Dict, List, Optional, Tuple
 
 import rclpy
-from first_responder_interfaces.msg import MissionStatus
+from first_responder_interfaces.msg import MissionStatus, ReportedTargets, StandeeDetection
 from geometry_msgs.msg import PoseWithCovarianceStamped
 from nav_msgs.msg import OccupancyGrid, Odometry
 from rcl_interfaces.msg import Log
@@ -49,6 +49,12 @@ GRID_QOS = QoSProfile(
 )
 INFO_LEVEL = 20  # Log.INFO is a bytes constant on Foxy
 LEVEL_NAMES = {10: "DEBUG", 20: "INFO", 30: "WARN", 40: "ERROR", 50: "FATAL"}
+TARGET_CLASSES = {
+    StandeeDetection.SAFE: "SAFE",
+    StandeeDetection.INJURED: "INJURED",
+    StandeeDetection.HOSTAGE: "HOSTAGE",
+    StandeeDetection.THREAT: "THREAT",
+}
 
 
 def seconds(duration) -> float:
@@ -89,6 +95,17 @@ def log_json(message: Log) -> Dict[str, Any]:
         "stamp": message.stamp.sec + message.stamp.nanosec / 1e9,
         "level": LEVEL_NAMES.get(message.level, str(message.level)),
         "text": message.msg,
+    }
+
+
+def targets_json(message: ReportedTargets) -> Dict[str, Any]:
+    return {
+        "run_id": message.run_id,
+        "frame": message.header.frame_id,
+        "targets": [
+            {"x": target.x, "y": target.y, "class": TARGET_CLASSES.get(target.target_class, "UNKNOWN")}
+            for target in message.targets
+        ],
     }
 
 
@@ -237,6 +254,9 @@ class MissionDashboard(Node):
         self.buttons: Optional[List[int]] = None
         self.create_subscription(MissionStatus, "mission/status", self.on_status, STATUS_QOS)
         self.create_subscription(
+            ReportedTargets, "perception/reported_targets", self.on_reported_targets, STATUS_QOS
+        )
+        self.create_subscription(
             Log, "/rosout", self.on_log, QoSProfile(depth=100, reliability=ReliabilityPolicy.RELIABLE)
         )
         self.create_subscription(Joy, joy_topic, self.on_joy, 10)
@@ -276,6 +296,9 @@ class MissionDashboard(Node):
 
     def on_status(self, message: MissionStatus) -> None:
         self.hub.set("status", status_json(message))
+
+    def on_reported_targets(self, message: ReportedTargets) -> None:
+        self.hub.set("reported_targets", targets_json(message))
 
     def on_log(self, message: Log) -> None:
         if message.name == self.controller_logger and message.level >= INFO_LEVEL:
@@ -383,10 +406,13 @@ class DashboardHandler(BaseHTTPRequestHandler):
             self.send_bytes(HTTPStatus.OK, PAGE.read_bytes(), "text/html; charset=utf-8")
         elif self.path == "/status":
             hub = self.dashboard.hub
+            status = hub.get("status")
+            report = hub.get("reported_targets")
             self.send_json(
                 HTTPStatus.OK,
                 {
-                    "status": hub.get("status"),
+                    "status": status,
+                    "reported_targets": report if status and report and report["run_id"] == status["run_id"] else None,
                     "gamepad": hub.get("gamepad"),
                     "drive": hub.get("drive"),
                     "machine": hub.get("machine"),
