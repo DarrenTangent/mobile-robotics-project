@@ -11,7 +11,7 @@
 # the ZED. Mission control must NOT run (mock_mission sends the goals). It uses the
 # car's ROS domain, which car_control's launch sets: ROS_DOMAIN_ID unset (0).
 #
-#   bash robot_test.sh check      # no motion: odometry, camera, TF, driver listening
+#   bash robot_test.sh check      # no motor: odometry, camera, TF, driver listening; then push the car by hand
 #   bash robot_test.sh wheels     # car ON BLOCKS: wheels and steering go the right way?
 #   bash robot_test.sh            # car at the start mark: the course's drills, one at a time
 #   bash robot_test.sh drill left # one drill from the start mark (list: bash robot_test.sh drills)
@@ -236,7 +236,12 @@ preflight_env() {
 CAR_PROCS="micro_ros_agent|car_control.launch.py|car_control_test|joy_node|zed_camera.launch.py|zed_wrapper"
 
 have_pkg() { ros2 pkg prefix "$1" >/dev/null 2>&1; }
-has_topic() { timeout 10 ros2 topic list 2>/dev/null | grep -qx "$1"; }
+# The daemon caches topics; one left from another domain or ROS_LOCALHOST_ONLY run shows a stale
+# list, so ask the daemon first and ROS directly (no daemon) if it does not know the topic.
+has_topic() {
+    timeout 10 ros2 topic list 2>/dev/null | grep -qx "$1" ||
+        timeout 15 ros2 topic list --no-daemon 2>/dev/null | grep -qx "$1"
+}
 wait_topic() {  # wait_topic <topic> <seconds>
     local end=$((SECONDS + $2))
     while [ $SECONDS -lt $end ]; do has_topic "$1" && return 0; sleep 2; done
@@ -250,6 +255,7 @@ start_car_part() {  # start_car_part <name> <command...>: own process group, log
 
 ensure_car() {
     say "The car's software (ROS_DOMAIN_ID=${ROS_DOMAIN_ID:-0}, car workspace: ${CAR_WS:-none found})"
+    ros2 daemon stop >/dev/null 2>&1; ros2 daemon start >/dev/null 2>&1   # fresh topic cache on this domain
     # 1. micro-ROS agent: the link to the Arduino
     if pgrep -f micro_ros_agent >/dev/null; then pass "micro-ROS agent already running"
     elif ! have_pkg micro_ros_agent; then fail "micro_ros_agent not found: start it yourself or set CAR_WS"; return 1
@@ -439,10 +445,46 @@ summary() {
     [ -f "$OUT/drives.csv" ] && echo "  drives (time, goal x, y, yaw, estimate s, actual s, ok): $OUT/drives.csv"
 }
 
+odom_pose() {  # one odometry message -> "x y yaw" (Foxy's "ros2 topic echo" has no --once)
+    timeout 15 python3 - "$ODOM_TOPIC" <<'PY'
+import math, sys, rclpy
+from nav_msgs.msg import Odometry
+from rclpy.qos import qos_profile_sensor_data
+rclpy.init()
+n = rclpy.create_node("robot_test_odom_probe")
+got = []
+n.create_subscription(Odometry, sys.argv[1], got.append, qos_profile_sensor_data)
+while not got:
+    rclpy.spin_once(n, timeout_sec=0.5)
+p, q = got[0].pose.pose.position, got[0].pose.pose.orientation
+print("%.3f %.3f %.4f" % (p.x, p.y, math.atan2(2 * (q.w * q.z + q.x * q.y), 1 - 2 * (q.y * q.y + q.z * q.z))))
+PY
+}
+
+push_test() {  # odometry moves the right way when the car is pushed forward by hand
+    say "Push test: odometry direction (optional, the motor is not used)"
+    [ "$(ask "push the car by hand now? [y/N]:")" = y ] || { note "push test skipped"; return 0; }
+    local a b
+    a="$(odom_pose)" || { fail "push test: no message on $ODOM_TOPIC"; return 1; }
+    ask "push the car about 50 cm STRAIGHT FORWARD (camera first), then press Enter:" >/dev/null
+    b="$(odom_pose)" || { fail "push test: no message on $ODOM_TOPIC"; return 1; }
+    local res; res="$(awk -v a="$a" -v b="$b" 'BEGIN{ split(a, p); split(b, q)
+        dx = q[1] - p[1]; dy = q[2] - p[2]; c = cos(p[3]); s = sin(p[3])
+        fwd = dx * c + dy * s; side = -dx * s + dy * c
+        printf "%.2f %.2f", fwd, side }')"
+    local fwd side; read -r fwd side <<< "$res"
+    echo "  odometry moved ${fwd} m forward, ${side} m sideways (left +)"
+    if awk -v f="$fwd" -v s="$side" 'BEGIN{ exit !(f > 0.25 && f < 0.9 && s < 0.15 && s > -0.15) }'; then
+        pass "push test: odometry follows the car forward (${fwd} m)"
+    else
+        fail "push test: expected about +0.5 m forward and ~0 sideways, got ${fwd} m forward, ${side} m sideways (axes or base frame wrong?)"
+    fi
+}
+
 cmd_check() {
     preflight_env
     setup_course
-    start_localisation && check_robot
+    start_localisation && check_robot && push_test
     stop_all
 }
 
