@@ -109,6 +109,13 @@
   .legend i { display: inline-block; width: 11px; height: 11px; border-radius: 2px; margin-right: 5px; vertical-align: -1px; border: 1px solid rgba(0,0,0,.2); }
   #target-list { display: flex; flex-wrap: wrap; gap: 6px 20px; margin: 8px 0 0; padding-left: 24px; font-size: 14px; }
   #target-list li { padding-right: 6px; font-variant-numeric: tabular-nums; }
+  .zone-picks { display: flex; flex-wrap: wrap; gap: 8px; }
+  .zone-picks button { min-width: 0; padding: 8px 14px; display: flex; align-items: center; gap: 8px; }
+  .zone-picks button.on { outline: 3px solid var(--ready); outline-offset: 1px; }
+  .heading-row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-top: 10px; }
+  .heading-row input { font: inherit; width: 5.5em; padding: 8px 10px; border-radius: 8px; border: 1px solid var(--line); background: var(--panel); color: var(--text); }
+  .heading-row button { min-width: 0; padding: 6px 12px; font-size: 13px; font-weight: 500; }
+  #declare_start:not(:disabled) { background: var(--ready); border-color: var(--ready); color: #fff; }
   [hidden] { display: none !important; }
 </style>
 </head>
@@ -132,6 +139,7 @@
     <section>
       <h2>Start zone</h2>
       <div class="value" id="start-zone"></div>
+      <div class="sub" id="start-detail"></div>
     </section>
     <section>
       <h2>Exit clue</h2>
@@ -163,7 +171,7 @@
     </div>
     <div class="map-wrap">
       <canvas id="map-canvas"></canvas>
-      <div id="map-empty">No occupancy grid yet. The premap grid appears once mapping starts recording, and /map once the map server publishes it.</div>
+      <div id="map-empty">No occupancy grid and no zones yet. The zones appear once the mission controller answers, and /map once the map server publishes it.</div>
     </div>
     <div class="legend">
       <span><i style="background:#f4f4f4"></i>free</span>
@@ -171,6 +179,9 @@
       <span><i style="background:#8a8f98"></i>unknown</span>
       <span><i style="background:#2f8a4f"></i>robot</span>
       <span><i style="background:#7c3aed"></i>reported standee</span>
+      <span><i style="background:#0e9aa7;border-radius:50%"></i>viewpoint <span id="viewpoint-count"></span></span>
+      <span><i style="background:linear-gradient(90deg,#d64545 25%,#3b7dd8 25% 50%,#3a9d5d 50% 75%,#e0b000 75%)"></i>zones</span>
+      <span><i style="background:#fff;border:2px solid #1c1f24"></i>declared start (dashed: not sent yet)</span>
       <span id="map-info"></span>
     </div>
     <div class="sub" id="map-pose"></div>
@@ -215,6 +226,25 @@
       <span class="reply" id="premap-reply"></span>
     </div>
     <p class="note">While mapping records, drive the car around the arena by hand with the gamepad. Runs cannot start until mapping stops.</p>
+  </section>
+
+  <section class="commands" hidden>
+    <h2>Start position</h2>
+    <div class="zone-picks" id="zone-picks"></div>
+    <div class="heading-row">
+      <label for="heading">Heading</label>
+      <input id="heading" type="number" min="-180" max="360" step="1" value="0"><span>°</span>
+      <button data-heading="0" title="Along +x">+x 0°</button>
+      <button data-heading="90" title="Along +y">+y 90°</button>
+      <button data-heading="180" title="Along -x">−x 180°</button>
+      <button data-heading="270" title="Along -y">−y 270°</button>
+      <button data-heading="inward" title="From the zone centre towards the arena centre">Into the arena</button>
+    </div>
+    <div class="controls" style="margin-top:10px">
+      <button id="declare_start" disabled>Declare start</button>
+      <span class="reply" id="start-reply"></span>
+    </div>
+    <p class="note">Puts the car at the centre of the chosen zone with this heading: the mission controller fixes the run's start zone and resets localization to that pose. Headings are in the map frame, counterclockwise from +x. Only in READY; a reset keeps it.</p>
   </section>
 
   <section class="commands" hidden>
@@ -301,6 +331,11 @@ const WARM_PERCENT = 70, HOT_PERCENT = 90;
 const WARM_CELSIUS = 80, HOT_CELSIUS = 95;  // Orin throttles near 99 C
 
 const POSE_STALE_MS = 2000;
+const ZONE_HEX = { red: "#d64545", blue: "#3b7dd8", green: "#3a9d5d", yellow: "#e0b000" };
+let zones = null;       // name -> {min_x, min_y, max_x, max_y}, from the controller
+let startPose = null;   // the declared start {x, y, yaw}, or null
+let viewpoints = null;  // {frame, points: [{x, y, yaw}]} from the viewpoint planner
+const pick = { zone: null, heading: 0 };  // the operator's choice, not sent yet
 const grids = {};     // topic -> {grid, image (canvas), at}
 const poses = {};     // topic -> {pose, at}
 let mapLayer = null, mapPicked = false, mapView = null;
@@ -389,7 +424,8 @@ function renderTargets() {
 function drawMap() {
   const canvas = $("map-canvas");
   const entry = grids[mapLayer];
-  $("map-empty").hidden = Boolean(entry && entry.image);
+  const hasGrid = Boolean(entry && entry.image);
+  $("map-empty").hidden = hasGrid || Boolean(zones);
   const dpr = window.devicePixelRatio || 1;
   const width = canvas.clientWidth, height = canvas.clientHeight;
   if (canvas.width !== Math.round(width * dpr)) canvas.width = Math.round(width * dpr);
@@ -397,11 +433,18 @@ function drawMap() {
   const context = canvas.getContext("2d");
   context.setTransform(1, 0, 0, 1, 0, 0);
   context.clearRect(0, 0, canvas.width, canvas.height);
-  if (!entry || !entry.image) { mapView = null; $("map-info").textContent = ""; $("map-pose").textContent = ""; return; }
-  const g = entry.grid, o = g.origin;
-  const cos = Math.cos(o.yaw), sin = Math.sin(o.yaw);
-  const w = g.width * g.resolution, h = g.height * g.resolution;
-  const corners = [[0, 0], [w, 0], [0, h], [w, h]].map(([x, y]) => [o.x + cos * x - sin * y, o.y + sin * x + cos * y]);
+  if (!hasGrid && !zones) { mapView = null; $("map-info").textContent = ""; $("map-pose").textContent = ""; return; }
+  // Without a grid, show the zones alone, in the map frame, with a 0.5 m margin.
+  const g = hasGrid ? entry.grid : { frame: "map" }, o = hasGrid ? g.origin : null;
+  let corners;
+  if (hasGrid) {
+    const cos = Math.cos(o.yaw), sin = Math.sin(o.yaw);
+    const w = g.width * g.resolution, h = g.height * g.resolution;
+    corners = [[0, 0], [w, 0], [0, h], [w, h]].map(([x, y]) => [o.x + cos * x - sin * y, o.y + sin * x + cos * y]);
+  } else {
+    const b = zoneExtent();
+    corners = [[b.minX - 0.5, b.minY - 0.5], [b.maxX + 0.5, b.maxY + 0.5]];
+  }
   const xs = corners.map((c) => c[0]), ys = corners.map((c) => c[1]);
   const minX = Math.min(...xs), maxX = Math.max(...xs), minY = Math.min(...ys), maxY = Math.max(...ys);
   const scale = Math.min(width / (maxX - minX), height / (maxY - minY)) * dpr;
@@ -409,11 +452,26 @@ function drawMap() {
   // World (x right, y up) to canvas pixels.
   mapView = { scale, offX, offY, minX, maxY, dpr, frame: g.frame };
   const toCanvas = (x, y) => [offX + (x - minX) * scale, offY + (maxY - y) * scale];
-  context.setTransform(scale, 0, 0, -scale, offX - minX * scale, offY + maxY * scale);
-  context.translate(o.x, o.y); context.rotate(o.yaw); context.scale(g.resolution, g.resolution);
-  context.imageSmoothingEnabled = false;
-  context.drawImage(entry.image, 0, 0);
-  context.setTransform(1, 0, 0, 1, 0, 0);
+  if (hasGrid) {
+    context.setTransform(scale, 0, 0, -scale, offX - minX * scale, offY + maxY * scale);
+    context.translate(o.x, o.y); context.rotate(o.yaw); context.scale(g.resolution, g.resolution);
+    context.imageSmoothingEnabled = false;
+    context.drawImage(entry.image, 0, 0);
+    context.setTransform(1, 0, 0, 1, 0, 0);
+  } else {
+    context.fillStyle = "#f4f4f4";
+    context.fillRect(0, 0, canvas.width, canvas.height);
+  }
+
+  // Zones are in the map frame (the controller's parameters).
+  if (zones && g.frame === "map") {
+    drawZones(context, toCanvas, dpr);
+    if (startPose) drawStart(context, toCanvas, scale, dpr, startPose, ZONE_HEX[status && status.start_zone] || "#1c1f24", false);
+    const preview = previewPose();
+    if (preview) drawStart(context, toCanvas, scale, dpr, preview, ZONE_HEX[pick.zone], true);
+  }
+
+  if (viewpoints && viewpoints.frame === g.frame) drawViewpoints(context, toCanvas, dpr);
 
   const report = currentTargets();
   if (report && report.frame === g.frame) {
@@ -455,11 +513,165 @@ function drawMap() {
   } else {
     $("map-pose").textContent = `No robot pose in the ${g.frame} frame.`;
   }
+  if (!hasGrid) { $("map-info").textContent = "map · zones only, no occupancy grid yet"; return; }
   const age = Math.round((now - entry.at) / 1000);
   const cm = Math.round(g.source_resolution * 100);
   const reduced = g.width !== g.source_size[0] ? `, shown at ${Math.round(g.resolution * 100)} cm` : "";
   $("map-info").textContent = `${g.frame} · ${g.source_size[0]}×${g.source_size[1]} cells at ${cm} cm${reduced} · ${g.counts.occupied} occupied · received ${age} s ago`;
 }
+
+function zoneExtent() {
+  const all = Object.values(zones);
+  return {
+    minX: Math.min(...all.map((z) => z.min_x)), maxX: Math.max(...all.map((z) => z.max_x)),
+    minY: Math.min(...all.map((z) => z.min_y)), maxY: Math.max(...all.map((z) => z.max_y)),
+  };
+}
+
+function drawViewpoints(context, toCanvas, dpr) {
+  // Planned viewpoints, numbered in planning order, with a tick for the camera heading.
+  const radius = 7 * dpr;
+  context.save();
+  context.font = `bold ${9 * dpr}px system-ui`;
+  context.textAlign = "center";
+  context.textBaseline = "middle";
+  viewpoints.points.forEach((point, index) => {
+    const [x, y] = toCanvas(point.x, point.y);
+    context.strokeStyle = "#0e9aa7"; context.lineWidth = 2 * dpr;
+    context.beginPath();
+    context.moveTo(x, y);
+    context.lineTo(x + Math.cos(point.yaw) * radius * 2.2, y - Math.sin(point.yaw) * radius * 2.2);
+    context.stroke();
+    context.beginPath();
+    context.arc(x, y, radius, 0, 2 * Math.PI);
+    context.fillStyle = "#0e9aa7"; context.strokeStyle = "#fff"; context.lineWidth = dpr;
+    context.fill(); context.stroke();
+    context.fillStyle = "#fff";
+    context.fillText(String(index + 1), x, y + 0.5 * dpr);
+  });
+  context.restore();
+}
+
+function zoneCenter(name) {
+  const z = zones && zones[name];
+  return z ? [(z.min_x + z.max_x) / 2, (z.min_y + z.max_y) / 2] : null;
+}
+
+function drawZones(context, toCanvas, dpr) {
+  const middle = (zoneExtent().minY + zoneExtent().maxY) / 2;
+  context.save();
+  context.font = `bold ${11 * dpr}px system-ui`;
+  context.textAlign = "center";
+  context.textBaseline = "middle";
+  for (const [name, z] of Object.entries(zones)) {
+    const [x0, y0] = toCanvas(z.min_x, z.max_y), [x1, y1] = toCanvas(z.max_x, z.min_y);
+    const isStart = status && status.start_zone === name, isExit = status && status.exit_color === name;
+    context.globalAlpha = isStart || isExit ? 0.55 : 0.35;
+    context.fillStyle = ZONE_HEX[name];
+    context.fillRect(x0, y0, x1 - x0, y1 - y0);
+    context.globalAlpha = 1;
+    context.strokeStyle = ZONE_HEX[name];
+    context.lineWidth = (isStart || isExit ? 3 : 1.5) * dpr;
+    context.strokeRect(x0, y0, x1 - x0, y1 - y0);
+    const label = isExit ? "EXIT" : isStart ? "START" : "";
+    if (label) {
+      // Outside the zone, on the arena side, clear of the start arrow.
+      const ly = (z.min_y + z.max_y) / 2 < middle ? y0 - 9 * dpr : y1 + 9 * dpr;
+      context.fillStyle = "#fff";
+      context.strokeStyle = "rgba(0,0,0,.6)"; context.lineWidth = 3 * dpr;
+      context.strokeText(label, (x0 + x1) / 2, ly);
+      context.fillText(label, (x0 + x1) / 2, ly);
+    }
+  }
+  context.restore();
+}
+
+function drawStart(context, toCanvas, scale, dpr, pose, color, dashed) {
+  const [cx, cy] = toCanvas(pose.x, pose.y);
+  const size = Math.max(12 * dpr, 0.35 * scale);
+  context.save();
+  context.translate(cx, cy); context.rotate(-pose.yaw);
+  context.beginPath();
+  context.moveTo(size, 0); context.lineTo(-size * 0.7, size * 0.6); context.lineTo(-size * 0.35, 0); context.lineTo(-size * 0.7, -size * 0.6);
+  context.closePath();
+  context.fillStyle = dashed ? "rgba(255,255,255,.6)" : "#fff";
+  context.strokeStyle = color; context.lineWidth = 2.5 * dpr;
+  if (dashed) context.setLineDash([4 * dpr, 3 * dpr]);
+  context.fill(); context.stroke();
+  context.restore();
+}
+
+function previewPose() {
+  // The operator's choice while it differs from what the controller has.
+  const center = pick.zone && zoneCenter(pick.zone);
+  if (!center) return null;
+  const yaw = (pick.heading * Math.PI) / 180;
+  if (startPose && status && status.start_zone === pick.zone
+      && Math.abs(Math.atan2(Math.sin(yaw - startPose.yaw), Math.cos(yaw - startPose.yaw))) < 0.01) return null;
+  return { x: center[0], y: center[1], yaw };
+}
+
+function inwardHeading(name) {
+  const center = zoneCenter(name);
+  if (!center) return 0;
+  const b = zoneExtent();
+  const deg = (Math.atan2((b.minY + b.maxY) / 2 - center[1], (b.minX + b.maxX) / 2 - center[0]) * 180) / Math.PI;
+  return Math.round((deg + 360) % 360);
+}
+
+function renderZonePicks() {
+  const box = $("zone-picks");
+  if (!box.children.length) {
+    box.replaceChildren(...Object.keys(ZONE_HEX).map((name) => {
+      const button = document.createElement("button");
+      button.dataset.zone = name;
+      const swatch = document.createElement("span");
+      swatch.className = "swatch"; swatch.style.background = ZONE_COLORS[name];
+      button.append(swatch, name[0].toUpperCase() + name.slice(1));
+      button.addEventListener("click", () => { pick.zone = name; renderZonePicks(); render(); drawMap(); });
+      return button;
+    }));
+  }
+  for (const button of box.children) button.classList.toggle("on", button.dataset.zone === pick.zone);
+}
+
+function setHeading(value) {
+  const deg = Number(value);
+  if (!Number.isFinite(deg)) return;
+  pick.heading = deg;
+  $("heading").value = String(Math.round(deg * 10) / 10);
+  drawMap();
+}
+
+$("heading").addEventListener("input", () => setHeading($("heading").value));
+for (const button of document.querySelectorAll("[data-heading]")) {
+  button.addEventListener("click", () => setHeading(
+    button.dataset.heading === "inward" ? inwardHeading(pick.zone) : button.dataset.heading));
+}
+
+async function declareStart() {
+  if (!pick.zone) return;
+  busy = true; render();
+  const reply = $("start-reply");
+  reply.className = "reply"; reply.textContent = "Sending…";
+  try {
+    const response = await fetch("/mission/declare_start", {
+      method: "POST",
+      headers: { "X-Mission-Dashboard": "1", "Content-Type": "application/json" },
+      body: JSON.stringify({ zone: pick.zone, heading_deg: pick.heading }),
+    });
+    const body = await response.json();
+    reply.textContent = body.message;
+    reply.className = body.success ? "reply" : "reply error";
+  } catch (error) {
+    reply.textContent = `Could not reach the dashboard: ${error.message}`;
+    reply.className = "reply error";
+  } finally {
+    busy = false; render(); drawMap();
+  }
+}
+$("declare_start").addEventListener("click", declareStart);
+renderZonePicks();
 
 $("map-canvas").addEventListener("mousemove", (e) => {
   if (!mapView) return;
@@ -568,6 +780,10 @@ function render() {
   $("run").textContent = `run ${s.run_id}`;
   $("deadline").textContent = clock(s.deadline);
   zone($("start-zone"), s.start_zone, "Not in a zone");
+  $("start-detail").textContent = startPose
+    ? `declared · heading ${Math.round((startPose.yaw * 180) / Math.PI)}°`
+    : s.start_zone ? "from the car's pose" : "";
+  $("declare_start").disabled = busy || s.state !== "READY" || !pick.zone;
   zone($("exit"), s.exit_color, RUN_STATES.includes(s.state) ? "Searching…" : "—");
   const seen = s.observed_clues.filter(Boolean);
   $("clues").textContent = seen.length ? `Seen: ${seen.join(", ")}` : "No clue seen";
@@ -663,6 +879,26 @@ events.addEventListener("pose", (e) => {
   const grid = grids[mapLayer];
   if (grid && grid.grid.frame === pose.frame) drawMap();
 });
+events.addEventListener("viewpoints", (e) => {
+  seen();
+  viewpoints = JSON.parse(e.data);
+  $("viewpoint-count").textContent = viewpoints ? `(${viewpoints.points.length} in ${viewpoints.frame})` : "";
+  drawMap();
+});
+events.addEventListener("zones", (e) => { seen(); zones = JSON.parse(e.data); drawMap(); });
+function syncPick() {
+  // First view of a declared start: show it in the form too.
+  if (!startPose || !status || !status.start_zone || pick.zone !== null) return;
+  pick.zone = status.start_zone;
+  setHeading(Math.round((startPose.yaw * 180) / Math.PI));
+  renderZonePicks();
+}
+events.addEventListener("start_pose", (e) => {
+  seen();
+  startPose = JSON.parse(e.data);
+  syncPick();
+  render(); drawMap();
+});
 events.addEventListener("machine", (e) => { seen(); machineAt = Date.now(); renderMachine(JSON.parse(e.data)); });
 events.addEventListener("reported_targets", (e) => {
   seen();
@@ -681,6 +917,7 @@ events.addEventListener("status", (e) => {
   }
   if (status.run_id !== lastRun) renderTargets();
   lastRun = status.run_id;
+  syncPick();
   render();
 });
 setInterval(tick, 250);

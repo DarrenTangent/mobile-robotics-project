@@ -63,6 +63,17 @@ def grid_json(message, topic: str, max_cells: int) -> Dict[str, Any]:
     }
 
 
+def viewpoints_json(message) -> Dict[str, Any]:
+    """message: geometry_msgs/PoseArray of planned viewpoints, in planning order."""
+    return {
+        "frame": message.header.frame_id,
+        "points": [
+            {"x": round(p.position.x, 3), "y": round(p.position.y, 3), "yaw": round(yaw_of(p.orientation), 4)}
+            for p in message.poses
+        ],
+    }
+
+
 def pose_json(header, pose, topic: str) -> Dict[str, Any]:
     """pose: geometry_msgs/Pose."""
     return {

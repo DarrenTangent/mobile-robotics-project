@@ -37,6 +37,17 @@ if the pose falls outside the zones, matches multiple zones, or is older than
 `pose_timeout_seconds` (default 1). The run keeps the zone it started in. The
 localization map must already be aligned with the arena.
 
+The operator can instead declare the start, from the dashboard's Start position
+panel or with the parameters `start_zone` (red, blue, green or yellow; empty to
+clear) and `start_heading_deg` (map frame, counterclockwise from +x), e.g.
+`ros2 param set /mission_controller start_zone red`. Only in READY. The
+controller then fixes the start zone to the declared one, ignoring the pose, and
+publishes the zone centre with that heading on `initialpose`, so localization
+restarts there. It also latches the declared start on `mission/start_pose`
+(`geometry_msgs/PoseStamped`; an empty `frame_id` means none). A reset keeps the
+declaration and publishes `initialpose` again; clearing it returns to inferring
+the zone from the pose.
+
 ## Start, stop, and reset
 
 The controller waits in READY until `mission/start`. `mission/stop` cancels
