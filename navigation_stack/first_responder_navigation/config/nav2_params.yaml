@@ -316,7 +316,9 @@ localisation_watchdog:
     speed_steps: "${speeds.throttle_steps}"
     step_up_delay: 0.5            # s: 104 -> 105 only once the controller has wanted it this long
     step_hysteresis: 0.05         # m/s: e.g. at 105, commands 0.45-0.5 stay at 105 (no flicker)
-    steering_time_constant: 0.1   # s low-pass on steering: stops 20 Hz controller wobble shaking the servo
+    # s low-pass on steering (curvature): smooths the servo against the controller's 20 Hz
+    # wobble. It lags the commanded arc by ~0.25 s (~12 cm at 0.5 m/s); larger cuts corners.
+    steering_time_constant: 0.25
     # Fewer needless stops:
     pose_grace: 0.3               # s a too-uncertain pose may last before stopping (stale/malformed: at once)
     resume_delay: 0.3             # s all-clear after any safety stop before moving again (no stop-go-stop)

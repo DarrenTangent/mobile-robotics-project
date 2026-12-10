@@ -155,7 +155,10 @@ global_costmap:
       always_send_full_costmap: true
       lethal_cost_threshold: 65                     # costmap-level in Foxy
       use_maximum: true                             # keep-out layer adds to the map, never clears it
-      plugins: ["static_layer", "keepout_layer", "inflation_layer"]
+      # obstacle_layer: what the camera sees goes into the PLANNER's costmap too. Without it the
+      # planner routed straight through standees (never in the premap) every replan; the stop box
+      # then stopped the car 40+ times a run and goals failed (integration test, 2026-12-11).
+      plugins: ["static_layer", "keepout_layer", "obstacle_layer", "inflation_layer"]
       static_layer:
         plugin: "nav2_costmap_2d::StaticLayer"
         map_topic: "${topics.map}"
@@ -164,6 +167,20 @@ global_costmap:
         plugin: "nav2_costmap_2d::StaticLayer"
         map_topic: "${derived.mask_topic}"          # keepout_mask, drawn on the /map grid
         map_subscribe_transient_local: true
+      obstacle_layer:
+        plugin: "nav2_costmap_2d::ObstacleLayer"
+        enabled: true
+        footprint_clearing_enabled: true
+        observation_sources: pointcloud
+        pointcloud:
+          topic: "${topics.pointcloud}"
+          data_type: "PointCloud2"
+          marking: true
+          clearing: true                            # cleared again when seen empty (standee moved)
+          min_obstacle_height: 0.05                 # same as the local costmap
+          max_obstacle_height: 1.5
+          obstacle_range: 2.5
+          raytrace_range: 3.0
       inflation_layer:
         plugin: "nav2_costmap_2d::InflationLayer"
         inflation_radius: 0.55

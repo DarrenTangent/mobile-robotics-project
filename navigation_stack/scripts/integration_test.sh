@@ -16,7 +16,8 @@
 #   STANDEES=random                      standee layout, star and exit: new every run (default), or a
 #                                        number to repeat a run (each run prints the number it used)
 #   ZONES=square                         1.5 m squares instead of the real sheets (0.76 x 1.07, default)
-#   MISSION_TIMEOUT=420                  s for the simulated run
+#   MISSION_TIMEOUT=660                  s for the simulated run (mission control's deadline is
+#                                        600 s: it keeps searching until it must leave)
 #
 # Real nodes: Mapping (map_server + live_map relay + viewpoint_node), Mission Control
 # (mission_controller), Navigation (whole stack). Simulated: car, localisation, ZED cloud,
@@ -29,7 +30,7 @@ OUT="$HOME/integration_test_results/$(date +%Y%m%d-%H%M%S)"
 SEED="${SEED:-1}"
 STANDEES="${STANDEES:-random}"   # standees are put out fresh for each real run
 START_ZONE="${START_ZONE:-red}"
-MISSION_TIMEOUT="${MISSION_TIMEOUT:-420}"
+MISSION_TIMEOUT="${MISSION_TIMEOUT:-660}"
 export ROS_LOCALHOST_ONLY=1
 export ROS_DOMAIN_ID="${ITEST_DOMAIN:-43}"
 export PYTHONNOUSERSITE=1          # ~/.local numpy breaks the system scipy (Mapping and the Cost Service use it)
@@ -170,6 +171,10 @@ test_mission() {
     wait_for "RUN ENDS|Navigation outcome|Deadline reached" "$log" "$MISSION_TIMEOUT" respawn_ok
     wait_for "Navigation outcome|Deadline reached" "$log" 60 respawn_ok
     sleep 2
+    # Only what happened during the run: stopping the stack kills every node, and respawn
+    # brings some back mid-shutdown, so deaths after this line are not crashes.
+    local run_lines; run_lines=$(wc -l < "$log")
+    grep -q "RUN ENDS\|Deadline reached" "$log" || fail "the run had not ended after $MISSION_TIMEOUT s; stopping it"
     stop_stack
     say "Mission verdict (log: $log)"
     grep -q "Sending search viewpoint goal" "$log" && pass "mission control drove to Mapping's viewpoints" \
@@ -185,9 +190,10 @@ test_mission() {
     n=$(grep -c "BUMP #" "$log"); [ "$n" -eq 0 ] && pass "no bumps" || fail "$n bumps"
     n=$(grep -c "Search viewpoint failed" "$log"); [ "$n" -eq 0 ] || note "$n viewpoint goals failed"
     local died recovered
-    died=$(grep -c "process has died" "$log"); recovered=$(grep -c "recovered: active again" "$log")
+    local run_log="$OUT/mission_run_only.log"; head -n "$run_lines" "$log" > "$run_log"
+    died=$(grep -c "process has died" "$run_log"); recovered=$(grep -c "recovered: active again" "$run_log")
     if [ "$died" -gt 0 ]; then
-        note "$died navigation process crash(es): $(grep -oE "\[[a-z_]+-[0-9]+\]: process has died \[pid [0-9]+, exit code -?[0-9]+" "$log" | sed 's/\]: process has died \[pid [0-9]*,/:/' | tr '\n' ' ')"
+        note "$died navigation process crash(es): $(grep -oE "\[[a-z_]+-[0-9]+\]: process has died \[pid [0-9]+, exit code -?[0-9]+" "$run_log" | sed 's/\]: process has died \[pid [0-9]*,/:/' | tr '\n' ' ')"
         [ "$recovered" -ge 1 ] && pass "nav_guardian brought $recovered crashed server(s) back" \
             || note "no lifecycle server needed reactivating (our own nodes respawn by themselves)"
     fi

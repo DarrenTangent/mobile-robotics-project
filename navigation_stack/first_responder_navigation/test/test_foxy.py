@@ -73,7 +73,9 @@ class TestFoxyParams(unittest.TestCase):
     def test_keepout_layer_matches_map(self):
         params, _ = build(namespace="robot")
         g = params["global_costmap"]["global_costmap"]["ros__parameters"]
-        self.assertEqual(g["plugins"], ["static_layer", "keepout_layer", "inflation_layer"])
+        self.assertEqual(g["plugins"], ["static_layer", "keepout_layer", "obstacle_layer", "inflation_layer"])
+        # The planner sees what the camera sees (standees are never in the premap).
+        self.assertEqual(g["obstacle_layer"]["pointcloud"]["topic"], ROBOT["topics"]["pointcloud"])
         self.assertTrue(g["use_maximum"])
         self.assertEqual(g["keepout_layer"]["map_topic"], "/robot/keepout_filter_mask")
         k = params["keepout_mask"]["ros__parameters"]
