@@ -1,0 +1,24 @@
+# Large or regenerable files stay out of git. Share recordings and weights separately.
+.venv/
+*.pyc
+data/frames*/
+data/dataset*/
+data/cvat_upload/
+data/prelabel_work/
+runs/
+standee_raw/
+tmp/
+models/*.pt
+models/*.onnx
+models/*.engine
+reports/contact_sheets*/
+reports/label_previews/
+reports/environment.json
+# Course PDFs are marked Restricted (the repo has transcriptions in ../docs). Archive = pre-repo notes, superseded.
+docs/course/
+docs/archive/
+data/seed_150/
+reports/class_coverage.csv
+reports/star_colour/clips_readings*.jsonl
+data/target_images/
+data/synthetic*/

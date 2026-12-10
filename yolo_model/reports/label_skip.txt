@@ -1,0 +1,6 @@
+# Images left out of the dataset because the labeller was unsure (too blurry to identify a card).
+# One image stem per line. Added 2026-12-04 from the seed_150 task.
+20261124_1250_c004__f0000185
+20261124_1250_c006__f0000155
+20261124_1250_c008__f0000135
+20261124_1250_c008__f0000260
