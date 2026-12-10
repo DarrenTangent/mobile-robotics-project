@@ -140,9 +140,12 @@ class TestRules(unittest.TestCase):
         nav2["behavior_server"]["ros__parameters"]["spin"] = {"plugin": "nav2_behaviors/Spin"}
         self.assertRejected(nav2=nav2)
 
-    def test_exit_tolerance_keeps_whole_car_in_zone(self):
-        self.assertRejected(nav2=self._nav2_with(
+    def test_exit_tolerance_too_loose_for_zone_warns(self):
+        # A stop the goal checker accepts may leave the car partly outside: a warning (the
+        # Mission Controller has to check the whole car), not a refusal to launch.
+        _, warnings = build(nav2=self._nav2_with(
             "controller_server.ros__parameters.general_goal_checker.xy_goal_tolerance", 0.5))
+        self.assertTrue(any("goal checker accepts" in w for w in warnings), warnings)
 
     def test_exit_pose_near_zone_edge_rejected(self):
         b = ZONES["/**"]["ros__parameters"]["yellow_zone_bounds"]

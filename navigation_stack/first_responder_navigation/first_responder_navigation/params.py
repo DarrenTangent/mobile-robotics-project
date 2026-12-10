@@ -140,31 +140,46 @@ def zone_params(zones_file: dict) -> dict:
     raise ParamError("zone file has no '/**: ros__parameters:' section")
 
 
+def exit_clearance(vehicle: dict, bounds: dict, colour: str, pose, xy_tol: float, yaw_tol: float) -> float:
+    """Smallest distance (m) between the whole (unpadded) car and its exit zone's edges, over
+    every heading the Mission Controller may pick (the quadrant facing the corner) widened by
+    yaw_tol, and every stop within xy_tol of the goal point. Negative: the car can stick out."""
+    pts = footprint_points(vehicle)
+    x0, y0, x1, y1 = bounds[colour]
+    lo, hi = exit_heading_range(bounds, pose)
+    worst = math.inf
+    n_yaw = 25
+    for i in range(n_yaw):
+        yaw = lo - yaw_tol + (hi - lo + 2 * yaw_tol) * i / (n_yaw - 1)
+        c, s_ = math.cos(yaw), math.sin(yaw)
+        for k in range(9):  # goal point, and 8 points on the xy tolerance circle
+            ox = pose[0] + (xy_tol * math.cos(k * math.pi / 4) if k else 0.0)
+            oy = pose[1] + (xy_tol * math.sin(k * math.pi / 4) if k else 0.0)
+            for px, py in pts:
+                wx, wy = ox + c * px - s_ * py, oy + s_ * px + c * py
+                worst = min(worst, wx - x0, x1 - wx, wy - y0, y1 - wy)
+    return worst
+
+
 def exit_fit_problems(vehicle: dict, bounds: dict, exits: dict, xy_tol: float, yaw_tol: float,
                       margin: float) -> list[str]:
     """Check the whole (unpadded) car ends inside the exit zone, with `margin` to spare, for
     every heading the Mission Controller may pick (the quadrant facing the corner) and any
     stop the goal checker accepts (within xy_tol and yaw_tol of the goal)."""
     problems = []
-    pts = footprint_points(vehicle)
     for colour, pose in exits.items():
-        x0, y0, x1, y1 = bounds[colour]
-        lo, hi = exit_heading_range(bounds, pose)
-        worst = math.inf
-        n_yaw = 25
-        for i in range(n_yaw):
-            yaw = lo - yaw_tol + (hi - lo + 2 * yaw_tol) * i / (n_yaw - 1)
-            c, s_ = math.cos(yaw), math.sin(yaw)
-            for k in range(9):  # goal point, and 8 points on the xy tolerance circle
-                ox = pose[0] + (xy_tol * math.cos(k * math.pi / 4) if k else 0.0)
-                oy = pose[1] + (xy_tol * math.sin(k * math.pi / 4) if k else 0.0)
-                for px, py in pts:
-                    wx, wy = ox + c * px - s_ * py, oy + s_ * px + c * py
-                    worst = min(worst, wx - x0, x1 - wx, wy - y0, y1 - wy)
-        if worst < margin:
-            problems.append(f"{colour} exit: the car can end {margin - worst:.3f} m short of fitting inside the zone "
-                            f"(goal tolerance {xy_tol} m / {yaw_tol} rad, margin {margin} m); "
-                            "move the exit pose towards the zone centre or tighten the goal tolerance")
+        worst = exit_clearance(vehicle, bounds, colour, pose, xy_tol, yaw_tol)
+        if worst >= margin:
+            continue
+        if xy_tol == 0 and yaw_tol == 0:
+            problems.append(f"{colour} exit: the car stopped exactly on the exit pose is {margin - worst:.3f} m short "
+                            f"of fitting inside the zone with margin {margin} m (headings of the quadrant facing "
+                            "the corner); move the exit pose towards the zone centre or check the zone bounds")
+        else:
+            problems.append(f"{colour} exit: a stop the goal checker accepts (within {xy_tol} m / {yaw_tol} rad) "
+                            f"can leave the car {margin - worst:.3f} m short of fitting inside the zone "
+                            f"with margin {margin} m; the Mission Controller must check the whole car is inside, "
+                            "or tighten the goal tolerance")
     return problems
 
 
@@ -219,8 +234,14 @@ def validate(params: dict, robot: dict, start_zone: str, zones: dict) -> list[st
         errors.append(f"zone file: {e}")
     else:
         exits = exit_poses_from_params(zones)
-        errors += exit_fit_problems(v, bounds, exits, goal["xy_goal_tolerance"], goal["yaw_goal_tolerance"],
-                                    arena["exit_margin"])
+        # Error: the car stopped exactly on the exit goal, at any heading the Mission Controller
+        # may send, is not inside the zone by exit_margin (the exit pose or the zone is wrong).
+        errors += exit_fit_problems(v, bounds, exits, 0.0, 0.0, arena["exit_margin"])
+        # Warning: the goal checker accepts stops (xy/yaw tolerance) that leave part of the car
+        # outside. A small zone cannot hold every accepted stop; the Mission Controller should
+        # then count the exit only once the whole car is inside.
+        warnings += exit_fit_problems(v, bounds, exits, goal["xy_goal_tolerance"], goal["yaw_goal_tolerance"],
+                                      arena["exit_margin"])
         if not exits:
             warnings.append("zone file has no <colour>_exit_pose: exit fit not checked")
 

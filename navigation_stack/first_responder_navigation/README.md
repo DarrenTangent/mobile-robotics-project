@@ -115,9 +115,9 @@ At launch, [params.py](first_responder_navigation/params.py) builds the final pa
 - There is any spin behaviour, or the behaviour tree backs up faster than `backup_speed`.
 - The inflation scaling factors don't match.
 - The zone file is missing or invalid.
-- **The whole car could end outside an exit zone.** For each `<colour>_exit_pose`, it checks every heading the Mission Controller may pick (the quadrant facing the corner) and every stop the goal checker accepts (within `xy_goal_tolerance` and `yaw_goal_tolerance`). The car must stay at least `arena.exit_margin` inside the zone.
+- **The whole car would end outside an exit zone when stopped exactly on the exit pose.** For each `<colour>_exit_pose`, it checks every heading the Mission Controller may pick (the quadrant facing the corner). The car must stay at least `arena.exit_margin` inside the zone.
 
-It warns, but still starts, if the stop polygon is shorter than the braking distance (from latency and `max_decel`) or if the inflation gives no gradient.
+It warns, but still starts, if the stop polygon is shorter than the braking distance (from latency and `max_decel`), if the inflation gives no gradient, or if a stop the goal checker accepts (within `xy_goal_tolerance` and `yaw_goal_tolerance` of an exit pose) could leave part of the car outside the zone. Then Nav2's "goal reached" does not prove the whole car is inside: the Mission Controller has to check that itself.
 
 ## Turning-radius margin
 
