@@ -6,15 +6,15 @@ import rclpy
 from rcl_interfaces.msg import SetParametersResult
 from rclpy.node import Node
 from rclpy.qos import DurabilityPolicy, HistoryPolicy, QoSProfile, ReliabilityPolicy
-from tf2_ros import TransformBroadcaster
+from tf2_ros import TransformBroadcaster, Buffer, TransformListener
 
 from geometry_msgs.msg import PoseWithCovarianceStamped, TransformStamped, Twist, PoseArray
 from nav_msgs.msg import OccupancyGrid, Odometry
-from sensor_msgs.msg import Imu
+from sensor_msgs.msg import Imu, PointCloud2
 from std_msgs.msg import Float32MultiArray
 
-from car_localization.core.motion_model import BaseMotionModel, IMUMotionModel, propagate
-from car_localization.core.sensor_model import LandmarkObservation, LandmarkSensorModel, VOSensorModel, VOObservation
+from car_localization.core.motion_model import BaseMotionModel, IMUMotionModel, VOMotionModel, propagate
+from car_localization.core.sensor_model import LandmarkObservation, LandmarkSensorModel, VOSensorModel, VOObservation, WallSensorModel, se2_mul, se2_inv
 
 
 def quat_to_yaw(q):
@@ -32,7 +32,8 @@ class EKFilterCore:
             sigma_xy=params.get('vo_sigma_xy', 0.05),
             sigma_yaw=params.get('vo_sigma_yaw', 0.03),
             gate_chi2=params.get('vo_gate_chi2', 11.34),
-            cam_in_base=params.get('vo_cam_in_base', (0.0, 0.0, 0.0)))
+            cam_in_base=params.get('vo_cam_in_base', (0.0, 0.0, 0.0)),
+            relative_mode=params.get('vo_relative', True))
         self.sensor = LandmarkSensorModel(
             params['landmarks'],
             range_sigma_a=params['range_sigma_a'],
@@ -48,7 +49,17 @@ class EKFilterCore:
         self.base = BaseMotionModel(params['wheelbase'],
                                             params['process_noise_std'],
                                             params['process_noise_yaw'])
+        self.vo_as_motion = params.get('vo_as_motion', True)
+        self.vo_motion = VOMotionModel(params.get('noise_scale', 2.0),
+                                    tuple(params.get('min_sigma', (0.005, 0.005, 0.005))))
+        self._vo_delta = None
+        self._vo_cov = None
+        self._vo_age = 1e9
 
+        self.walls = WallSensorModel(
+            width=params.get('court_width', 6.38), length=params.get('court_length', 9.72),
+            sigma=params.get('wall_sigma', 0.05), inflation=params.get('wall_inflation', 10.0),
+            gate=params.get('wall_gate', 0.25), min_points=params.get('wall_min_points', 15))
         self.state = None
         self.P = None
         self.reset()
@@ -63,9 +74,24 @@ class EKFilterCore:
         self.P = np.array(initial_cov, dtype=float)
         if hasattr(self, 'vo_sensor'):
             self.vo_sensor.reset()
+        if hasattr(self, '_vo_delta'):
+            self._vo_delta = None
 
     def update_vo(self, obs):
         self.state, self.P, res = self.vo_sensor.update(self.state, self.P, obs)
+        return res
+    
+    def add_vo_delta(self, dx, dy, dth, cov36):
+        """Accumulate ZED motion (in the previous body frame) until the next predict()."""
+        self._vo_delta = (dx, dy, dth) if self._vo_delta is None \
+            else se2_mul(self._vo_delta, (dx, dy, dth))
+        self._vo_cov = list(cov36)
+
+    def update_walls(self, pts):
+        before = self.state.copy()
+        self.state, self.P, res = self.walls.update(self.state, self.P, pts)
+        if res.accepted:
+            self.vo_sensor.apply_correction(before, self.state)
         return res
 
     def set_landmarks(self, landmarks: dict):
@@ -77,17 +103,30 @@ class EKFilterCore:
             self.imu.add_sample(wz, stamp_s)
 
     def predict(self, dt: float, control: dict = None):
-        """control = {'speed': m/s, 'steer': rad}. Heading comes from the gyro if usable."""
-        inc=None
+        inc = None
+        g, g_dt = (0.0, 0.0)
         if self.use_imu:
             g, g_dt = self.imu.take()
-            inc = self.imu.increment(control['speed'], dt, g, g_dt)
+            # learn gyro bias whenever the car is stopped, on every path
             self.imu.update_bias(self.imu._last_w, abs(control['speed']) < 0.01)
+
+        if self.vo_as_motion and self._vo_cov is not None:
+            if self._vo_delta is not None:
+                d, self._vo_delta, self._vo_age = self._vo_delta, None, 0.0
+            else:
+                self._vo_age += dt
+                d = (0.0, 0.0, 0.0) if self._vo_age < 0.3 else None   # ZED fresh: no double motion
+            if d is not None:
+                dth = d[2]
+                if self.use_imu and g_dt > 0.5 * dt:
+                    dth = g * (dt / g_dt)                              # gyro for yaw
+                inc = self.vo_motion.increment(d[0], d[1], dth, self._vo_cov, dt)
+
+        if inc is None and self.use_imu:
+            inc = self.imu.increment(control['speed'], dt, g, g_dt)
         if inc is None:
             inc = self.base.increment(control['speed'], control['steer'], dt)
-        # if odom is not None:
-        #     inc = self.vo_sensor.increment(odom['dx'], odom['dy'], odom['dth'], odom['cov'])
-        
+
         qxy, qth = 1e-5, 1e-5
         self.P = self.P + np.diag([qxy * dt, qxy * dt, qth * dt])
         self.state, self.P = propagate(self.state, self.P, inc)
@@ -134,7 +173,7 @@ class EKFilterNode(Node):
         # filter parameters
         self.declare_parameter('init_pose', [0.5, 0.5, 0.0])
         self.declare_parameter('init_std', [0.2, 0.2, 0.2])
-        self.declare_parameter('wheelbase', 0.172)                           # TODO measure (m)
+        self.declare_parameter('wheelbase', 0.27)                           # TODO measure (m)
         self.declare_parameter('max_steer', 0.6)                            # rad
         self.declare_parameter('process_noise_std', 0.05)    # position noise, fraction of distance
         self.declare_parameter('process_noise_yaw', 0.15)    # heading noise, rad per metre
@@ -143,9 +182,9 @@ class EKFilterNode(Node):
         self.declare_parameter('gyro_bias', 0.0)                            # rad/s
 
         # landmark map (parallel arrays), same frame as the occupancy grid
-        self.declare_parameter('landmark_ids', [0, 1, 2, 3])
-        self.declare_parameter('landmark_x', [0.0, 7.0, 7.0, 0.0])
-        self.declare_parameter('landmark_y', [0.0, 0.0, 10.0, 10.0])
+        self.declare_parameter('landmark_ids', [1, 2, 3, 4])
+        self.declare_parameter('landmark_x', [0.38, 6.00, 0.38, 6.00])
+        self.declare_parameter('landmark_y', [0.535, 9.185, 9.185, 0.535])
 
         # sensor model
         self.declare_parameter('range_sigma_a', 0.05)
@@ -154,7 +193,7 @@ class EKFilterNode(Node):
         self.declare_parameter('gate_chi2', 9.21)
         self.declare_parameter('min_range', 0.3)
         self.declare_parameter('max_range', 9.0)
-        self.declare_parameter('use_vo', True)
+        self.declare_parameter('use_vo', False)
         self.declare_parameter('vo_topic', '/zed/zed_node/odom')       # check with ros2 topic list
         self.declare_parameter('vo_sigma_xy', 0.05)
         self.declare_parameter('vo_sigma_yaw', 0.03)
@@ -164,6 +203,19 @@ class EKFilterNode(Node):
         self.declare_parameter('min_sigma', [0.005, 0.005, 0.005])      # camera pose in base_link
         self.add_on_set_parameters_callback(self._on_params)
 
+        self.declare_parameter('vo_relative', True)
+        self.declare_parameter('vo_as_motion', True)
+        self.declare_parameter('use_walls', True)
+        self.declare_parameter('cloud_topic', '/zed/zed_node/point_cloud/cloud_registered')
+        self.declare_parameter('court_width', 6.38)
+        self.declare_parameter('court_length', 9.72)
+        self.declare_parameter('wall_sigma', 0.05)
+        self.declare_parameter('wall_inflation', 10.0)
+        self.declare_parameter('wall_gate', 0.25)
+        self.declare_parameter('wall_min_points', 15)
+        self.declare_parameter('wall_rate_hz', 5.0)
+        self.declare_parameter('wall_max_range', 4.0) 
+        
         gp = self.get_parameter
         self.update_rate = gp('update_rate_hz').value
         self.global_frame = gp('global_frame').value
@@ -199,7 +251,15 @@ class EKFilterNode(Node):
             'vo_sigma_xy' : gp('vo_sigma_xy').value,
             'vo_sigma_yaw': gp('vo_sigma_yaw').value,
             'vo_gate_chi2' : gp('vo_gate_chi2').value,
-            'vo_cam_in_base' :gp('vo_cam_in_base').value
+            'vo_cam_in_base' :gp('vo_cam_in_base').value,
+            'vo_relative': gp('vo_relative').value,
+            'vo_as_motion': gp('vo_as_motion').value,
+            'court_width': gp('court_width').value,
+            'court_length': gp('court_length').value,
+            'wall_sigma': gp('wall_sigma').value,
+            'wall_inflation': gp('wall_inflation').value,
+            'wall_gate': gp('wall_gate').value,
+            'wall_min_points': gp('wall_min_points').value,
         })
 
         # ---- Latest inputs ----
@@ -207,6 +267,15 @@ class EKFilterNode(Node):
         self.latest_speed = None            # measured speed from robot_odom
         self.odom_pose = None               # (x, y, yaw) of robot_odom, in odom_frame
         self.grid = None                    # latest OccupancyGrid
+
+        self.vo_as_motion = gp('vo_as_motion').value
+        self._prev_odom = None
+        self._cam_in_base = tuple(float(v) for v in gp('vo_cam_in_base').value)   # (x, y, yaw) in base_link
+        self._cam_in_base_inv = se2_inv(self._cam_in_base)  
+        self.tf_buffer = Buffer()
+        self.tf_listener = TransformListener(self.tf_buffer, self)
+        self.wall_period = 1.0 / gp('wall_rate_hz').value
+        self.wall_max_range = gp('wall_max_range').value
 
         # ---- QoS profiles ----
         self.default_qos = QoSProfile(depth=10, reliability=ReliabilityPolicy.RELIABLE, durability=DurabilityPolicy.VOLATILE)
@@ -229,6 +298,10 @@ class EKFilterNode(Node):
         if gp('use_vo').value:
             self.create_subscription(Odometry, gp('vo_topic').value,
                              self._on_vo, self.sensor_qos)
+        if gp('use_walls').value:
+            cloud_qos = QoSProfile(depth=1, reliability=ReliabilityPolicy.BEST_EFFORT)
+            self.create_subscription(PointCloud2, gp('cloud_topic').value, self._on_cloud, cloud_qos)
+    
         self.create_subscription(Imu, gp('imu_topic').value,
                                  self._on_imu, self.sensor_qos)
         self.create_subscription(OccupancyGrid, gp('map_topic').value,
@@ -247,6 +320,7 @@ class EKFilterNode(Node):
         # ---- Timer ----
         self.last_time = self.get_clock().now()
         self._last_vo = self.last_time
+        self._last_wall = self.last_time
         self.create_timer(1.0 / self.update_rate, self._on_timer)
 
         self.get_logger().info(
@@ -274,12 +348,22 @@ class EKFilterNode(Node):
         self.latest_cmd = (msg.linear.x, msg.angular.z)
 
     def _on_odom(self, msg: Odometry):
-        """Speed for prediction and the odom pose for map->odom."""
         self.latest_speed = msg.twist.twist.linear.x
         p = msg.pose.pose
-        self.odom_pose = (p.position.x, p.position.y, quat_to_yaw(p.orientation))
+        cur = (p.position.x, p.position.y, quat_to_yaw(p.orientation))
 
-    def _on_vo(self, msg: Odometry):
+        if self.vo_as_motion and self._prev_odom is not None:
+            # camera motion between the two samples, in the previous camera frame
+            dc = se2_mul(se2_inv(self._prev_odom), cur)
+            # convert to base_link motion: base_delta = C * camera_delta * C^-1
+            dx, dy, dth = se2_mul(se2_mul(self._cam_in_base, dc), self._cam_in_base_inv)
+            if math.hypot(dx, dy) < 0.5 and abs(dth) < 0.5:        # skip tracking-loss jumps
+                self.filter.add_vo_delta(dx, dy, dth, msg.pose.covariance)
+
+        self._prev_odom = cur
+        self.odom_pose = se2_mul(cur, self._cam_in_base_inv)
+
+    def _on_vo(self, msg: Odometry):                               # only if use_vo is true
         now = self.get_clock().now()
         if (now - self._last_vo).nanoseconds < 0.2e9:
             return
@@ -288,9 +372,45 @@ class EKFilterNode(Node):
         res = self.filter.update_vo(
             VOObservation(p.position.x, p.position.y, quat_to_yaw(p.orientation)))
         if not res.accepted:
-            self.get_logger().debug(f'VO rejected: {res.reason}',
-                                    throttle_duration_sec=2.0)
+            self.get_logger().debug(f'VO rejected: {res.reason}', throttle_duration_sec=2.0)
+    
+    def _on_cloud(self, msg: PointCloud2):
+        now = self.get_clock().now()
+        if (now - self._last_wall).nanoseconds * 1e-9 < self.wall_period:
+            return
+        try:
+            tf = self.tf_buffer.lookup_transform(self.base_frame, msg.header.frame_id,
+                                                rclpy.time.Time())
+        except Exception as e:
+            self.get_logger().warn(f'No TF {self.base_frame}<-{msg.header.frame_id}: {e}',
+                                throttle_duration_sec=5.0)
+            return
+        self._last_wall = now
 
+        buf = np.frombuffer(msg.data, dtype=np.uint8).reshape(-1, msg.point_step)
+        buf = buf[::max(1, buf.shape[0] // 20000)]                 # ~20k points is plenty
+        off = {f.name: f.offset for f in msg.fields}
+        xyz = np.stack([np.ascontiguousarray(buf[:, off[k]:off[k] + 4]).view(np.float32).ravel()
+                        for k in ('x', 'y', 'z')], axis=1)
+        xyz = xyz[np.isfinite(xyz).all(axis=1)]
+
+        q, t = tf.transform.rotation, tf.transform.translation
+        R = np.array([[1 - 2*(q.y**2 + q.z**2), 2*(q.x*q.y - q.z*q.w), 2*(q.x*q.z + q.y*q.w)],
+                    [2*(q.x*q.y + q.z*q.w), 1 - 2*(q.x**2 + q.z**2), 2*(q.y*q.z - q.x*q.w)],
+                    [2*(q.x*q.z - q.y*q.w), 2*(q.y*q.z + q.x*q.w), 1 - 2*(q.x**2 + q.y**2)]])
+        pb = xyz @ R.T + np.array([t.x, t.y, t.z])                 # points in base_link
+
+        keep = ((pb[:, 2] > 0.05) & (pb[:, 2] < 0.6) &
+                (np.hypot(pb[:, 0], pb[:, 1]) < self.wall_max_range))
+        res = self.filter.update_walls(pb[keep, :2])
+
+        out = Float32MultiArray()
+        out.data = [-2.0, float(res.err[0]), float(res.err[1]), float(res.err_sq),
+                    1.0 if res.accepted else 0.0]
+        self.innov_pub.publish(out)
+        if not res.accepted:
+            self.get_logger().debug(f'walls rejected: {res.reason}', throttle_duration_sec=2.0)
+            
     def _on_imu(self, msg: Imu):
         t = msg.header.stamp.sec + msg.header.stamp.nanosec * 1e-9
         # TODO: confirm the sign on the car: turning LEFT must give positive angular_velocity.z

@@ -1,8 +1,8 @@
 import math
 import numpy as np
 from car_localization.localization_node import EKFilterCore   # adjust to your module path
-from car_localization.core.sensor_model import LandmarkObservation ,VOSensorModel, VOObservation, wrap
-
+from car_localization.core.sensor_model import LandmarkObservation ,VOSensorModel, VOObservation, wrap, WallSensorModel
+from car_localization.core.motion_model import IMUMotionModel
 
 PARAMS = dict(
     init_pose=[0.5, 0.5, 0.0], init_std=[0.2, 0.2, 0.2],
@@ -96,3 +96,62 @@ def test_covariance_floor_prevents_collapse():
         f.predict(0.03, {'speed': 0.0, 'steer': 0.0})
         f.update_vo(VOObservation(0.0, 0.0, 0.0))
     assert f.P[0, 0] > 1e-6                     # did not collapse to ~0
+    
+def test_imu_integrates_constant_rate():
+    m = IMUMotionModel()
+    for i in range(101):
+        m.add_sample(0.5, i * 0.01)       # 0.5 rad/s for 1 s
+    dth, dt = m.take()
+    assert abs(dth - 0.5) < 1e-6 and abs(dt - 1.0) < 1e-6
+
+def test_imu_falls_back_when_stream_patchy():
+    m = IMUMotionModel()
+    assert m.increment(1.0, 0.05, 0.0, 0.0) is None
+
+def test_imu_bias_removed():
+    m = IMUMotionModel(gyro_bias=0.1)
+    for i in range(101):
+        m.add_sample(0.1, i * 0.01)
+    assert abs(m.take()[0]) < 1e-9
+    
+def _to_base(pose, pts_w):
+    x, y, th = pose
+    c, s = math.cos(th), math.sin(th)
+    d = np.asarray(pts_w) - np.array([x, y])
+    return np.column_stack([c * d[:, 0] + s * d[:, 1], -s * d[:, 0] + c * d[:, 1]])
+
+def test_walls_correct_pose_at_corner():
+    m = WallSensorModel()
+    true = (1.0, 8.0, 0.3)                       # near the x=0 / y=9.72 corner
+    pts_w = ([(0.0, y) for y in np.linspace(6.5, 9.5, 40)] +
+             [(x, 9.72) for x in np.linspace(0.3, 3.0, 40)])
+    pts = _to_base(true, pts_w)
+    x = np.array([1.08, 7.93, 0.33]); P = np.diag([0.04, 0.04, 0.02])
+    for _ in range(3):
+        x, P, res = m.update(x, P, pts)
+    assert res.accepted
+    assert np.hypot(x[0] - true[0], x[1] - true[1]) < 0.03
+    assert abs(x[2] - true[2]) < 0.02
+
+def test_walls_ignore_glass():
+    m = WallSensorModel()
+    true = (3.0, 2.0, -math.pi / 2)              # facing the glass wall y = 0
+    pts = _to_base(true, [(x, 0.0) for x in np.linspace(2.0, 4.0, 60)])
+    x0 = np.array(true); P = np.diag([0.04, 0.04, 0.02])
+    x, P2, res = m.update(x0, P, pts)
+    assert not res.accepted and np.allclose(x, x0)
+
+def test_walls_too_few_points_rejected():
+    m = WallSensorModel()
+    x, P, res = m.update(np.zeros(3), np.eye(3), np.zeros((3, 2)))
+    assert not res.accepted
+    
+def test_single_wall_leaves_along_wall_coordinate_alone():
+    m = WallSensorModel()
+    true = (1.0, 5.0, 0.0)
+    pts = _to_base(true, [(0.0, y) for y in np.linspace(4.0, 6.0, 60)])
+    x0 = np.array([1.1, 5.0, 0.0]); P = np.diag([0.04, 0.04, 0.02])
+    x, P2, res = m.update(x0, P, pts)
+    assert res.accepted
+    assert abs(x[0] - 1.0) < 0.01          # distance to the wall is corrected
+    assert abs(x[1] - 5.0) < 1e-9          # sliding along the wall is not

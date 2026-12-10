@@ -31,10 +31,11 @@ def generate_test_description():
     ekf = Node(package='car_localization', executable='localization_node',
                parameters=[{'landmark_topic': 'sim/landmarks',
              'odom_topic': 'robot_odom',
-             'vo_topic': 'vo/odom',
-             'init_pose': START
-            #  ,'vo_relative': True
-             }])
+             'init_pose': START,
+             'use_vo': False,
+             'vo_as_motion': True,
+             'use_walls': False,        # the sim publishes no point cloud
+             'wheelbase': 0.27}])
     sim = Node(package='car_localization', executable='sim_car')
     return LaunchDescription([ekf, sim, launch_testing.actions.ReadyToTest()]), {}
 

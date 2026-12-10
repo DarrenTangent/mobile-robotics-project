@@ -34,9 +34,9 @@ localization_node:
     gyro_bias: 0.0                # measure while stationary
 
     # Landmark map (same frame as the occupancy grid) #Get from Kiran after pre-mapping
-    landmark_ids: [0, 1, 2, 3]
-    landmark_x: [0.0, 7.0, 7.0, 0.0]
-    landmark_y: [0.0, 0.0, 10.0, 10.0]
+    landmark_ids: [1, 2, 3, 4]          # RED, BLUE, GREEN, YELLOW (YOLO's codes)
+    landmark_x:   [0.38, 6.00, 0.38, 6.00]
+    landmark_y:   [0.535, 9.185, 9.185, 0.535]
 
     # Landmark sensor model
     range_sigma_a: 0.05
@@ -47,11 +47,22 @@ localization_node:
     max_range: 9.0
 
     #VO Sensor Model
-    use_vo: true
+    use_vo: false
     vo_sigma_xy: 0.05
     vo_sigma_yaw: 0.03
     vo_gate_chi2: 11.34
     vo_cam_in_base: [0.175, 0.0, 0.0]
+    vo_relative: True
+
+    vo_as_motion: true
+    use_walls: true
+    cloud_topic: /zed/zed_node/point_cloud/cloud_registered
+    wall_sigma: 0.05
+    wall_inflation: 10.0
+    wall_gate: 0.25
+    wall_min_points: 15
+    wall_rate_hz: 5.0
+    wall_max_range: 4.0
 
     
     # [x_pos, y_pos, z_pos,

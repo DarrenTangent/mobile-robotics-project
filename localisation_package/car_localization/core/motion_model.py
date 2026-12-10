@@ -5,6 +5,8 @@ from dataclasses import dataclass
 from scipy.optimize import least_squares
 import sys
 
+from car_localization.core.sensor_model import LandmarkObservation ,VOSensorModel, VOObservation, wrap, WallSensorModel
+
 
 @dataclass
 class MotionIncrement:
@@ -21,7 +23,7 @@ def propagate(x: np.ndarray, P: np.ndarray, inc: MotionIncrement):
 
     x_new = np.array([x[0] + inc.dx * c - inc.dy * s,
                       x[1] + inc.dx * s + inc.dy * c,
-                      (th + inc.dth)])
+                      wrap(th + inc.dth)])
 
     # Jacobian of f w.r.t. the state
     F = np.array([[1.0, 0.0, -inc.dx * s - inc.dy * c],
@@ -43,12 +45,12 @@ class VOMotionModel:
         self.noise_scale = noise_scale      # VO covariances are optimistic, so inflate
         self.min_sigma = min_sigma          # never trust VO more than this
 
-    def increment(self, dx, dy, dth, cov36) -> MotionIncrement:
-        """cov36: the 6x6 row-major covariance from PoseWithCovariance (length 36)."""
+    def increment(self, dx, dy, dth, cov36, dt=1.0) -> MotionIncrement:
         s = self.noise_scale
-        sig = (max(math.sqrt(max(cov36[0], 0.0)) * s, self.min_sigma[0]),
-               max(math.sqrt(max(cov36[7], 0.0)) * s, self.min_sigma[1]),
-               max(math.sqrt(max(cov36[35], 0.0)) * s, self.min_sigma[2]))
+        k = math.sqrt(dt)                       # min_sigma is now "per sqrt(second)"
+        sig = (max(math.sqrt(max(cov36[0], 0.0)) * s, self.min_sigma[0] * k),
+            max(math.sqrt(max(cov36[7], 0.0)) * s, self.min_sigma[1] * k),
+            max(math.sqrt(max(cov36[35], 0.0)) * s, self.min_sigma[2] * k))
         return MotionIncrement(dx, dy, dth, sig, 'vo')
 
 class BaseMotionModel:

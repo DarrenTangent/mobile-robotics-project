@@ -7,9 +7,8 @@ from geometry_msgs.msg import Twist, PoseWithCovarianceStamped
 from nav_msgs.msg import Odometry, OccupancyGrid
 from std_msgs.msg import Float32MultiArray
 
-L, V, DELTA, DT = 0.172, 0.4, 0.25, 0.05
-LMS = {0: (0.0, 0.0), 1: (7.0, 0.0), 2: (7.0, 10.0), 3: (0.0, 10.0)}
-
+L, V, DELTA, DT = 0.27, 0.4, 0.25, 0.05
+LMS = {1: (0.38, 0.535), 2: (6.0, 9.185), 3: (0.38, 9.185), 4: (6.0, 0.535)}
 class SimCar(Node):
     def __init__(self):
         super().__init__('sim_car')
