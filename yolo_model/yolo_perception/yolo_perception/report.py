@@ -1,7 +1,7 @@
 """Target report for the judges: turn many standee sightings into at most 12 lines of
 `CLASS, x_cm, y_cm`. Plain Python (no ROS) so it can be tested on its own.
 
-Rules it follows (docs/scoring-transcription.txt, section 3.4, and the judges' sheet):
+Rules it follows (docs/scoring-transcription.txt, section 3.4, and the latest answer-file instruction in docs/challenge-requirements.md):
   - one file on the car, written with no human editing; judges read it after the run
   - only the first 12 lines count, so the best-supported targets go first
   - two lines for the same target can be voided, so sightings close together are merged
