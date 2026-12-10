@@ -337,8 +337,12 @@ ensure_car() {
             || { fail "no $ODOM_TOPIC after $ZED_WAIT s (the ZED is left running: run again to keep waiting):"; tail -8 "$OUT/zed.log"; return 1; }
         sleep 5   # let the first point clouds and TF arrive
     fi
-    has_topic "$CLOUD_TOPIC" && pass "point cloud $CLOUD_TOPIC" \
-        || { fail "no $CLOUD_TOPIC (CLOUD_TOPIC=...)"; return 1; }
+    if wait_topic "$CLOUD_TOPIC" 30; then pass "point cloud $CLOUD_TOPIC"
+    else
+        fail "no $CLOUD_TOPIC after 30 s (CLOUD_TOPIC=...). The ZED's cloud topics:"
+        timeout 15 ros2 topic list --no-daemon 2>/dev/null | grep -i cloud | sed 's/^/    /'
+        return 1
+    fi
     has_topic /mission/manual_control && note "/mission/manual_control exists: someone publishes it; car_control ignores cmd_vel while it is true"
     ensure_base_link || return 1
     # 4. Who owns map -> odom? The ZED wrapper publishes it by default (publish_map_tf).
