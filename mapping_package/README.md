@@ -43,8 +43,39 @@ See the [shared ROS 2 contracts](../first_responder_interfaces/README.md) for de
 | `scripts/premap_builder_node.py` | Phase 1 node: feeds the ZED cloud and TF to `PremapRecorder`, publishes a live grid preview, saves on request or Ctrl+C | Done, not yet run on ROS |
 | `launch/premap.launch.py` | Starts `premap_builder`, and RViz with `rviz:=true` | Done, not yet run on ROS |
 | `config/premap.rviz` | RViz layout for the premap drive: grid preview, TF, ZED cloud (off by default), top-down view of `odom` | Done, not yet opened in RViz |
+| `mapping_package/viewpoints.py` | Obstacle faces from an occupancy grid, candidate poses, visibility, greedy cover | Done |
+| `test/test_viewpoints.py`, `test/test_viewpoint_node.py` | Tests for `viewpoints.py`, and the node against the topic contract (skipped without rclpy) | Done |
+| `scripts/viewpoint_node.py` | Run node: plans viewpoints from `/map`, publishes `exploration/viewpoints`. Started by `live_map.launch.py` | Done, not yet run on ROS |
 
 Planned, in writing order: `walls.py`, `landmarks.py`, `faces.py`, `visibility.py`, `cover.py`, `premap_process.py`, `viewpoint_manager_node.py`.
+
+## Viewpoints
+
+`viewpoint_node.py` (node name `viewpoints`) turns the map into the poses the Mission Controller drives to. It subscribes to `/map` (reliable, transient local, depth 1), plans with `viewpoints.py` at most `ros.update_rate_hz` times a second when the map changed, and publishes `exploration/viewpoints` (`geometry_msgs/PoseArray`, reliable, transient local, depth 1) in `ros.map_frame`. Each pose is a stopping position of `base_link` with the camera heading as a yaw quaternion. Every message is the full set; a map with no obstacles gives an empty array, which clears the set. The node publishes only when the poses change, and unchanged poses stay bit-identical, so the controller's list of visited viewpoints still matches. If planning fails (`CoverageError`), it logs the error and the last set stays.
+
+`live_map.launch.py` starts it; `viewpoints:=false` leaves it out. Standalone: `ros2 run mapping_package viewpoint_node.py` (parameters `mapping_config`, `arena_config`, default the installed files).
+
+How `viewpoints.py` plans, on the map as `live_map_node` publishes it (100 occupied, 0 free, -1 unknown):
+
+| Step | Rule | Settings |
+|---|---|---|
+| Obstacles | Each 8-connected occupied blob inside the court (from `arena.yaml`; the walls lie outside it) becomes its smallest rectangle, as in `live_map.py`. Smaller blobs are noise | `landmarks.min_obstacle_area_m2` |
+| Faces | Each side is cut into equal faces about this long, with outward normals. A face whose outside is mostly occupied or outside the court (flush with a wall or another box) is dropped | `candidates.face_length_m` |
+| Candidates | Positions on a lattice anchored at the map origin, in free cells (not unknown), at least the car radius plus margin from every occupied cell and wall, each with evenly spaced headings from 0. The camera sits at `camera_x_m`, `camera_y_m` from the pose | `candidates.spacing_m`, `candidates.n_headings`, `robot.radius_m`, `robot.clearance_margin_m`, `robot.camera_x_m`, `robot.camera_y_m` |
+| Seen | Points 10, 50 and 90 % along the face are all within range, inside half the field of view less the margin, and in clear line of sight on the grid (occupied cells block, unknown cells do not); the sight line to the middle is within the incidence limit of the normal | `visibility.yolo_range_m`, `hfov_deg`, `fov_margin_deg`, `max_incidence_deg` |
+| Cover | Greedy set cover: take the pose that sees the most faces not yet covered (ties: lowest candidate index, positions by y then x, then heading), until every face some pose sees is covered | |
+| Blind faces | Faces no pose sees. More than this fraction of all faces raises `CoverageError` naming the obstacles; fewer are reported in the plan and skipped | `candidates.max_blind_fraction` |
+
+```python
+from mapping_package.viewpoints import plan_for_arena
+
+plan = plan_for_arena(values, 0.05, (-0.5, -0.5), arena, config)   # values: int8 [iy, ix]
+print(plan.summary())
+for vp in plan.viewpoints:
+    print(vp.x, vp.y, vp.yaw, vp.faces)
+```
+
+The output depends only on the map and the two YAML files. On a court-sized map with three boxes it plans in about 40 ms on a development machine (not measured on the Jetson).
 
 ## Errors
 
@@ -62,7 +93,7 @@ WallFitError: only 2 walls found (need 3)
 | `DataFileError` | A data file is missing, corrupt, or from a different premap run |
 | `WallFitError` | The court walls were not found, or are in the wrong place |
 | `LandmarkError` | A corner sheet is missing or ambiguous, or the frame cannot be set |
-| `CoverageError` | No usable viewpoint candidates, or too many faces nothing can see |
+| `CoverageError` | Too many obstacle faces no viewpoint candidate can see (including no candidates at all) |
 
 Writing code: `raise WallFitError('message', hint='what to try', step='walls', inliers=n)`. To add detail while an error travels up, use `raise exc.add_context(step='walls')`. For logs, `exc.short()` gives a single line and `exc.signature` identifies repeats.
 
@@ -326,7 +357,7 @@ Each sheet is averaged over several detections taken from different places durin
 | `mapping/premap_grid` | `nav_msgs/OccupancyGrid`, reliable, transient local, depth 1 | `premap_builder` to RViz (Phase 1): live preview in `odom`, 100 occupied, 0 free, -1 unknown |
 | `/zed/zed_node/point_cloud/cloud_registered` | `sensor_msgs/PointCloud2`, sensor-data QoS | ZED wrapper to `premap_builder` (Phase 1); topic set by `ros.cloud_topic` |
 | `/map` | `nav_msgs/OccupancyGrid`, transient local | `nav2_map_server` to Nav2 and Localisation |
-| `exploration/viewpoints` | `geometry_msgs/PoseArray`, reliable, transient local, depth 1 | `viewpoint_manager` to Mission Controller. Unordered, only shrinks during a run, empty means search finished |
+| `exploration/viewpoints` | `geometry_msgs/PoseArray`, reliable, transient local, depth 1 | `viewpoints` (`viewpoint_node.py`) to Mission Controller, in `ros.map_frame`. Full snapshot, replanned when `/map` changes; empty clears the set. See [Viewpoints](#viewpoints) |
 | `mapping/reset_coverage` | `std_srvs/Trigger` | Mission Controller to `viewpoint_manager`, called when an autonomous run starts |
 | `landmarks.yaml` | File | Phase 1 output read by Localisation |
 
@@ -373,5 +404,6 @@ Rows are added as problems are found. Add the exact message you saw.
 | `no frames recorded, nothing saved` on Ctrl+C | Nothing was integrated, so the old `raw_grid.npz` was kept | Fix TF or the topic as above, then record again |
 | `rosdep` cannot resolve `tf2_ros_py` on Foxy | Package name differs on Foxy (unverified) | Check `apt-cache policy ros-foxy-tf2-ros-py`; if missing, `tf2_ros` provides the Python module there |
 | RViz Map display stays empty, `No map received` | QoS mismatch, wrong fixed frame, or no frames integrated yet | Set the display's Durability Policy to Transient Local and Fixed Frame to `odom`; check the status line shows `frames` rising |
+| `viewpoints not updated: CoverageError: N of M obstacle faces cannot be seen from any candidate viewpoint` | Obstacles too close together or to a wall for the car to stand where it sees them, or the map has phantom blobs | Check the map for phantom obstacles; check `robot.radius_m` and `clearance_margin_m`; raise `candidates.max_blind_fraction` to accept the blind faces |
 | RViz shows the grid but it jumps or smears while turning | Odom drift, or the cloud's TF stamp does not match its data | Drive slower, especially when turning; check `ros2 run tf2_ros tf2_echo odom zed_left_camera_frame` is smooth |
 | `premap_builder` fails to start: `InvalidParameterTypeException` on `preview_rate_hz` | The rate was given as an integer (`preview_rate_hz:=1`) | Give a decimal: `preview_rate_hz:=1.0` |

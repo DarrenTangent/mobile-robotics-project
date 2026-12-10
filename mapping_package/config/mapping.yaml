@@ -101,7 +101,7 @@ candidates:
 
 # ------------------------------------------------------------------ ros
 ros:
-  update_rate_hz: 5.0      # how often viewpoint_manager checks which faces were seen
+  update_rate_hz: 5.0      # most viewpoint plans per second when /map changes (viewpoint_node)
   tf_max_age_s: 0.5        # skip a cycle if the newest pose is older than this
   status_period_s: 5.0     # how often each node logs its status line
   map_frame: map           # [CHECK] must match the frame name Localisation and Navigation use

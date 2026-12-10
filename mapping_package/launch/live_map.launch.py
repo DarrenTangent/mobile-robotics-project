@@ -21,6 +21,8 @@ Starts ``prior_map.launch.py`` (nav2_map_server on ``/prior_map``) and the
 ``live_map`` node, which corrects the map from the camera during the run.
 Needs the ZED cloud and TF ``map`` -> camera (Localisation).
 ``update:=false`` relays the prior map to ``/map`` unchanged.
+``viewpoints:=true`` (default) also starts ``viewpoint_node.py``, which plans
+``exploration/viewpoints`` from ``/map``.
 """
 
 import os
@@ -34,9 +36,9 @@ from launch_ros.actions import Node
 
 
 def _nodes(context):
-    """Return the live_map node with ~ expanded in the output path."""
+    """Return the live_map node, and the viewpoint node unless viewpoints:=false."""
     output = os.path.expanduser(LaunchConfiguration('output_dir').perform(context))
-    return [Node(
+    nodes = [Node(
         package='mapping_package', executable='live_map_node.py', name='live_map',
         output='screen',
         parameters=[{
@@ -44,10 +46,15 @@ def _nodes(context):
             'update': LaunchConfiguration('update').perform(context),
         }],
     )]
+    if LaunchConfiguration('viewpoints').perform(context).lower() == 'true':
+        nodes.append(Node(
+            package='mapping_package', executable='viewpoint_node.py', name='viewpoints',
+            output='screen'))
+    return nodes
 
 
 def generate_launch_description():
-    """Return the launch description: map_server on /prior_map plus live_map."""
+    """Return the launch description: map_server on /prior_map, live_map and viewpoints."""
     launch_dir = os.path.join(get_package_share_directory('mapping_package'), 'launch')
     return LaunchDescription([
         DeclareLaunchArgument(
@@ -59,6 +66,9 @@ def generate_launch_description():
         DeclareLaunchArgument(
             'update', default_value='true',
             description='false relays the prior map to /map unchanged'),
+        DeclareLaunchArgument(
+            'viewpoints', default_value='true',
+            description='publish exploration/viewpoints planned from /map'),
         IncludeLaunchDescription(
             PythonLaunchDescriptionSource(os.path.join(launch_dir, 'prior_map.launch.py')),
             launch_arguments={'map': LaunchConfiguration('map')}.items()),
