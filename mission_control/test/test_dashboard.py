@@ -517,3 +517,14 @@ def test_parse_declare_start_refuses_bad_bodies(body, message):
     from mission_control.dashboard import parse_declare_start
     with pytest.raises(ValueError, match=message):
         parse_declare_start(body)
+
+
+def test_viewpoints_json_keeps_planning_order_and_heading():
+    from geometry_msgs.msg import PoseArray
+    from mission_control.map_view import viewpoints_json
+    from mission_control.zones import map_pose
+    message = PoseArray()
+    message.header.frame_id = "map"
+    message.poses = [map_pose(1.0, 2.0, 0.0).pose, map_pose(3.25, 4.5, 1.5708).pose]
+    assert viewpoints_json(message) == {"frame": "map", "points": [
+        {"x": 1.0, "y": 2.0, "yaw": 0.0}, {"x": 3.25, "y": 4.5, "yaw": 1.5708}]}

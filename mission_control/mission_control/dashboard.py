@@ -3,7 +3,7 @@
 Serves one page plus a Server-Sent Events stream of `mission/status`, the controller's
 log lines, the load, memory and temperatures of the computer the dashboard runs on, and
 the occupancy grids and robot poses for the map view, the four zones (read from the
-controller's parameters) and the declared start. Optional POST endpoints call the
+controller's parameters), the declared start and the planned viewpoints. Optional POST endpoints call the
 `mission/start`, `mission/stop`, `mission/reset`, `mission/premap_start` and
 `mission/premap_stop` services, and `mission/declare_start` sets the controller's
 `start_zone` and `start_heading_deg` parameters. HTTP runs on its own threads;
@@ -24,7 +24,7 @@ from typing import Any, Deque, Dict, List, Optional, Tuple
 
 import rclpy
 from first_responder_interfaces.msg import MissionStatus, ReportedTargets, StandeeDetection
-from geometry_msgs.msg import PoseStamped, PoseWithCovarianceStamped
+from geometry_msgs.msg import PoseArray, PoseStamped, PoseWithCovarianceStamped
 from nav_msgs.msg import OccupancyGrid, Odometry
 from rcl_interfaces.msg import Log, Parameter, ParameterType, ParameterValue
 from rcl_interfaces.srv import GetParameters, SetParametersAtomically
@@ -36,7 +36,7 @@ from std_srvs.srv import Trigger
 
 from .controller import STATUS_QOS, shutdown
 from .machine_stats import GPU_LOAD_PATH, MachineStats
-from .map_view import grid_json, pose_json
+from .map_view import grid_json, pose_json, viewpoints_json
 from .state import STATE_NAMES
 from .zones import ZONE_NAMES, ZoneBounds
 
@@ -343,6 +343,11 @@ class MissionDashboard(Node):
         )
         self.zones_request = None
         self.create_subscription(PoseStamped, "mission/start_pose", self.on_start_pose, STATUS_QOS)
+        # Latched by the viewpoint planner (reliable, transient local), like the controller reads it.
+        self.create_subscription(
+            PoseArray, "exploration/viewpoints",
+            lambda message: self.hub.set("viewpoints", viewpoints_json(message)), STATUS_QOS,
+        )
         self.create_timer(ZONES_PERIOD_SECONDS, self.request_zones)
         self.request_zones()
         self.pending: "queue.Queue[CommandRequest]" = queue.Queue()
@@ -537,6 +542,7 @@ class DashboardHandler(BaseHTTPRequestHandler):
                     "machine": hub.get("machine"),
                     "zones": hub.get("zones"),
                     "start_pose": hub.get("start_pose"),
+                    "viewpoints": hub.get("viewpoints"),
                     "commands": self.dashboard.allow_commands,
                 },
             )

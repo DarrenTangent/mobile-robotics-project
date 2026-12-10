@@ -179,6 +179,7 @@
       <span><i style="background:#8a8f98"></i>unknown</span>
       <span><i style="background:#2f8a4f"></i>robot</span>
       <span><i style="background:#7c3aed"></i>reported standee</span>
+      <span><i style="background:#0e9aa7;border-radius:50%"></i>viewpoint <span id="viewpoint-count"></span></span>
       <span><i style="background:linear-gradient(90deg,#d64545 25%,#3b7dd8 25% 50%,#3a9d5d 50% 75%,#e0b000 75%)"></i>zones</span>
       <span><i style="background:#fff;border:2px solid #1c1f24"></i>declared start (dashed: not sent yet)</span>
       <span id="map-info"></span>
@@ -333,6 +334,7 @@ const POSE_STALE_MS = 2000;
 const ZONE_HEX = { red: "#d64545", blue: "#3b7dd8", green: "#3a9d5d", yellow: "#e0b000" };
 let zones = null;       // name -> {min_x, min_y, max_x, max_y}, from the controller
 let startPose = null;   // the declared start {x, y, yaw}, or null
+let viewpoints = null;  // {frame, points: [{x, y, yaw}]} from the viewpoint planner
 const pick = { zone: null, heading: 0 };  // the operator's choice, not sent yet
 const grids = {};     // topic -> {grid, image (canvas), at}
 const poses = {};     // topic -> {pose, at}
@@ -469,6 +471,8 @@ function drawMap() {
     if (preview) drawStart(context, toCanvas, scale, dpr, preview, ZONE_HEX[pick.zone], true);
   }
 
+  if (viewpoints && viewpoints.frame === g.frame) drawViewpoints(context, toCanvas, dpr);
+
   const report = currentTargets();
   if (report && report.frame === g.frame) {
     context.font = `bold ${11 * dpr}px system-ui`;
@@ -522,6 +526,30 @@ function zoneExtent() {
     minX: Math.min(...all.map((z) => z.min_x)), maxX: Math.max(...all.map((z) => z.max_x)),
     minY: Math.min(...all.map((z) => z.min_y)), maxY: Math.max(...all.map((z) => z.max_y)),
   };
+}
+
+function drawViewpoints(context, toCanvas, dpr) {
+  // Planned viewpoints, numbered in planning order, with a tick for the camera heading.
+  const radius = 7 * dpr;
+  context.save();
+  context.font = `bold ${9 * dpr}px system-ui`;
+  context.textAlign = "center";
+  context.textBaseline = "middle";
+  viewpoints.points.forEach((point, index) => {
+    const [x, y] = toCanvas(point.x, point.y);
+    context.strokeStyle = "#0e9aa7"; context.lineWidth = 2 * dpr;
+    context.beginPath();
+    context.moveTo(x, y);
+    context.lineTo(x + Math.cos(point.yaw) * radius * 2.2, y - Math.sin(point.yaw) * radius * 2.2);
+    context.stroke();
+    context.beginPath();
+    context.arc(x, y, radius, 0, 2 * Math.PI);
+    context.fillStyle = "#0e9aa7"; context.strokeStyle = "#fff"; context.lineWidth = dpr;
+    context.fill(); context.stroke();
+    context.fillStyle = "#fff";
+    context.fillText(String(index + 1), x, y + 0.5 * dpr);
+  });
+  context.restore();
 }
 
 function zoneCenter(name) {
@@ -850,6 +878,12 @@ events.addEventListener("pose", (e) => {
   poses[pose.topic] = { pose, at: Date.now() };
   const grid = grids[mapLayer];
   if (grid && grid.grid.frame === pose.frame) drawMap();
+});
+events.addEventListener("viewpoints", (e) => {
+  seen();
+  viewpoints = JSON.parse(e.data);
+  $("viewpoint-count").textContent = viewpoints ? `(${viewpoints.points.length} in ${viewpoints.frame})` : "";
+  drawMap();
 });
 events.addEventListener("zones", (e) => { seen(); zones = JSON.parse(e.data); drawMap(); });
 function syncPick() {
