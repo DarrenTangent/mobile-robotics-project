@@ -1,6 +1,6 @@
 import math
 import numpy as np
-from car_localization.localization_node import EKFilterCore   # adjust to your module path
+from car_localization.core.ekf import EKFilterCore
 from car_localization.core.sensor_model import LandmarkObservation ,VOSensorModel, VOObservation, wrap
 
 
