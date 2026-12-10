@@ -79,6 +79,9 @@ POSE_SOURCE=odom   # "tf" when the ZED publishes map -> odom itself
 # (Undo ~/rtest.sh / the planning test's isolated domain 42.)
 if [ -n "${CAR_DOMAIN:-}" ]; then export ROS_DOMAIN_ID="$CAR_DOMAIN"; else unset ROS_DOMAIN_ID; fi
 unset ROS_LOCALHOST_ONLY
+# Ignore pip --user packages (~/.local): a newer numpy there breaks the system scipy
+# (np.typeDict) that our nodes use. Only affects what this script starts.
+export PYTHONNOUSERSITE=1
 OUT="$HOME/robot_test_results/$(date +%Y%m%d-%H%M%S)"
 CAR_MARGIN=0.35   # m: half the car's diagonal plus a little; goals keep this far inside TRACK
 
@@ -437,8 +440,13 @@ start_navigation() {
         2) fail "navigation failed to start:"; grep -E "Aborting|died|ParamError|rules|ERROR" "$OUT/navigation.log" | head -8; return 1 ;;
         *) fail "navigation not up after 120 s"; tail -15 "$OUT/navigation.log"; return 1 ;;
     esac
-    wait_for "localisation and camera healthy" "$OUT/navigation.log" 30 && pass "watchdog passes commands" \
-        || { fail "watchdog still blocking: $(grep 'stopping the car' "$OUT/navigation.log" | tail -1)"; return 1; }
+    wait_for "localisation and camera healthy" "$OUT/navigation.log" 30
+    case $? in
+        0) pass "watchdog passes commands" ;;
+        2) fail "a navigation node died:"; grep -E "process has died|Error:|Exception" "$OUT/navigation.log" | head -4 | cut -c1-200
+           return 1 ;;
+        *) fail "watchdog still blocking: $(grep 'stopping the car' "$OUT/navigation.log" | tail -1)"; return 1 ;;
+    esac
 }
 
 bring_up() { start_localisation && check_robot && start_navigation; }

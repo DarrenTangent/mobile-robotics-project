@@ -21,6 +21,9 @@ SEED="${SEED:-1}"
 START_ZONE="${START_ZONE:-red}"
 MISSION_TIMEOUT="${MISSION_TIMEOUT:-420}"   # s to wait for the simulated run to end
 export ROS_LOCALHOST_ONLY=1
+# Ignore pip --user packages (~/.local): a newer numpy there breaks the system scipy
+# (np.typeDict) that our nodes use. Only affects what this script starts.
+export PYTHONNOUSERSITE=1
 export ROS_DOMAIN_ID="${ROS_DOMAIN_ID:-42}"
 
 DISTRO="$(ls /opt/ros | head -n1)"
