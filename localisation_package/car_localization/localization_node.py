@@ -43,7 +43,10 @@ class EKFilterNode(Node):
         self.declare_parameter('map_topic', '/map')                          # TODO decide
 
         # filter parameters
-        self.declare_parameter('init_pose', [0.5, 0.5, 0.0])
+        # Start pose [x, y, yaw] in map. start_zone (red | yellow | blue | green)
+        # overrides init_pose with that zone's sheet centre, facing into the court.
+        self.declare_parameter('init_pose', arena.start_pose('red'))
+        self.declare_parameter('start_zone', '')
         self.declare_parameter('init_std', [0.2, 0.2, 0.2])
         self.declare_parameter('wheelbase', 0.172)                           # TODO measure (m)
         self.declare_parameter('max_steer', 0.6)                            # rad
@@ -90,9 +93,15 @@ class EKFilterNode(Node):
         landmarks = {int(i): (float(x), float(y)) for i, x, y in
                      zip(gp('landmark_ids').value, gp('landmark_x').value,
                          gp('landmark_y').value)}
-        self.get_logger().info(f'landmarks: {landmarks}, init_pose: {gp("init_pose").value}')
+        start_zone = gp('start_zone').value
+        init_pose = (arena.start_pose(start_zone) if start_zone.strip()
+                     else [float(v) for v in gp('init_pose').value])
+        if len(init_pose) != 3:
+            raise ValueError('init_pose must be [x, y, yaw], got %r' % (init_pose,))
+        self.get_logger().info(f'landmarks: {landmarks}, start_zone: {start_zone!r}, '
+                               f'init_pose: {init_pose}')
         self.filter = EKFilterCore({
-            'init_pose': list(gp('init_pose').value),
+            'init_pose': init_pose,
             'init_std': list(gp('init_std').value),
             'wheelbase': self.wheelbase,
             'process_noise_std': gp('process_noise_std').value,

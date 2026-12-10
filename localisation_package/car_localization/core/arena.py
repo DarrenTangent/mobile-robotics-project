@@ -13,6 +13,8 @@ Assumption: each sheet lies with its 0.76 m side along x (the short wall)
 and its 1.07 m side along y (the long wall), flush in its corner. If the
 sheets lie the other way round, swap ZONE_X_M and ZONE_Y_M.
 """
+import math
+
 COURT_X_M = 6.38          # short side, red -> yellow (arena.yaml court_width_m)
 COURT_Y_M = 9.72          # long side, red -> green (arena.yaml court_length_m)
 ZONE_X_M = 0.76           # sheet side along x (arena.yaml zone_width_m)
@@ -34,6 +36,27 @@ LANDMARKS = {
     GREEN: (_NEAR_X, _FAR_Y),
     YELLOW: (_FAR_X, _NEAR_Y),
 }
+
+# Start pose [x, y, yaw] for each zone: the sheet centre, facing down the
+# long axis of the court into the arena (+y from the red/yellow end, -y from
+# the green/blue end). The sheet's long side runs along y, so that is the
+# way a car parked on it is expected to point.
+START_POSES = {
+    'red': [LANDMARKS[RED][0], LANDMARKS[RED][1], math.pi / 2.0],
+    'yellow': [LANDMARKS[YELLOW][0], LANDMARKS[YELLOW][1], math.pi / 2.0],
+    'blue': [LANDMARKS[BLUE][0], LANDMARKS[BLUE][1], -math.pi / 2.0],
+    'green': [LANDMARKS[GREEN][0], LANDMARKS[GREEN][1], -math.pi / 2.0],
+}
+
+
+def start_pose(zone):
+    """Start pose [x, y, yaw] for a zone name (red, yellow, blue, green)."""
+    key = zone.strip().lower()
+    if key not in START_POSES:
+        raise ValueError('unknown start zone %r, expected one of %s'
+                         % (zone, ', '.join(sorted(START_POSES))))
+    return list(START_POSES[key])
+
 
 def landmark_arrays():
     """The landmark map as the parallel lists the node takes as parameters."""

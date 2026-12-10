@@ -43,3 +43,21 @@ def test_config_file_matches_the_map():
     assert sorted(got) == [1, 2, 3, 4]
     for i, xy in got.items():
         assert xy == pytest.approx(EXPECTED[i], abs=1e-9)
+
+
+def test_start_pose_is_inside_its_zone_facing_into_the_court():
+    import math
+    for zone, lid in arena.COLOUR_IDS.items():
+        x, y, yaw = arena.start_pose(zone)
+        assert (x, y) == pytest.approx(EXPECTED[lid], abs=1e-9)
+        # one step forward moves towards the middle of the court
+        assert abs(y + math.sin(yaw) - arena.COURT_Y_M / 2) < abs(y - arena.COURT_Y_M / 2)
+    assert arena.start_pose(' Red ') == arena.start_pose('red')
+    with pytest.raises(ValueError):
+        arena.start_pose('purple')
+
+
+def test_default_start_pose_is_red_zone():
+    x, y, yaw = arena.start_pose('red')
+    assert 0.0 < x < arena.ZONE_X_M and 0.0 < y < arena.ZONE_Y_M
+    assert yaw == pytest.approx(1.5707963, abs=1e-6)

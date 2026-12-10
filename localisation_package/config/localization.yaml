@@ -14,8 +14,14 @@ localization_node:
     imu_topic: /zed/zed_node/imu/data
     map_topic: /map
 
-    # Start pose in the map frame [x, y, yaw] and 1-sigma uncertainty
-    init_pose: [0.5, 0.5, 0.0]
+    # Start pose in the map frame [x, y, yaw] and 1-sigma uncertainty.
+    # Default: centre of the red zone sheet, facing +y (down the long axis of
+    # the court, along the sheet's 1.07 m side). Write floats, not ints.
+    # Set start_zone to red, yellow, blue or green to start from that zone's
+    # sheet centre instead (red/yellow face +y, blue/green face -y); it
+    # overrides init_pose. Leave it '' to use init_pose.
+    start_zone: ''
+    init_pose: [0.38, 0.535, 1.5707963]
     init_std: [0.2, 0.2, 0.2]
 
     #  dynamics
