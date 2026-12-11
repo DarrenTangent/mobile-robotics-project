@@ -30,8 +30,8 @@ localization_node:
 
     # ZED2 gyro (heading)
     use_imu: true
-    gyro_sigma: 0.00142798
-    gyro_bias: -3.81971143e-06                # measure while stationary
+    gyro_sigma: 0.0015000257492444786
+    gyro_bias: -3.025153408256708e-06                # measure while stationary
 
     # Landmark map (same frame as the occupancy grid) #Get from Kiran after pre-mapping
     landmark_ids: [1, 2, 3, 4]          # RED, BLUE, GREEN, YELLOW (YOLO's codes)
