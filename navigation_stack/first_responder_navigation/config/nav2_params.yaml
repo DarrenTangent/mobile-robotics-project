@@ -332,7 +332,7 @@ localisation_watchdog:
     stop_decel: "${speeds.max_decel}"
     stop_margin: 0.05
     stop_min_extension: 0.10
-    car_min_turning_radius: "${vehicle.minimum_turning_radius}"   # logs commands tighter than the car can turn
+    car_min_turning_radius: "${vehicle.minimum_turning_radius}"   # logs commands tighter than the car can turn; with smooth, sends them at full lock
     stop_min_height: 0.05         # m above base_link: ignore the floor
     stop_max_height: 1.5
     cloud_stride: 4               # use every 4th cloud point (CPU on the Jetson)

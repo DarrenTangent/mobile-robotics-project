@@ -42,6 +42,11 @@ public:
 
         publisher_ = this->create_publisher<std_msgs::msg::Int32>("micro_ros_arduino_subscriber", 10);
 
+        // Steering from the commanded curvature (see realNavigationCallback). Full lock
+        // (+-full_lock_units around 97, as the gamepad uses) at the car's tightest turn.
+        min_turning_radius_ = this->declare_parameter<double>("min_turning_radius", 0.45);
+        full_lock_units_ = static_cast<int>(this->declare_parameter<int64_t>("full_lock_units", 30));
+
         //Timer to continously check flag  and publish data
 
         timer_ = this->create_wall_timer(std::chrono::milliseconds(100), std::bind(&CarControlNode::publishNavigationData, this));
@@ -108,9 +113,13 @@ private:
 
   
         
-        radius = (linearVelocity > 0.1) ? (linearVelocity/angular_z) : (0.1/angular_z);
-        
-        steering_angle = atan(wheelbase / radius);
+        // Steering from the curvature Navigation asks for: angular.z = speed x curvature, so
+        // curvature = angular.z / linear.x. (Before: radius = 0.1 / angular.z whenever the
+        // measured speed was unknown, and camera/odom has no publisher on the car, so at
+        // 0.5 m/s the car steered ~5x too hard: jerky zig-zag.) Full lock at 1/min_turning_radius,
+        // proportional in between; same sign as before (left, angular.z > 0, gives > 97).
+        double curvature = (std::fabs(linear_x) > 1e-3) ? angular_z / linear_x : 0.0;
+        double lock_fraction = std::clamp(curvature * min_turning_radius_, -1.0, 1.0);
         
         //throttle = 100 + (linear_x / 0.20) * 6;
          // Optimized throttle calculation
@@ -123,9 +132,8 @@ private:
         else if (fabs(linear_x) > 0.5 && fabs(linear_x) <= 1.0)
             throttle = (linear_x > 0) ? 105 : 95;
         
-        steering_ratio = steering_angle / degreesToRadians(30);
-        steering_ratio = std::clamp(steering_ratio, -3.0, 3.0);
-        int steering_total = static_cast<int>(steering_ratio * 20);
+        steering_ratio = lock_fraction;
+        int steering_total = static_cast<int>(std::lround(lock_fraction * full_lock_units_));
         
 
         steering = 97 + steering_total;
@@ -280,7 +288,9 @@ private:
     double steering = 90;
     double maxVelocity = 0.5;
     double maxSteering = 0.005;
-    double wheelbase = 0.5;
+    double wheelbase = 0.5;              // unused by the curvature steering
+    double min_turning_radius_ = 0.45;   // m, measured full-lock radius (0.90-1.30 m diameter)
+    int full_lock_units_ = 30;           // steering units at full lock, around 97
     double angularZprintout = 0;
     double linearXprintout = 0;
     double positionArray[4][6] = {0};
