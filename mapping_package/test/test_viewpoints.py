@@ -40,7 +40,11 @@ MARGIN = 0.5
 
 @pytest.fixture(scope='module')
 def config():
-    return load_mapping_config(CONFIG / 'mapping.yaml')
+    # The geometry checks below measure from the pose, so the camera sits on it here;
+    # test_camera_offset_moves_the_view covers an offset camera.
+    loaded = load_mapping_config(CONFIG / 'mapping.yaml')
+    return dataclasses.replace(
+        loaded, robot=dataclasses.replace(loaded.robot, camera_x_m=0.0, camera_y_m=0.0))
 
 
 def _inside(poly, px, py):
@@ -329,7 +333,7 @@ def test_installed_fixed_list_loads_inside_the_court():
     arena = load_arena_config(PACKAGE_CONFIG / 'arena.yaml')
     poses = load_static_viewpoints(PACKAGE_CONFIG / 'viewpoints.yaml', court_size(arena))
     assert len(poses) == 25
-    assert poses[0] == (2.75, 4.0, pytest.approx(-math.pi / 8, abs=1e-6))
+    assert poses[0] == (2.5, 4.25, pytest.approx(-math.pi / 8, abs=1e-6))
     assert len(set(poses)) == len(poses)
 
 
