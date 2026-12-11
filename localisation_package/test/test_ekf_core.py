@@ -155,3 +155,25 @@ def test_single_wall_leaves_along_wall_coordinate_alone():
     assert res.accepted
     assert abs(x[0] - 1.0) < 0.01          # distance to the wall is corrected
     assert abs(x[1] - 5.0) < 1e-9          # sliding along the wall is not
+
+def test_initial_pose_covariance_comes_from_the_message():
+    from car_localization.localization_node import initial_cov_from_msg
+    fallback = np.diag(np.square(PARAMS['init_std']))
+    cov36 = [0.0] * 36
+    cov36[0] = cov36[7] = 0.01      # Mission Control's declared start: 0.1 m
+    cov36[35] = 0.0025              # 0.05 rad
+    P = initial_cov_from_msg(cov36, fallback)
+    assert np.allclose(P, np.diag([0.01, 0.01, 0.0025]))
+    f = EKFilterCore(PARAMS)
+    f.reset([0.38, 0.535, 1.5708], P)
+    assert np.allclose(f.P, P)
+
+
+def test_initial_pose_without_a_usable_covariance_uses_init_std():
+    from car_localization.localization_node import initial_cov_from_msg
+    fallback = np.diag(np.square(PARAMS['init_std']))
+    assert np.allclose(initial_cov_from_msg([0.0] * 36, fallback), fallback)          # none sent
+    bad = [0.0] * 36
+    bad[0], bad[7], bad[35] = 0.01, -0.01, 0.01                                       # not positive
+    assert np.allclose(initial_cov_from_msg(bad, fallback), fallback)
+    assert np.allclose(initial_cov_from_msg([float('nan')] * 36, fallback), fallback)
