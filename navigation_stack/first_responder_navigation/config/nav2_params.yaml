@@ -303,7 +303,7 @@ localisation_watchdog:
                                   # the car move. Put back to 0.15 once localisation starts at 0.1 m and corrects.
     max_yaw_std: 0.20             # rad, TBD with Localisation
     pose_timeout: 1.0             # s without a pose -> stop
-    cloud_timeout: 1.0            # s without a camera point cloud -> stop (0 disables)
+    cloud_timeout: 2.0            # s without a camera point cloud -> stop (0 disables); 2.0: the ZED runs late when the Jetson is saturated
     cmd_timeout: 0.5              # s without commands after moving -> send zero (driver holds the last command)
     stop_rate: 20.0               # Hz: zero commands while unhealthy, and smoothing steps
     base_frame: "${frames.base_link}"
@@ -337,4 +337,4 @@ localisation_watchdog:
     car_min_turning_radius: "${vehicle.minimum_turning_radius}"   # logs commands tighter than the car can turn; with smooth, sends them at full lock
     stop_min_height: 0.05         # m above base_link: ignore the floor
     stop_max_height: 1.5
-    cloud_stride: 4               # use every 4th cloud point (CPU on the Jetson)
+    cloud_stride: 8               # use every 8th cloud point (CPU on the Jetson)

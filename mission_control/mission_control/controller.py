@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from math import atan2, cos, degrees, isfinite, sin
+from math import atan2, cos, degrees, hypot, isfinite, pi, sin
 from time import monotonic
 from typing import Any, List, Optional, Tuple
 
@@ -35,6 +35,9 @@ START_YAW_STD = 0.1  # rad
 START_PARAMETERS = ("start_zone", "start_heading_deg")
 ESTIMATE_TIMEOUT_SECONDS = 1.0
 RETRY_SECONDS = 0.25  # back-off after a round of estimates finds no usable goal
+# Heuristic pre-filter (2026-12-11, the Jetson was CPU-saturated): only the nearest viewpoints get
+# a travel-time estimate, each of which runs a path search in navigation's cost service.
+TURN_WEIGHT_M = 0.5  # metres of straight line one radian of turning is worth (about the turning radius)
 PREMAP_START_TIMEOUT_SECONDS = 5.0
 PREMAP_STOP_TIMEOUT_SECONDS = 30.0  # mapping saves the recorded grid before answering
 GOAL_STATUS_NAMES = {
@@ -66,6 +69,26 @@ def fastest(requests: Requests) -> Optional[Tuple[float, PoseStamped]]:
         if (seconds := travel_seconds(future)) is not None
     ]
     return min(reachable, key=lambda candidate: candidate[0]) if reachable else None
+
+
+def pose_yaw(pose: PoseStamped) -> float:
+    q = pose.pose.orientation
+    return atan2(2.0 * (q.w * q.z + q.x * q.y), 1.0 - 2.0 * (q.y * q.y + q.z * q.z))
+
+
+def nearest_goals(start: PoseStamped, goals: List[PoseStamped], limit: int) -> List[PoseStamped]:
+    """The ``limit`` goals cheapest to reach by a straight-line heuristic: distance plus
+    TURN_WEIGHT_M per radian the car must turn to face the goal. limit <= 0 keeps them all."""
+    if limit <= 0 or len(goals) <= limit:
+        return list(goals)
+    x0, y0, yaw0 = start.pose.position.x, start.pose.position.y, pose_yaw(start)
+
+    def cost(goal: PoseStamped) -> float:
+        dx, dy = goal.pose.position.x - x0, goal.pose.position.y - y0
+        turn = abs((atan2(dy, dx) - yaw0 + pi) % (2.0 * pi) - pi) if dx or dy else 0.0
+        return hypot(dx, dy) + TURN_WEIGHT_M * turn
+
+    return sorted(goals, key=cost)[:limit]
 
 
 def xy(pose: PoseStamped) -> str:
@@ -101,6 +124,11 @@ class MissionController(Node):
         super().__init__("mission_controller", **kwargs)
         self.zone_bounds, self.exit_goals = load_zones(self)
         self.scan_seconds = self.declare_parameter("scan_seconds", 0.5).value
+        # Travel times are estimated only for this many viewpoints per round, the nearest by a
+        # straight-line heuristic (nearest_goals); 0 estimates them all.
+        self.max_estimated_viewpoints = int(
+            self.declare_parameter("max_estimated_viewpoints", 10).value
+        )
         self.pose_timeout = self.declare_parameter("pose_timeout_seconds", 1.0).value
         # On the real car the start must be declared: localization only knows where the car
         # started from the declaration, so a zone inferred from its pose can be wrong.
@@ -614,7 +642,11 @@ class MissionController(Node):
                 throttle_duration_sec=2.0,
             )
             return
-        unattempted = [vp for vp in self.viewpoints if vp.pose not in self.attempted_viewpoints]
+        unattempted = nearest_goals(
+            self.pose,
+            [vp for vp in self.viewpoints if vp.pose not in self.attempted_viewpoints],
+            self.max_estimated_viewpoints,
+        )
         detours: Tuple[Detour, ...] = ()
         if self.exit_color is None:
             requests = self.estimates(self.pose, unattempted)

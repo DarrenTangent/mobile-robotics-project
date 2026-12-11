@@ -17,7 +17,7 @@
   <BehaviorTree ID="MainTree">
     <RecoveryNode number_of_retries="1" name="NavigateRecovery">
       <PipelineSequence name="NavigateWithReplanning">
-        <RateController hz="1.0">
+        <RateController hz="0.5">
           <!-- No nested retry here. A Wait in this branch crashed Foxy's bt_navigator
                (segfault, -11) when the 1 Hz replanning interrupted it, and a ClearEntireCostmap
                made the retry fail ("Starting point in lethal space"). A failed plan goes to
