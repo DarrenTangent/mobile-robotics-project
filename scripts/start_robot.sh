@@ -102,7 +102,8 @@ up() {  # mode: run | bench
     echo "  (bench: no micro_ros_agent, no car_control - cmd_vel reaches nothing)"
   fi
   start zed        ros2 launch zed_wrapper zed_camera.launch.py camera_model:=zed2i publish_map_tf:=false \
-                   ros_params_override_path:="$HERE/bench_zed_override.yaml"   # ZED object detection off
+                   ros_params_override_path:="$HERE/bench_zed_override.yaml" \
+                   xacro_path:="$HERE/zed2i_tilted.urdf.xacro"   # OD off, 2D tracking, camera 11.5 deg up
   start base_tf    ros2 run tf2_ros static_transform_publisher "-$CAMERA_X" 0 "-$CAMERA_Z" 0 0 0 zed_camera_link base_link
   echo "Waiting for ZED odometry (up to 180 s)..."
   if ! wait_topic /zed/zed_node/odom 180; then echo "ZED did not start: see $LOG/zed.log"; fi

@@ -5,3 +5,11 @@
   ros__parameters:
     object_detection:
       od_enabled: false
+    # The car drives on a flat floor. On 2026-12-11 the ZED's 3D tracking drifted to 50 deg
+    # pitch, 22 deg roll and 0.7 m height in one short drive, which rotated the map under the
+    # car and made it over-turn. two_d_mode keeps zed_camera_link on the floor plane (z fixed,
+    # roll and pitch zero). The camera's real 11.5 deg up-tilt is in zed2i_tilted.urdf.xacro,
+    # so zed_camera_link is a level frame and the point cloud keeps its true tilt.
+    pos_tracking:
+      two_d_mode: true
+      fixed_z_value: 0.0
