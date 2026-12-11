@@ -13,7 +13,7 @@ vehicle:
   wheelbase: 0.17               # m, measured: front to rear wheel hub (reference only)
   base_link_to_center: 0.085    # m, ASSUMED axles centred: wheelbase/2. Confirm: rear axle -> rear bumper should be 0.115
   footprint_padding: 0.05       # m, margin on every side; width/2 + padding must stay < 0.4
-  minimum_turning_radius: 0.8   # m, 2026-12-11 driving test: at 17/30 steering units the car turned ~4x wider than commanded, so 0.45 (turned by hand) was far too tight; set 0.8 pending a full-lock circle test
+  minimum_turning_radius: 1.2   # m, 2026-12-11 driving test: full right lock (steer 67) turned at ~0.83 /m = 1.2 m radius; left not yet measured
   turning_radius_margin: 1.15    # planner uses radius x this, so the controller has steering left to correct
                                 # errors (at 1.0 a 6 deg error runs ~9 cm wide with the steering pinned)
 

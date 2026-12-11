@@ -25,7 +25,7 @@ ZONES="${ZONES:-$WS/install/first_responder_navigation/share/first_responder_nav
 CAMERA_X="${CAMERA_X:-0.27}"; CAMERA_Z="${CAMERA_Z:-0.115}"
 # Full-lock turning radius for the driver's steering scale (car_control min_turning_radius).
 # Keep it equal to robot.yaml vehicle.minimum_turning_radius so full lock is sent for the tightest turn navigation plans.
-CAR_TURN_RADIUS="${CAR_TURN_RADIUS:-0.8}"
+CAR_TURN_RADIUS="${CAR_TURN_RADIUS:-1.2}"
 HERE="$(cd "$(dirname "$0")" && pwd)"   # bench_sample.sh and bench_zed_override.yaml live here
 SERIAL_DEV="${SERIAL_DEV:-/dev/ttyACM0}"
 
