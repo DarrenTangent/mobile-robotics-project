@@ -4,7 +4,7 @@
 
 Builds the prior map of the arena and tells the mission controller where to look for standees.
 
-- **Phase 1 (premapping):** the robot is driven by hand around the arena before the timed run. The package builds an occupancy grid from the ZED 2i point cloud, records where the YOLO model sees the coloured corner sheets, fits the court walls, finds the obstacles, and computes a small set of viewpoints that together see every obstacle face.
+- **Phase 1 (premapping):** the robot is driven by hand around the arena before the timed run. The package builds an occupancy grid from the ZED 2i point cloud, records where the YOLO model sees the coloured corner sheets, fits the court walls, finds the obstacles, and computes a small set of viewpoints that together see every obstacle face and every stretch of the court walls.
 - **Phase 2 (autonomous run):** the package publishes the frozen map for Navigation and Localisation, and publishes the viewpoints that still have unseen obstacle faces. Viewpoints drop out as the robot sees their faces.
 
 > Status: under construction. Files are added one at a time; the table below lists what exists so far.
@@ -43,7 +43,7 @@ See the [shared ROS 2 contracts](../first_responder_interfaces/README.md) for de
 | `scripts/premap_builder_node.py` | Phase 1 node: feeds the ZED cloud and TF to `PremapRecorder`, publishes a live grid preview, saves on request or Ctrl+C | Done, not yet run on ROS |
 | `launch/premap.launch.py` | Starts `premap_builder`, and RViz with `rviz:=true` | Done, not yet run on ROS |
 | `config/premap.rviz` | RViz layout for the premap drive: grid preview, TF, ZED cloud (off by default), top-down view of `odom` | Done, not yet opened in RViz |
-| `mapping_package/viewpoints.py` | Obstacle faces from an occupancy grid, candidate poses, visibility, greedy cover | Done |
+| `mapping_package/viewpoints.py` | Obstacle and wall faces from an occupancy grid, candidate poses, visibility, greedy cover | Done |
 | `test/test_viewpoints.py`, `test/test_viewpoint_node.py` | Tests for `viewpoints.py`, and the node against the topic contract (skipped without rclpy) | Done |
 | `scripts/viewpoint_node.py` | Run node: publishes the fixed list in `config/viewpoints.yaml` (or plans from `/map`) on `exploration/viewpoints`. Started by `live_map.launch.py` | Done, not yet run on ROS |
 
@@ -53,7 +53,7 @@ Planned, in writing order: `walls.py`, `landmarks.py`, `faces.py`, `visibility.p
 
 `viewpoint_node.py` (node name `viewpoints`) publishes the poses the Mission Controller drives to on `exploration/viewpoints` (`geometry_msgs/PoseArray`, reliable, transient local, depth 1) in `ros.map_frame`. Each pose is a stopping position of `base_link` with the camera heading as a yaw quaternion; every message is the full set.
 
-**Fixed list (default).** The node reads [`config/viewpoints.yaml`](config/viewpoints.yaml) once at startup, publishes it once, and never changes it during the run, even when `live_map` updates `/map` (the node does not subscribe to `/map`). The list was made from the arena map with `viewpoints.py`, keeping only poses the car can drive into and back out of from every start zone under Navigation's Foxy settings (forward only, turning radius 0.45 x 1.15 m, zones passable), with the camera 0.27 m ahead of `base_link` (`robot.camera_x_m`). It has 28 poses covering all 93 obstacle faces of arena map v2. Point the `viewpoints_file` parameter at another file to use a different list; a bad file stops the node with an error.
+**Fixed list (default).** The node reads [`config/viewpoints.yaml`](config/viewpoints.yaml) once at startup, publishes it once, and never changes it during the run, even when `live_map` updates `/map` (the node does not subscribe to `/map`). The list was made from the arena map with `viewpoints.py`, keeping only poses the car can drive into and back out of from every start zone under Navigation's Foxy settings (forward only, turning radius 0.45 x 1.15 m, zones passable), with the camera 0.27 m ahead of `base_link` (`robot.camera_x_m`). It was made from the second arena map (`arena_map_v2`) and must also see the court walls (`candidates.wall_face_length_m`), picked as the fewest poses (exact set cover) and checked leg by leg with Navigation's Smac model (12 starts: each zone centre facing the court centre or along either wall). It has 44 poses covering all 103 wall faces and all 93 obstacle faces. The last two (42 and 43) are in the narrow corridor beside the box at (5.25, 5.75) and are the only poses that see its 2 faces towards the right wall; they are kept although the planner often fails to reach them. Point the `viewpoints_file` parameter at another file to use a different list; a bad file stops the node with an error.
 
 **Planned from `/map`** (`viewpoints_file:=''`). The node subscribes to `/map` (reliable, transient local, depth 1) and plans with `viewpoints.py` at most `ros.update_rate_hz` times a second when the obstacles changed. A map with no obstacles gives an empty array, which clears the set. The node publishes only when the poses change, and unchanged poses stay bit-identical, so the controller's list of visited viewpoints still matches. If planning fails (`CoverageError`), it logs the error and the last set stays.
 
@@ -65,6 +65,7 @@ How `viewpoints.py` plans, on the map as `live_map_node` publishes it (100 occup
 |---|---|---|
 | Obstacles | Each 8-connected occupied blob inside the court (from `arena.yaml`; the walls lie outside it) becomes its smallest rectangle, as in `live_map.py`. Smaller blobs are noise | `landmarks.min_obstacle_area_m2` |
 | Faces | Each side is cut into equal faces about this long, with outward normals. A face whose outside is mostly occupied or outside the court (flush with a wall or another box) is dropped | `candidates.face_length_m` |
+| Wall faces | The four court walls are cut the same way into faces facing into the court (`Face.obstacle` is `WALL`, -1), after the obstacle faces. A wall face with a box flush against it is dropped. 0 leaves the walls out | `candidates.wall_face_length_m` |
 | Candidates | Positions on a lattice anchored at the map origin, in free cells (not unknown), at least the car radius plus margin from every occupied cell and wall, each with evenly spaced headings from 0. The camera sits at `camera_x_m`, `camera_y_m` from the pose | `candidates.spacing_m`, `candidates.n_headings`, `robot.radius_m`, `robot.clearance_margin_m`, `robot.camera_x_m`, `robot.camera_y_m` |
 | Seen | Points 10, 50 and 90 % along the face are all within range, inside half the field of view less the margin, and in clear line of sight on the grid (occupied cells block, unknown cells do not); the sight line to the middle is within the incidence limit of the normal | `visibility.yolo_range_m`, `hfov_deg`, `fov_margin_deg`, `max_incidence_deg` |
 | Cover | Greedy set cover: take the pose that sees the most faces not yet covered (ties: lowest candidate index, positions by y then x, then heading), until every face some pose sees is covered | |
@@ -97,7 +98,7 @@ WallFitError: only 2 walls found (need 3)
 | `DataFileError` | A data file is missing, corrupt, or from a different premap run |
 | `WallFitError` | The court walls were not found, or are in the wrong place |
 | `LandmarkError` | A corner sheet is missing or ambiguous, or the frame cannot be set |
-| `CoverageError` | Too many obstacle faces no viewpoint candidate can see (including no candidates at all) |
+| `CoverageError` | Too many faces (obstacle or wall) no viewpoint candidate can see (including no candidates at all) |
 
 Writing code: `raise WallFitError('message', hint='what to try', step='walls', inliers=n)`. To add detail while an error travels up, use `raise exc.add_context(step='walls')`. For logs, `exc.short()` gives a single line and `exc.signature` identifies repeats.
 

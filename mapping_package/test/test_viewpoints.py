@@ -26,8 +26,8 @@ from mapping_package.geometry import wrap_angle
 from mapping_package.live_map import Box
 from mapping_package.premap import OCCUPANCY_FREE, OCCUPANCY_OCCUPIED, OCCUPANCY_UNKNOWN
 from mapping_package.viewpoints import (
-    candidate_positions, court_size, cut_faces, find_obstacles, greedy_cover,
-    load_static_viewpoints, MapGrid, obstacles_changed, plan_for_arena, plan_viewpoints)
+    candidate_positions, court_size, cut_faces, cut_wall_faces, find_obstacles, greedy_cover,
+    load_static_viewpoints, MapGrid, obstacles_changed, plan_for_arena, plan_viewpoints, WALL)
 import numpy as np
 import pytest
 
@@ -41,10 +41,17 @@ MARGIN = 0.5
 @pytest.fixture(scope='module')
 def config():
     # The geometry checks below measure from the pose, so the camera sits on it here;
-    # test_camera_offset_moves_the_view covers an offset camera.
+    # test_camera_offset_moves_the_view covers an offset camera.  The box tests
+    # leave the walls out; the wall tests below put them back.
     loaded = load_mapping_config(CONFIG / 'mapping.yaml')
     return dataclasses.replace(
-        loaded, robot=dataclasses.replace(loaded.robot, camera_x_m=0.0, camera_y_m=0.0))
+        loaded, robot=dataclasses.replace(loaded.robot, camera_x_m=0.0, camera_y_m=0.0),
+        candidates=dataclasses.replace(loaded.candidates, wall_face_length_m=0.0))
+
+
+def with_walls(config, length_m=0.30):
+    return dataclasses.replace(
+        config, candidates=dataclasses.replace(config.candidates, wall_face_length_m=length_m))
 
 
 def _inside(poly, px, py):
@@ -246,6 +253,55 @@ def test_camera_offset_moves_the_view(config):
     assert len(result.viewpoints) >= 1
 
 
+# ----------------------------------------------------------------- walls
+
+def test_wall_faces_cut_and_face_into_the_court(config):
+    values, origin = court_map()
+    grid = MapGrid(values, RES, origin, (CX, CY))
+    faces = cut_wall_faces(grid, 0.30)
+    assert all(f.on_wall and f.obstacle == WALL for f in faces)
+    assert len(faces) == 2 * (round(CX / 0.30) + round(CY / 0.30))
+    assert sum(f.length_m for f in faces) == pytest.approx(2 * (CX + CY))
+    for f in faces:
+        mx, my = f.middle
+        nx, ny = f.normal
+        # On a wall, and a step along the normal is inside the court.
+        assert min(mx, CX - mx, my, CY - my) == pytest.approx(0.0, abs=1e-9)
+        x, y = mx + 0.1 * nx, my + 0.1 * ny
+        assert 0.0 < x < CX and 0.0 < y < CY
+    assert cut_wall_faces(grid, 0.0) == []
+
+
+def test_wall_face_behind_a_flush_box_dropped(config):
+    values, origin = court_map(box(3.0, 0.3, w=0.6, d=0.6))   # flush with the y = 0 wall
+    grid = MapGrid(values, RES, origin, (CX, CY))
+    faces = cut_wall_faces(grid, 0.30)
+    assert len(faces) == 2 * (round(CX / 0.30) + round(CY / 0.30)) - 2
+    assert not any(f.middle[1] == 0.0 and 2.7 < f.middle[0] < 3.3 for f in faces)
+
+
+def test_walls_covered_with_the_boxes(config):
+    walled = with_walls(config)
+    values, origin = court_map(box(3.0, 5.0))
+    result = plan_viewpoints(values, RES, origin, (CX, CY), walled)
+    walls = [i for i, f in enumerate(result.faces) if f.on_wall]
+    assert len(walls) == 2 * (round(CX / 0.30) + round(CY / 0.30))
+    assert [f.obstacle for f in result.faces[:8]] == [0] * 8   # box faces first
+    assert result.blind == ()
+    check_plan(result, values, walled)
+    boxes_only = plan_viewpoints(values, RES, origin, (CX, CY), config)
+    assert len(result.viewpoints) > len(boxes_only.viewpoints)
+    assert 'wall faces' in result.summary()
+
+
+def test_empty_court_still_covers_the_walls(config):
+    values, origin = court_map()
+    result = plan_viewpoints(values, RES, origin, (CX, CY), with_walls(config))
+    assert result.obstacles == [] and result.blind == ()
+    assert len(result.viewpoints) > 0
+    assert plan_viewpoints(values, RES, origin, (CX, CY), config).viewpoints == []
+
+
 # ----------------------------------------------------------------- cover
 
 def test_greedy_cover_picks_largest_then_lowest():
@@ -332,8 +388,8 @@ PACKAGE_CONFIG = Path(__file__).resolve().parent.parent / 'config'
 def test_installed_fixed_list_loads_inside_the_court():
     arena = load_arena_config(PACKAGE_CONFIG / 'arena.yaml')
     poses = load_static_viewpoints(PACKAGE_CONFIG / 'viewpoints.yaml', court_size(arena))
-    assert len(poses) == 28
-    assert poses[0] == (3.5, 3.25, pytest.approx(3 * math.pi / 8, abs=1e-6))
+    assert len(poses) == 44
+    assert poses[0] == (2.25, 2.25, pytest.approx(-3 * math.pi / 4, abs=1e-6))
     assert len(set(poses)) == len(poses)
 
 

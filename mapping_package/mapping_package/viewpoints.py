@@ -13,7 +13,7 @@
 # limitations under the License.
 
 """
-Viewpoints: a small set of poses from which the camera sees every obstacle face.
+Viewpoints: a small set of poses from which the camera sees every obstacle face and wall.
 
 Input is an occupancy grid in the court (map) frame, as ``/map`` from
 ``live_map_node``: int8 ``[iy, ix]``, 100 occupied, 0 free, -1 unknown.
@@ -28,7 +28,10 @@ Input is an occupancy grid in the court (map) frame, as ``/map`` from
    candidates.face_length_m)`` equal faces (at least one), each with its
    outward normal.  A face whose outside is mostly occupied or outside the
    court (a box flush with a wall or another box) has nothing to look at and
-   is dropped.
+   is dropped.  When ``candidates.wall_face_length_m`` is above 0, the four
+   court walls are cut the same way into faces about that long, facing into
+   the court (``Face.obstacle`` is ``WALL``); a wall face with a box flush
+   against it is dropped the same way.
 3. **Candidates.**  Positions on a ``candidates.spacing_m`` lattice anchored
    at the map origin, in free cells, inside the court, at least
    ``robot.radius_m + robot.clearance_margin_m`` from every occupied cell;
@@ -70,12 +73,14 @@ from scipy import ndimage
 __all__ = [
     'FACE_SAMPLES',
     'Face',
+    'WALL',
     'MapGrid',
     'Viewpoint',
     'ViewpointPlan',
     'candidate_positions',
     'court_size',
     'cut_faces',
+    'cut_wall_faces',
     'find_obstacles',
     'greedy_cover',
     'load_static_viewpoints',
@@ -92,6 +97,8 @@ FACE_SAMPLES = (0.1, 0.5, 0.9)
 _MAX_BLOCKED_OUTSIDE = 0.5
 # How far outside a face its outside is checked, metres (plus one cell).
 _OUTSIDE_GAP_M = 0.10
+# ``Face.obstacle`` of a face on a court wall.
+WALL = -1
 # Output positions are rounded to this many decimals (metres), so repeated
 # runs on the same map give bit-identical poses.
 _DECIMALS = 6
@@ -102,8 +109,9 @@ class Face:
     """
     One straight piece of an obstacle outline, map frame, metres.
 
-    ``normal`` is the outward unit normal; ``obstacle`` is the index of the
-    obstacle in ``ViewpointPlan.obstacles``.
+    ``normal`` is the outward unit normal (into the court for a wall face);
+    ``obstacle`` is the index of the obstacle in ``ViewpointPlan.obstacles``,
+    or ``WALL`` for a face on a court wall.
     """
 
     obstacle: int
@@ -115,6 +123,11 @@ class Face:
     def middle(self) -> tuple[float, float]:
         """The middle of the face."""
         return ((self.start[0] + self.end[0]) / 2.0, (self.start[1] + self.end[1]) / 2.0)
+
+    @property
+    def on_wall(self) -> bool:
+        """True for a face on a court wall."""
+        return self.obstacle == WALL
 
     @property
     def length_m(self) -> float:
@@ -140,7 +153,7 @@ class ViewpointPlan:
     Fields
         viewpoints:   chosen poses, in the order the greedy cover took them.
         obstacles:    the rectangles found in the grid.
-        faces:        every face that needs seeing.
+        faces:        every face that needs seeing: obstacle faces, then wall faces.
         blind:        indices of faces no candidate sees.
         n_positions:  candidate positions with enough clearance.
         n_poses:      candidate poses (positions x headings).
@@ -155,8 +168,10 @@ class ViewpointPlan:
 
     def summary(self) -> str:
         """Return one status line."""
-        return (f'{len(self.viewpoints)} viewpoints for {len(self.faces)} faces on '
-                f'{len(self.obstacles)} obstacles ({len(self.blind)} blind), '
+        walls = sum(face.on_wall for face in self.faces)
+        return (f'{len(self.viewpoints)} viewpoints for {len(self.faces) - walls} faces on '
+                f'{len(self.obstacles)} obstacles and {walls} wall faces '
+                f'({len(self.blind)} blind), '
                 f'{self.n_positions} candidate positions')
 
 
@@ -234,32 +249,56 @@ def find_obstacles(grid: MapGrid, min_area_m2: float, wall_band_m: float = 0.0) 
 
 def cut_faces(grid: MapGrid, boxes: Sequence[Box], face_length_m: float) -> list[Face]:
     """Cut each rectangle side into faces about ``face_length_m`` long; drop covered ones."""
-    faces = []
-    offsets = (grid.res, grid.res + _OUTSIDE_GAP_M)
+    faces: list[Face] = []
     for k, box in enumerate(boxes):
         corners = box.polygon()                         # anticlockwise
         for i in range(4):
-            a, b = corners[i], corners[(i + 1) % 4]
-            side = b - a
-            length = float(np.hypot(side[0], side[1]))
-            if length <= 0.0:
-                continue
-            normal = np.array([side[1], -side[0]]) / length   # right of an anticlockwise edge
-            n = max(1, int(round(length / face_length_m)))
-            for j in range(n):
-                p, q = a + side * (j / n), a + side * ((j + 1) / n)
-                samples = np.array([p + (q - p) * f + normal * d
-                                    for f in FACE_SAMPLES for d in offsets])
-                blocked = (grid.occupied_at(samples)
-                           | (grid.inset(samples[:, 0], samples[:, 1]) < 0.0))
-                if blocked.mean() > _MAX_BLOCKED_OUTSIDE:
-                    continue
-                faces.append(Face(
-                    obstacle=k,
-                    start=(round(float(p[0]), _DECIMALS), round(float(p[1]), _DECIMALS)),
-                    end=(round(float(q[0]), _DECIMALS), round(float(q[1]), _DECIMALS)),
-                    normal=(float(normal[0]) + 0.0, float(normal[1]) + 0.0)))  # no -0.0
+            _cut_side(grid, k, corners[i], corners[(i + 1) % 4], face_length_m, faces)
     return faces
+
+
+def cut_wall_faces(grid: MapGrid, face_length_m: float) -> list[Face]:
+    """
+    Cut the four court walls into faces about ``face_length_m`` long, facing into the court.
+
+    The walls are taken clockwise from the origin corner (so each face's
+    outward normal points into the court): x = 0, y = court y, x = court x,
+    y = 0.  A face with a box flush against it is dropped.  ``face_length_m``
+    0 gives no faces.
+    """
+    faces: list[Face] = []
+    if face_length_m <= 0.0:
+        return faces
+    corners = [np.array(c, dtype=float)
+               for c in ((0.0, 0.0), (0.0, grid.cy), (grid.cx, grid.cy), (grid.cx, 0.0))]
+    for i in range(4):
+        _cut_side(grid, WALL, corners[i], corners[(i + 1) % 4], face_length_m, faces)
+    return faces
+
+
+def _cut_side(grid: MapGrid, obstacle: int, a: np.ndarray, b: np.ndarray,
+              face_length_m: float, faces: list[Face]) -> None:
+    """Append the faces of side a -> b (outward normal on its right) that have room in front."""
+    side = b - a
+    length = float(np.hypot(side[0], side[1]))
+    if length <= 0.0:
+        return
+    normal = np.array([side[1], -side[0]]) / length   # right of the side
+    offsets = (grid.res, grid.res + _OUTSIDE_GAP_M)
+    n = max(1, int(round(length / face_length_m)))
+    for j in range(n):
+        p, q = a + side * (j / n), a + side * ((j + 1) / n)
+        samples = np.array([p + (q - p) * f + normal * d
+                            for f in FACE_SAMPLES for d in offsets])
+        blocked = (grid.occupied_at(samples)
+                   | (grid.inset(samples[:, 0], samples[:, 1]) < 0.0))
+        if blocked.mean() > _MAX_BLOCKED_OUTSIDE:
+            continue
+        faces.append(Face(
+            obstacle=obstacle,
+            start=(round(float(p[0]), _DECIMALS), round(float(p[1]), _DECIMALS)),
+            end=(round(float(q[0]), _DECIMALS), round(float(q[1]), _DECIMALS)),
+            normal=(float(normal[0]) + 0.0, float(normal[1]) + 0.0)))  # no -0.0
 
 
 # ------------------------------------------------------------ candidates
@@ -409,7 +448,8 @@ def plan_viewpoints(
              ``keep``: poses (x, y, yaw) of an earlier plan, kept first
              (unchanged) wherever they are still candidates that see a face
              not yet covered, so a replan moves as few poses as it can.
-    Outputs: a ViewpointPlan.  No obstacles gives no faces and no viewpoints.
+    Outputs: a ViewpointPlan.  No obstacles and ``wall_face_length_m`` 0
+             give no faces and no viewpoints.
     Raises:  CoverageError when faces exist but more than
              ``candidates.max_blind_fraction`` of them are seen from nowhere
              (including when no candidate position has enough clearance).
@@ -420,6 +460,7 @@ def plan_viewpoints(
     boxes = find_obstacles(grid, config.landmarks.min_obstacle_area_m2,
                            config.landmarks.wall_exclusion_band_m)
     faces = cut_faces(grid, boxes, cand.face_length_m)
+    faces += cut_wall_faces(grid, cand.wall_face_length_m)
     clearance = config.robot.radius_m + config.robot.clearance_margin_m
     positions = candidate_positions(grid, cand.spacing_m, clearance)
     headings = np.array([wrap_angle(2.0 * math.pi * h / cand.n_headings)
@@ -428,14 +469,15 @@ def plan_viewpoints(
     blind = tuple(int(i) for i in np.nonzero(~seen.any(axis=0))[0])
     if faces and len(blind) > cand.max_blind_fraction * len(faces):
         raise CoverageError(
-            f'{len(blind)} of {len(faces)} obstacle faces cannot be seen from any '
+            f'{len(blind)} of {len(faces)} faces cannot be seen from any '
             'candidate viewpoint',
             hint=('check robot.radius_m and clearance_margin_m (gaps between obstacles '
                   'narrower than the car hide faces), visibility.yolo_range_m, or raise '
                   'candidates.max_blind_fraction'),
             step='viewpoints', positions=len(positions),
             max_blind_fraction=cand.max_blind_fraction,
-            blind_obstacles=sorted({faces[i].obstacle for i in blind}))
+            blind_obstacles=sorted({faces[i].obstacle for i in blind if not faces[i].on_wall}),
+            blind_wall_faces=sum(faces[i].on_wall for i in blind))
     first = _rows_of(keep, positions, headings)
     viewpoints = []
     for row in greedy_cover(seen, first):
