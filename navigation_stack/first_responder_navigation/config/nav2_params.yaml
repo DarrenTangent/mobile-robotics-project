@@ -298,12 +298,13 @@ localisation_watchdog:
     cloud_topic: "${topics.pointcloud}"
     cmd_in_topic: cmd_vel_safe
     cmd_out_topic: "${topics.cmd_vel_out}"
-    max_xy_std: 1.0               # m, stop above this. TEST VALUE 2026-12-11 (was 0.15, then 0.30): with localisation ZED-only (no wall/landmark
-                                  # corrections) its uncertainty only grows with distance, ~0.1 m/m; the real ZED drift is ~1-2 %.
-                                  # Put back to 0.15 once localisation corrects itself again.
-    max_yaw_std: 0.5              # rad, TEST VALUE 2026-12-11 (was 0.20): grows without corrections in ZED-only localisation
+    # GUARDS OFF for real-car path tests (2026-12-11): the car is never stopped for localisation
+    # uncertainty or a late/missing camera cloud. To turn them back on: max_xy_std 0.15,
+    # max_yaw_std 0.20, cloud_timeout 1.0. pose_timeout stays on (a dead localisation still stops the car).
+    max_xy_std: 1000.0            # m, stop above this (1000 = off)
+    max_yaw_std: 1000.0           # rad, stop above this (1000 = off)
     pose_timeout: 1.0             # s without a pose -> stop
-    cloud_timeout: 2.0            # s without a camera point cloud -> stop (0 disables); 2.0: the ZED runs late when the Jetson is saturated
+    cloud_timeout: 0.0            # s without a camera point cloud -> stop (0 disables; OFF for tests)
     cmd_timeout: 0.5              # s without commands after moving -> send zero (driver holds the last command)
     stop_rate: 20.0               # Hz: zero commands while unhealthy, and smoothing steps
     base_frame: "${frames.base_link}"
