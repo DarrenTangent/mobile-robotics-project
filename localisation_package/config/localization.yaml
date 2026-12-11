@@ -51,7 +51,7 @@ localization_node:
     vo_sigma_xy: 0.05
     vo_sigma_yaw: 0.03
     vo_gate_chi2: 11.34
-    vo_cam_in_base: [0.0, 0.0, 0.0]
+    vo_cam_in_base: [0.27, 0.0, 0.0]   # ZED odom tracks zed_camera_link, 0.27 m ahead of base_link (2026-12-11; 0 put base_link 0.27 m off in TF)
     vo_relative: True
 
     vo_as_motion: true
