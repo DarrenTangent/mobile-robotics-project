@@ -301,7 +301,7 @@ localisation_watchdog:
     max_xy_std: 1.0               # m, stop above this. TEST VALUE 2026-12-11 (was 0.15, then 0.30): with localisation ZED-only (no wall/landmark
                                   # corrections) its uncertainty only grows with distance, ~0.1 m/m; the real ZED drift is ~1-2 %.
                                   # Put back to 0.15 once localisation corrects itself again.
-    max_yaw_std: 0.20             # rad, TBD with Localisation
+    max_yaw_std: 0.5              # rad, TEST VALUE 2026-12-11 (was 0.20): grows without corrections in ZED-only localisation
     pose_timeout: 1.0             # s without a pose -> stop
     cloud_timeout: 2.0            # s without a camera point cloud -> stop (0 disables); 2.0: the ZED runs late when the Jetson is saturated
     cmd_timeout: 0.5              # s without commands after moving -> send zero (driver holds the last command)
