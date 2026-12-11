@@ -298,9 +298,9 @@ localisation_watchdog:
     cloud_topic: "${topics.pointcloud}"
     cmd_in_topic: cmd_vel_safe
     cmd_out_topic: "${topics.cmd_vel_out}"
-    max_xy_std: 0.30              # m, stop above this. TEST VALUE 2026-12-11 (was 0.15): localisation resets
-                                  # to 0.2 m on a declared start and drifts up while parked, so 0.15 never let
-                                  # the car move. Put back to 0.15 once localisation starts at 0.1 m and corrects.
+    max_xy_std: 1.0               # m, stop above this. TEST VALUE 2026-12-11 (was 0.15, then 0.30): with localisation ZED-only (no wall/landmark
+                                  # corrections) its uncertainty only grows with distance, ~0.1 m/m; the real ZED drift is ~1-2 %.
+                                  # Put back to 0.15 once localisation corrects itself again.
     max_yaw_std: 0.20             # rad, TBD with Localisation
     pose_timeout: 1.0             # s without a pose -> stop
     cloud_timeout: 2.0            # s without a camera point cloud -> stop (0 disables); 2.0: the ZED runs late when the Jetson is saturated
