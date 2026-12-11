@@ -23,6 +23,9 @@ ZONES="${ZONES:-$WS/install/first_responder_navigation/share/first_responder_nav
 # 11.5 cm above the floor (base_link plane). Forward: the car front is 0.285 m ahead of base_link
 # (robot.yaml footprint); the camera body is ~3 cm deep, so its link is ~0.27 m ahead.
 CAMERA_X="${CAMERA_X:-0.27}"; CAMERA_Z="${CAMERA_Z:-0.115}"
+# Full-lock turning radius for the driver's steering scale (car_control min_turning_radius).
+# Keep it equal to robot.yaml vehicle.minimum_turning_radius so full lock is sent for the tightest turn navigation plans.
+CAR_TURN_RADIUS="${CAR_TURN_RADIUS:-0.8}"
 HERE="$(cd "$(dirname "$0")" && pwd)"   # bench_sample.sh and bench_zed_override.yaml live here
 SERIAL_DEV="${SERIAL_DEV:-/dev/ttyACM0}"
 
@@ -97,7 +100,7 @@ up() {  # mode: run | bench
     start agent      ros2 run micro_ros_agent micro_ros_agent serial --dev "$SERIAL_DEV"
     # The driver alone: car_control.launch.py also starts joy_node, which the live run does not use
     # (Mission Control grants manual mode through mission/manual_control; no gamepad = stop).
-    start car_control ros2 run car_control car_control_test --ros-args -r __node:=car_control_node
+    start car_control ros2 run car_control car_control_test --ros-args -r __node:=car_control_node -p min_turning_radius:=$CAR_TURN_RADIUS
   else
     echo "  (bench: no micro_ros_agent, no car_control - cmd_vel reaches nothing)"
   fi
