@@ -540,3 +540,33 @@ def test_detection_json():
         "kind": "standee", "class": "HOSTAGE", "frame": "map", "x": 1.235, "y": 2.0, "stamp": 10.5}
     clue = ExitClue(color=ExitClue.GREEN)
     assert clue_json(clue) == {"kind": "clue", "color": "green", "stamp": 0.0}
+
+
+ANSWER = "INJURED, 24, 37\nHOSTAGE, 130, 248\n"
+
+
+def test_report_csv_downloads_the_file_as_written(served, tmp_path):
+    path = tmp_path / "targets.csv"
+    path.write_text(ANSWER)
+    served.dashboard.report_path = str(path)
+    status, headers, body = get(served.url + "/report.csv")
+    assert status == 200
+    assert body == ANSWER.encode()
+    assert headers["Content-Type"].startswith("text/csv")
+    assert headers["Content-Disposition"] == 'attachment; filename="targets.csv"'
+    status, _, body = get(served.url + "/report.json")
+    report = json.loads(body)
+    assert (report["exists"], report["lines"], report["text"]) == (True, 2, ANSWER)
+
+
+def test_report_csv_without_a_file_is_not_found(served, tmp_path):
+    served.dashboard.report_path = str(tmp_path / "missing.csv")
+    with pytest.raises(urllib.error.HTTPError) as error:
+        get(served.url + "/report.csv")
+    assert error.value.code == 404
+    assert json.loads(get(served.url + "/report.json")[2]) == {"path": str(tmp_path / "missing.csv"), "exists": False}
+
+
+def test_write_report_without_a_report_node_is_unavailable(served):
+    status, body = post(served.url + "/perception/write_report", {"X-Mission-Dashboard": "1"})
+    assert (status, body) == (503, {"success": False, "message": "The report node is not running"})

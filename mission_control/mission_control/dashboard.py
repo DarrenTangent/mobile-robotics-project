@@ -12,6 +12,7 @@ every ROS call happens on the executor thread.
 from __future__ import annotations
 
 import json
+import os
 import math
 import queue
 import subprocess
@@ -45,6 +46,7 @@ from .zones import ZONE_NAMES, ZoneBounds
 PAGE = Path(__file__).with_name("web") / "index.html"
 COMMANDS = ("start", "stop", "reset", "premap_start", "premap_stop")
 DECLARE_START = "declare_start"
+WRITE_REPORT = "write_report"  # perception/write_report: the report node writes the judges' file now
 ZONES_PERIOD_SECONDS = 5.0  # how often the zone bounds are read from the controller
 ZONE_PARAMETERS = [f"{name}_zone_bounds" for name in ZONE_NAMES.values()]
 COMMAND_HEADER = "X-Mission-Dashboard"  # forces a CORS preflight, which we never answer
@@ -117,6 +119,21 @@ def targets_json(message: ReportedTargets) -> Dict[str, Any]:
             {"x": target.x, "y": target.y, "class": TARGET_CLASSES.get(target.target_class, "UNKNOWN")}
             for target in message.targets
         ],
+    }
+
+
+def report_file_json(path: str) -> Dict[str, Any]:
+    """The judges' answer file as the report node last wrote it: its text, lines and age."""
+    try:
+        with open(path, "rb") as handle:
+            data = handle.read()
+        modified = os.path.getmtime(path)
+    except FileNotFoundError:
+        return {"path": path, "exists": False}
+    text = data.decode("utf-8", errors="replace")
+    return {
+        "path": path, "exists": True, "modified": modified, "text": text,
+        "lines": len([line for line in text.splitlines() if line.strip()]),
     }
 
 
@@ -326,6 +343,10 @@ class MissionDashboard(Node):
         self.camera_period = 1.0 / camera_fps if camera_fps > 0 else 0.0
         self.camera_max_width = self.declare_parameter("camera_max_width", 640).value
         self.camera_quality = self.declare_parameter("camera_quality", 70).value
+        # The judges' answer file, as the report node writes it (its report_path).
+        self.report_path = os.path.expanduser(
+            self.declare_parameter("report_path", "~/sar_report/targets.csv").value
+        )
 
         self.hub = Hub()
         self.buttons: Optional[List[int]] = None
@@ -365,6 +386,7 @@ class MissionDashboard(Node):
         self.command_clients = {
             command: self.create_client(Trigger, f"mission/{command}") for command in COMMANDS
         }
+        self.command_clients[WRITE_REPORT] = self.create_client(Trigger, "perception/write_report")
         # The controller's parameter services: zone bounds to draw, and the declared start.
         controller_node = f"{self.get_namespace().rstrip('/')}/{controller_name}"
         self.get_controller_parameters = self.create_client(GetParameters, f"{controller_node}/get_parameters")
@@ -502,9 +524,10 @@ class MissionDashboard(Node):
                 continue
             client = self.command_clients[request.command]
             if not client.service_is_ready():
+                who = "report node" if request.command == WRITE_REPORT else "mission controller"
                 request.finish(
                     HTTPStatus.SERVICE_UNAVAILABLE,
-                    {"success": False, "message": "The mission controller is not running"},
+                    {"success": False, "message": f"The {who} is not running"},
                 )
                 continue
             future = client.call_async(Trigger.Request())
@@ -615,6 +638,24 @@ class DashboardHandler(BaseHTTPRequestHandler):
             )
         elif self.path == "/events":
             self.stream()
+        elif self.path.split("?")[0] == "/report.json":
+            self.send_json(HTTPStatus.OK, report_file_json(self.dashboard.report_path))
+        elif self.path.split("?")[0] == "/report.csv":
+            report = report_file_json(self.dashboard.report_path)
+            if not report["exists"]:
+                self.send_json(HTTPStatus.NOT_FOUND, {"message": f"No report file at {report['path']} yet"})
+            else:
+                # The file's own bytes: what the judges read.
+                with open(self.dashboard.report_path, "rb") as handle:
+                    body = handle.read()
+                name = os.path.basename(self.dashboard.report_path) or "targets.csv"
+                self.send_response(HTTPStatus.OK)
+                self.send_header("Content-Type", "text/csv; charset=utf-8")
+                self.send_header("Content-Disposition", f'attachment; filename="{name}"')
+                self.send_header("Content-Length", str(len(body)))
+                self.send_header("Cache-Control", "no-store")
+                self.end_headers()
+                self.wfile.write(body)
         elif self.path == "/camera.jpg":
             frame = self.dashboard.camera.latest()
             if frame is None:
@@ -629,8 +670,11 @@ class DashboardHandler(BaseHTTPRequestHandler):
     def do_POST(self) -> None:
         length = int(self.headers.get("Content-Length") or 0)
         body = self.rfile.read(length) if length else b""
-        command = self.path[len("/mission/"):] if self.path.startswith("/mission/") else None
-        if command not in COMMANDS and command != DECLARE_START:
+        if self.path == "/perception/write_report":
+            command = WRITE_REPORT
+        else:
+            command = self.path[len("/mission/"):] if self.path.startswith("/mission/") else None
+        if command not in COMMANDS and command not in (DECLARE_START, WRITE_REPORT):
             self.send_json(HTTPStatus.NOT_FOUND, {"success": False, "message": "Not found"})
         elif not self.dashboard.allow_commands:
             self.send_json(

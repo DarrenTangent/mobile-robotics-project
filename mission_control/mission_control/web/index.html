@@ -212,7 +212,14 @@
     <h2>Reported standees <span id="target-count" class="sub"></span></h2>
     <div id="target-empty" class="sub">Waiting for the target report.</div>
     <ol id="target-list" hidden></ol>
-  </section>
+    <h2 style="margin-top:14px">Answer file</h2>
+    <div class="controls">
+      <a id="report-download" href="/report.csv" download><button type="button">Download CSV</button></a>
+      <button id="write_report" class="commands-only" hidden>Write now</button>
+      <span class="sub" id="report-info">Checking…</span>
+    </div>
+    <pre class="mono" id="report-text" hidden style="margin:8px 0 0;white-space:pre-wrap"></pre>
+    <p class="note">The file the report node writes for the judges (<code>CLASS, x, y</code> in whole centimetres, red corner = (0, 0), +x towards yellow, +y towards green), at most 12 lines, best first. It is rewritten every few seconds while the run finds targets and at once when the run stops. A new run moves the previous file aside.</p>
 
   <section id="machine">
     <h2>Robot computer</h2>
@@ -352,6 +359,7 @@ const WARM_PERCENT = 70, HOT_PERCENT = 90;
 const WARM_CELSIUS = 80, HOT_CELSIUS = 95;  // Orin throttles near 99 C
 
 const POSE_STALE_MS = 2000;
+const REPORT_POLL_MS = 3000;
 const CAMERA_STALE_MS = 3000;   // the camera info event comes every second while frames arrive
 let cameraAt = 0, detectionCount = 0;
 const ZONE_HEX = { red: "#d64545", blue: "#3b7dd8", green: "#3a9d5d", yellow: "#e0b000" };
@@ -744,6 +752,37 @@ function addDetection(entry) {
   $("detection-empty").hidden = true;
 }
 
+async function refreshReport() {
+  try {
+    const report = await (await fetch(`/report.json?t=${Date.now()}`)).json();
+    $("report-download").hidden = !report.exists;
+    $("report-text").hidden = !report.exists || !report.text;
+    if (!report.exists) {
+      $("report-info").textContent = `No file at ${report.path} yet. The report node writes it once a run starts.`;
+      return;
+    }
+    $("report-text").textContent = report.text;
+    const age = Math.max(0, Math.round(Date.now() / 1000 - report.modified));
+    $("report-info").textContent = `${report.path} · ${report.lines} ${report.lines === 1 ? "line" : "lines"} · written ${age} s ago`;
+  } catch (error) {
+    $("report-info").textContent = `Could not read the report: ${error.message}`;
+  }
+}
+refreshReport();
+setInterval(refreshReport, REPORT_POLL_MS);
+
+$("write_report").addEventListener("click", async () => {
+  $("report-info").textContent = "Writing…";
+  try {
+    const response = await fetch("/perception/write_report", { method: "POST", headers: { "X-Mission-Dashboard": "1" } });
+    const body = await response.json();
+    if (!body.success) $("report-info").textContent = body.message;
+  } catch (error) {
+    $("report-info").textContent = `Could not reach the dashboard: ${error.message}`;
+  }
+  setTimeout(refreshReport, 300);
+});
+
 function renderMachine(m) {
   meter("cpu", m.cpu_percent);
   meter("gpu", m.gpu_percent);
@@ -927,7 +966,7 @@ const seen = () => { eventAt = Date.now(); };
 events.addEventListener("config", (e) => {
   seen();
   const commands = JSON.parse(e.data).commands;
-  for (const section of document.querySelectorAll(".commands")) section.hidden = !commands;
+  for (const section of document.querySelectorAll(".commands, .commands-only")) section.hidden = !commands;
 });
 events.addEventListener("ping", seen);
 events.addEventListener("log", (e) => { seen(); addLog(JSON.parse(e.data)); });
@@ -969,6 +1008,7 @@ events.addEventListener("reported_targets", (e) => {
   seen();
   targetReport = JSON.parse(e.data);
   renderTargets();
+  refreshReport();
 });
 events.addEventListener("status", (e) => {
   seen();
