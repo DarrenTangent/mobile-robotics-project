@@ -2,17 +2,18 @@
 <!--
   The car's ZED 2i, tilted up on its mount. Passed to zed_camera.launch.py as xacro_path by
   start_robot.sh. Copy of the Stereolabs zed_macro.urdf.xacro (Apache 2.0, (c) 2022
-  Stereolabs, from the wrapper in ~/ros2_ws) with one change: the camera body joint
-  (zed_camera_link -> zed_camera_center) also carries the mount tilt.
+  Stereolabs, from the wrapper in ~/ros2_ws) with one change - the camera body joint
+  (zed_camera_link to zed_camera_center) also carries the mount tilt.
 
-  Why: the wrapper publishes odom -> zed_camera_link from the SDK pose and this URDF. With the
+  Why - the wrapper publishes odom to zed_camera_link from the SDK pose and this URDF. With the
   tilt here, zed_camera_link is a LEVEL frame at the mount point, so two_d_mode (which forces
-  zed_camera_link's roll and pitch to zero) keeps the point cloud correctly tilted. Without it,
+  zed_camera_link roll and pitch to zero) keeps the point cloud correctly tilted. Without it,
   two_d_mode would flatten a camera that really looks up, and the cloud would be tilted by the
   mount angle.
 
-  tilt: radians, positive = camera looks UP (ROS pitch is positive nose-down, hence the minus
-  in the joint). 0.2007 rad = 11.5 deg, the mount angle (2026-12-11).
+  camera_tilt is in radians, positive = camera looks UP (ROS pitch is positive nose-down, hence
+  the minus in the joint). 0.2007 rad = 11.5 deg, the mount angle (2026-12-11).
+  No colon followed by a space anywhere in comments - Foxy launch parses the URDF as YAML.
 -->
 <robot name="stereolabs_camera" xmlns:xacro="http://ros.org/wiki/xacro">
   <xacro:arg name="camera_name"   default="zed" />
