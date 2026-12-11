@@ -123,14 +123,17 @@ private:
         
         //throttle = 100 + (linear_x / 0.20) * 6;
          // Optimized throttle calculation
+        // Reverse is 92/91/90, not 97/96/95 (2026-12-11): the firmware only runs the ESC's
+        // brake -> reverse -> brake sequence for throttle <= 93; 95-99 sit in the ESC's neutral
+        // band, so Navigation's back-ups (-0.15 m/s -> 97) never moved the car.
         if (linear_x == 0.0)
             throttle = 100;
         else if (fabs(linear_x) >= 0.1 && fabs(linear_x) <= 0.25)
-            throttle = (linear_x > 0) ? 104 : 97;
+            throttle = (linear_x > 0) ? 104 : 92;
         else if (fabs(linear_x) > 0.25 && fabs(linear_x) <= 0.5)
-            throttle = (linear_x > 0) ? 104 : 96;
+            throttle = (linear_x > 0) ? 104 : 91;
         else if (fabs(linear_x) > 0.5 && fabs(linear_x) <= 1.0)
-            throttle = (linear_x > 0) ? 105 : 95;
+            throttle = (linear_x > 0) ? 105 : 90;
         
         steering_ratio = lock_fraction;
         int steering_total = static_cast<int>(std::lround(lock_fraction * full_lock_units_));
