@@ -106,6 +106,12 @@ up() {  # mode: run | bench
   start base_tf    ros2 run tf2_ros static_transform_publisher "-$CAMERA_X" 0 "-$CAMERA_Z" 0 0 0 zed_camera_link base_link
   echo "Waiting for ZED odometry (up to 180 s)..."
   if ! wait_topic /zed/zed_node/odom 180; then echo "ZED did not start: see $LOG/zed.log"; fi
+  # The flashed firmware connects only at boot (2026-12-11: no session after an agent restart,
+  # so cmd_vel reached the driver but never the servos). Resetting the Arduino reconnects it.
+  if [ "$mode" = run ] && ! grep -q "session established" "$LOG/agent.log" 2>/dev/null; then
+    echo "WARNING: the Arduino has not connected to the micro-ROS agent: the car will NOT move."
+    echo "         Press the Arduino's RESET button now, then check: grep 'session established' $LOG/agent.log"
+  fi
   echo "Autonomy:"
   # No start pose here: declare the start zone and heading on the dashboard. Mission Control sends
   # it on initialpose (localization re-initialises from it) and refuses Start until it is declared.

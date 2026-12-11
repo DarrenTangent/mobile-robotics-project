@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from math import atan2, cos, degrees, isfinite, sin
 from time import monotonic
-from typing import Any, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 
 import rclpy
 from action_msgs.msg import GoalStatus
@@ -66,6 +66,30 @@ def fastest(requests: Requests) -> Optional[Tuple[float, PoseStamped]]:
         if (seconds := travel_seconds(future)) is not None
     ]
     return min(reachable, key=lambda candidate: candidate[0]) if reachable else None
+
+
+ESTIMATE_STATUS_NAMES = {
+    EstimateTravelTime.Response.OK: "OK",
+    EstimateTravelTime.Response.NOT_READY: "not ready",
+    EstimateTravelTime.Response.UNREACHABLE: "unreachable",
+    EstimateTravelTime.Response.INVALID_REQUEST: "invalid request",
+}
+
+
+def estimate_summary(requests: Requests) -> str:
+    """Why a round's estimates were unusable, e.g. "25 unreachable" or "3 no answer, 2 not ready"."""
+    counts: Dict[str, int] = {}
+    for _, future in requests:
+        if not future.done() or future.cancelled():
+            name = "no answer"
+        elif future.exception() is not None:
+            name = "failed"
+        elif travel_seconds(future) is None and future.result().status == EstimateTravelTime.Response.OK:
+            name = "negative time"
+        else:
+            name = ESTIMATE_STATUS_NAMES.get(future.result().status, f"status {future.result().status}")
+        counts[name] = counts.get(name, 0) + 1
+    return ", ".join(f"{count} {name}" for name, count in sorted(counts.items(), key=lambda kv: -kv[1]))
 
 
 def xy(pose: PoseStamped) -> str:
@@ -643,8 +667,15 @@ class MissionController(Node):
         round_.cancel()
         best_exit_now = fastest(round_.requests)
         if best_exit_now is None:
-            self.get_logger().debug(f"None of {len(round_.requests)} goals is reachable")
-            self.phase = Dwelling(now + RETRY_SECONDS)
+            # Not debug: a run that never sends a goal looks idle otherwise (on the bench the pose
+            # had drifted outside the court and every viewpoint was unreachable).
+            summary = estimate_summary(round_.requests)
+            self.get_logger().warn(
+                f"None of {len(round_.requests)} goals is reachable from {xy(self.pose)} "
+                f"({summary}); retrying",
+                throttle_duration_sec=5.0,
+            )
+            self.phase = Dwelling(now + RETRY_SECONDS, f"no reachable goal: {summary}")
             return
         seconds, goal = best_exit_now
         self.get_logger().debug(f"Fastest goal {xy(goal)}: {seconds:.2f} s")

@@ -25,6 +25,7 @@ class WaitingForStart:
 @dataclass(frozen=True)
 class Dwelling:
     until: float = 0.0
+    reason: str = ""  # shown on the status topic, e.g. why the last round found no goal
 
 
 @dataclass(frozen=True)
@@ -118,7 +119,8 @@ def lifecycle_state(phase: Phase) -> int:
 def describe(phase: Phase, now: float) -> str:
     """Short phase summary for logs and the status topic."""
     if isinstance(phase, Dwelling):
-        return f"Dwelling({max(phase.until - now, 0.0):.2f} s)"
+        reason = f", {phase.reason}" if phase.reason else ""
+        return f"Dwelling({max(phase.until - now, 0.0):.2f} s{reason})"
     if isinstance(phase, Estimating):
         return f"Estimating({len(phase.requests)} goals, {len(phase.detours)} detours)"
     if isinstance(phase, Navigating):

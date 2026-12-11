@@ -4,7 +4,7 @@ import pytest
 from first_responder_interfaces.srv import EstimateTravelTime
 from rclpy.task import Future
 
-from mission_control.controller import fastest
+from mission_control.controller import estimate_summary, fastest
 from mission_control.zones import map_pose
 
 OK = EstimateTravelTime.Response.OK
@@ -65,3 +65,10 @@ def test_zero_seconds_is_reachable():
 def test_none_when_nothing_is_reachable():
     assert fastest_goal([(A, failed()), (B, answered(1, status=UNREACHABLE))]) is None
     assert fastest_goal([]) is None
+
+
+def test_summary_says_why_no_goal_is_usable():
+    pending = Future()
+    requests = [(A, answered(1, status=UNREACHABLE)), (B, answered(1, status=UNREACHABLE)),
+                (C, pending), (A, failed()), (B, answered(1, status=EstimateTravelTime.Response.NOT_READY))]
+    assert estimate_summary(requests) == "2 unreachable, 1 no answer, 1 failed, 1 not ready"

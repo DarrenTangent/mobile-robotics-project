@@ -249,6 +249,7 @@ def test_unreachable_round_backs_off_then_retries(rig):
     rig.travel.answer(1, -1.0)
     rig.node.tick()
     assert rig.navigation.sent == []
+    assert rig.node.phase.reason == "no reachable goal: 1 unreachable, 1 negative time"
 
     rig.clock.now += 0.24
     rig.node.tick()
