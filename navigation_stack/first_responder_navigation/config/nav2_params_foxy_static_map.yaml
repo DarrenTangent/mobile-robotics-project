@@ -1,0 +1,245 @@
+# TEST COPY of nav2_params_foxy.yaml for the real-car path-following test (2026-12-11):
+# the camera does NOT add obstacles (obstacle_layer and voxel_layer disabled), so the car
+# plans and drives on the fixed map only. Use: navigation.launch.py distro:=foxy
+# nav2_params_foxy:=<this file>. Never use it for a run with real obstacles.
+# Nav2 parameters for ROS 2 Foxy (Nav2 0.4.7, the car's Jetson).
+#
+# Only the Nav2 server sections live here. params.py (distro "foxy") starts from
+# nav2_params.yaml, drops the Humble-only sections (behavior_server,
+# velocity_smoother, collision_monitor, costmap_filter_info_server) and replaces
+# the sections below wholesale. Our own nodes (cost_service, keepout_mask,
+# localisation_watchdog) keep their settings in nav2_params.yaml.
+#
+# Every key below was checked against the foxy-devel source (0.4.7); keys that
+# Foxy does not read are left out rather than silently ignored. Values match the
+# Humble file wherever the parameter exists in both.
+#
+# Foxy differences handled here:
+#   - planner: smac_planner/SmacPlanner (SE2), time limit max_planning_time_ms
+#   - recoveries_server instead of behavior_server; BackUp's action is "back_up"
+#   - goal_checker_plugin (one), no failure_tolerance
+#   - no costmap filters: keep-out is a second StaticLayer fed by keepout_mask,
+#     combined with use_maximum (costmap-level, as is lethal_cost_threshold)
+#   - obstacle sources use obstacle_range / raytrace_range
+#   - no velocity_smoother / collision_monitor: localisation_watchdog does both
+
+bt_navigator:
+  ros__parameters:
+    use_sim_time: false
+    global_frame: "${frames.map}"
+    robot_base_frame: "${frames.base_link}"
+    odom_topic: "${topics.odom}"
+    enable_groot_monitoring: false
+    default_bt_xml_filename: "${launch.bt_xml}"     # behavior_trees/navigate_no_spin_foxy.xml
+    plugin_lib_names:                               # Foxy needs the list; no spin node
+      - nav2_compute_path_to_pose_action_bt_node
+      - nav2_follow_path_action_bt_node
+      - nav2_back_up_action_bt_node
+      - nav2_wait_action_bt_node
+      - nav2_clear_costmap_service_bt_node
+      - nav2_is_stuck_condition_bt_node
+      - nav2_goal_reached_condition_bt_node
+      - nav2_goal_updated_condition_bt_node
+      - nav2_initial_pose_received_condition_bt_node
+      - nav2_reinitialize_global_localization_service_bt_node
+      - nav2_rate_controller_bt_node
+      - nav2_distance_controller_bt_node
+      - nav2_speed_controller_bt_node
+      - nav2_truncate_path_action_bt_node
+      - nav2_goal_updater_node_bt_node
+      - nav2_recovery_node_bt_node
+      - nav2_pipeline_sequence_bt_node
+      - nav2_round_robin_node_bt_node
+      - nav2_transform_available_condition_bt_node
+      - nav2_time_expired_condition_bt_node
+      - nav2_distance_traveled_condition_bt_node
+
+controller_server:
+  ros__parameters:
+    use_sim_time: false
+    controller_frequency: 20.0
+    min_x_velocity_threshold: 0.001
+    min_y_velocity_threshold: 0.5
+    min_theta_velocity_threshold: 0.001
+    progress_checker_plugin: "progress_checker"
+    goal_checker_plugin: "general_goal_checker"
+    controller_plugins: ["FollowPath"]
+    progress_checker:
+      plugin: "nav2_controller::SimpleProgressChecker"
+      required_movement_radius: 0.3
+      movement_time_allowance: 10.0
+    general_goal_checker:
+      plugin: "nav2_controller::SimpleGoalChecker"
+      stateful: true
+      # Whole car inside a zone needs xy <= (zone_size - length)/2 - exit_margin (checked).
+      xy_goal_tolerance: 0.30                     # max that keeps the whole car in a 1.5 m zone at ANY heading (checked);
+                                                  # accepts the goal before pure pursuit's final approach pins the steering
+      yaw_goal_tolerance: 1.0                     # 57 deg. Exits don't need heading; viewpoints do (camera +-55 deg).
+                                                  # Foxy has one goal checker for both, so this is the compromise.
+    FollowPath:
+      plugin: "nav2_regulated_pure_pursuit_controller::RegulatedPurePursuitController"
+      desired_linear_vel: "${speeds.max_linear_vel}"
+      # 0.8 (was 0.6): with 0.6 m the controller asked for turns down to 0.33 m radius (the
+      # car can do 0.9 m), ran wide and ended nose-on to obstacles (integration test).
+      lookahead_dist: 0.8
+      min_lookahead_dist: 0.6
+      max_lookahead_dist: 1.2
+      lookahead_time: 1.5
+      use_velocity_scaled_lookahead_dist: false
+      transform_tolerance: 0.1
+      min_approach_linear_velocity: 0.10            # car_control ignores 0 < |v| < 0.1
+      use_approach_linear_velocity_scaling: true
+      max_allowed_time_to_collision: 1.0
+      use_regulated_linear_velocity_scaling: true
+      regulated_linear_scaling_min_radius: 1.5
+      regulated_linear_scaling_min_speed: 0.15
+      use_cost_regulated_linear_velocity_scaling: true
+      cost_scaling_dist: 0.5
+      cost_scaling_gain: 1.0
+      inflation_cost_scaling_factor: 5.0            # must equal the inflation layers' (checked)
+      use_rotate_to_heading: false                  # car cannot turn on the spot (checked)
+      rotate_to_heading_angular_vel: 0.0
+      max_angular_accel: 3.2
+      # Foxy RPP has no allow_reversing: it never reverses.
+
+planner_server:
+  ros__parameters:
+    use_sim_time: false
+    expected_planner_frequency: 1.0
+    planner_plugins: ["GridBased"]
+    GridBased:
+      plugin: "smac_planner/SmacPlanner"            # Foxy's SE2 (hybrid) Smac planner
+      motion_model_for_search: "DUBIN"              # forward only (checked)
+      minimum_turning_radius: "${derived.planning_turning_radius}"   # car limit x turning_radius_margin
+      angle_quantization_bins: 72
+      allow_unknown: false                          # unknown space is not free (checked)
+      downsample_costmap: false
+      downsampling_factor: 1
+      tolerance: 0.10
+      max_iterations: 200000
+      max_planning_time_ms: 5000.0
+      analytic_expansion_ratio: 3.5
+      non_straight_penalty: 1.2
+      change_penalty: 0.1
+      cost_penalty: 2.0
+      reverse_penalty: 2.0                          # unused with DUBIN
+      # OFF: Foxy's Smac smoother (Ceres) segfaulted the planner_server in the integration test
+      # (2026-12-10, after repeated 'Ceres could not find a usable solution'). The DUBIN path
+      # already respects the turning radius; smoothing only polished it.
+      smooth_path: false
+
+recoveries_server:
+  ros__parameters:
+    use_sim_time: false
+    costmap_topic: local_costmap/costmap_raw
+    footprint_topic: local_costmap/published_footprint
+    cycle_frequency: 10.0
+    recovery_plugins: ["back_up", "wait"]           # no spin (checked); "back_up" is the BT's action name
+    back_up:
+      plugin: "nav2_recoveries/BackUp"
+    wait:
+      plugin: "nav2_recoveries/Wait"
+    global_frame: "${frames.odom}"
+    robot_base_frame: "${frames.base_link}"
+    transform_timeout: 0.1
+    simulate_ahead_time: 2.0                        # BackUp stops if the costmap shows a collision
+
+global_costmap:
+  global_costmap:
+    ros__parameters:
+      use_sim_time: false
+      global_frame: "${frames.map}"
+      robot_base_frame: "${frames.base_link}"
+      update_frequency: 2.0
+      publish_frequency: 2.0
+      resolution: 0.05
+      footprint: "${derived.footprint}"
+      footprint_padding: "${vehicle.footprint_padding}"
+      track_unknown_space: true                     # unknown stays unknown (checked)
+      always_send_full_costmap: true
+      lethal_cost_threshold: 65                     # costmap-level in Foxy
+      use_maximum: true                             # keep-out layer adds to the map, never clears it
+      # obstacle_layer: what the camera sees goes into the PLANNER's costmap too. Without it the
+      # planner routed straight through standees (never in the premap) every replan; the stop box
+      # then stopped the car 40+ times a run and goals failed (integration test, 2026-12-11).
+      plugins: ["static_layer", "keepout_layer", "obstacle_layer", "inflation_layer"]
+      static_layer:
+        plugin: "nav2_costmap_2d::StaticLayer"
+        map_topic: "${topics.map}"
+        map_subscribe_transient_local: true         # TBD: must match Mapping's /map QoS
+      keepout_layer:
+        plugin: "nav2_costmap_2d::StaticLayer"
+        map_topic: "${derived.mask_topic}"          # keepout_mask, drawn on the /map grid
+        map_subscribe_transient_local: true
+      obstacle_layer:
+        plugin: "nav2_costmap_2d::ObstacleLayer"
+        enabled: false   # TEST: camera off
+        footprint_clearing_enabled: true
+        observation_sources: pointcloud
+        pointcloud:
+          topic: "${topics.pointcloud}"
+          data_type: "PointCloud2"
+          marking: true
+          clearing: true                            # cleared again when seen empty (standee moved)
+          min_obstacle_height: 0.05                 # same as the local costmap
+          max_obstacle_height: 1.5
+          obstacle_range: 2.5
+          raytrace_range: 3.0
+      inflation_layer:
+        plugin: "nav2_costmap_2d::InflationLayer"
+        inflation_radius: 0.55
+        cost_scaling_factor: 5.0
+
+local_costmap:
+  local_costmap:
+    ros__parameters:
+      use_sim_time: false
+      global_frame: "${frames.odom}"
+      robot_base_frame: "${frames.base_link}"
+      update_frequency: 5.0
+      publish_frequency: 2.0
+      rolling_window: true
+      width: 3
+      height: 3
+      resolution: 0.05
+      footprint: "${derived.footprint}"
+      footprint_padding: 0.0                        # BackUp/RPP refuse only on real contact; planning keeps the padding
+      always_send_full_costmap: true
+      plugins: ["static_layer", "voxel_layer", "inflation_layer"]
+      static_layer:                                 # /map: lets BackUp see known obstacles behind the car
+        plugin: "nav2_costmap_2d::StaticLayer"
+        map_topic: "${topics.map}"
+        map_subscribe_transient_local: true
+      voxel_layer:
+        plugin: "nav2_costmap_2d::VoxelLayer"
+        enabled: false   # TEST: camera off
+        publish_voxel_map: false
+        origin_z: 0.0
+        z_resolution: 0.05
+        z_voxels: 16
+        max_obstacle_height: 1.5
+        mark_threshold: 0
+        observation_sources: pointcloud
+        pointcloud:
+          topic: "${topics.pointcloud}"
+          data_type: "PointCloud2"
+          marking: true
+          clearing: true
+          min_obstacle_height: 0.05                 # TBD: above floor noise
+          max_obstacle_height: 1.5
+          obstacle_range: 2.5
+          raytrace_range: 3.0
+      inflation_layer:
+        plugin: "nav2_costmap_2d::InflationLayer"
+        inflation_radius: 0.55
+        cost_scaling_factor: 5.0
+
+lifecycle_manager_navigation:
+  ros__parameters:
+    use_sim_time: false
+    autostart: true
+    node_names:
+      - controller_server
+      - planner_server
+      - recoveries_server
+      - bt_navigator
