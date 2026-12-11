@@ -1,0 +1,12 @@
+# Path-following test map for the real car (2026-12-11): the court walls and three
+# obstacles in open floor, each at least 1.5 m from every corner zone, so the car can
+# leave any zone in any heading. Court frame: (0,0) = red zone corner, x 6.38 m, y 9.72 m.
+# Use with start_robot.sh: PRIOR_MAP=<this file>. Lay the three boxes out on the floor
+# (or keep that floor clear) at x 2.4-3.6 / y 3.4-4.0, x 1.2-1.8 / y 6.0-6.6, x 4.2-4.8 / y 6.6-7.2.
+image: path_test.pgm
+mode: trinary
+resolution: 0.05
+origin: [-0.5, -0.5, 0.0]
+negate: 0
+occupied_thresh: 0.65
+free_thresh: 0.25
