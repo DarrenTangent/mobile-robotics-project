@@ -6,7 +6,7 @@ localization_node:
     base_frame: base_link
     tf_mode: map_to_odom          # map_to_odom | map_to_base | none
 
-    # Topics (TODO confirm names)
+    # Topics
     landmark_topic: sensor/landmark_observations
     cmd_vel_topic: cmd_vel
     odom_topic: /zed/zed_node/odom
@@ -19,8 +19,8 @@ localization_node:
     init_std: [0.2, 0.2, 0.2]
 
     #  dynamics
-    wheelbase: 0.27            # TODO measure on the car (m)
-    max_steer: 0.6
+    wheelbase: 0.27            #  measure on the car (m)
+    max_steer: 0.54
     process_noise_std: 0.05       # position noise, fraction of distance travelled
     process_noise_yaw: 0.15       # heading noise, rad per metre
 
@@ -30,8 +30,8 @@ localization_node:
 
     # ZED2 gyro (heading)
     use_imu: true
-    gyro_sigma: 0.01
-    gyro_bias: 0.0                # measure while stationary
+    gyro_sigma: 0.00142798
+    gyro_bias: -3.81971143e-06                # measure while stationary
 
     # Landmark map (same frame as the occupancy grid) #Get from Kiran after pre-mapping
     landmark_ids: [1, 2, 3, 4]          # RED, BLUE, GREEN, YELLOW (YOLO's codes)
@@ -51,7 +51,7 @@ localization_node:
     vo_sigma_xy: 0.05
     vo_sigma_yaw: 0.03
     vo_gate_chi2: 11.34
-    vo_cam_in_base: [0.175, 0.0, 0.0]
+    vo_cam_in_base: [0.0, 0.0, 0.0]
     vo_relative: True
 
     vo_as_motion: true
