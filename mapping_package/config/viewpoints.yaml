@@ -5,38 +5,43 @@
 # wall to yellow, +y along the long wall to green).  x, y in metres: the stopping
 # position of base_link (rear axle).  yaw in radians: the car and camera heading.
 #
-# Generated 2026-12-11 from the arena map (arena_map.pgm, 0.05 m, origin
-# -0.5, -0.5) with viewpoints.py and mapping.yaml (camera 0.27 m ahead of
-# base_link), keeping only poses the car can drive into and back out of from
-# every start zone under navigation's Foxy settings (robot.yaml on main:
-# 0.40 x 0.30 m footprint + 0.05 m padding, Smac DUBIN, turning radius
-# 0.45 x 1.15 m, forward only, zones passable).  Every start-to-viewpoint leg
-# (each zone centre, facing the court centre or along either wall) and every
-# viewpoint-to-viewpoint leg was planned with navigation's hybrid_astar model.
-# Sees all 89 obstacle faces.
+# Generated 2026-12-11 from arena map v2 (0.05 m, origin -0.5, -0.5) with
+# viewpoints.py and mapping.yaml (camera 0.27 m ahead of base_link), keeping
+# only poses the car can drive into and back out of from every start zone
+# under navigation's Foxy settings (robot.yaml on main: 0.40 x 0.30 m footprint
+# + 0.05 m padding, Smac DUBIN, turning radius 0.45 x 1.15 m, forward only,
+# zones passable).  Sees all 93 obstacle faces.  Legs were planned with
+# navigation's hybrid_astar model from 12 starts (each zone centre facing the
+# court centre or along either wall) and between viewpoints: 1079 of 1092 plan
+# within 200k iterations.  26 and 27 (corridor by the right wall, the only
+# poses that see the wall side of the box at (5.25, 5.75)) are hard to plan
+# to; Mission Control skips them if a plan fails.
 viewpoints:
-  - {x: 2.50, y: 4.25, yaw: -0.392699}   # 0: -22.5 deg, sees 7 faces
-  - {x: 3.00, y: 2.50, yaw: 1.570796}   # 1: 90.0 deg, sees 6 faces
-  - {x: 5.75, y: 7.25, yaw: -2.356194}   # 2: -135.0 deg, sees 6 faces
-  - {x: 1.75, y: 0.75, yaw: 1.570796}   # 3: 90.0 deg, sees 5 faces
+  - {x: 3.50, y: 3.25, yaw: 1.178097}   # 0: 67.5 deg, sees 7 faces
+  - {x: 2.50, y: 4.25, yaw: -0.392699}   # 1: -22.5 deg, sees 6 faces
+  - {x: 3.75, y: 8.25, yaw: -1.570796}   # 2: -90.0 deg, sees 6 faces
+  - {x: 2.75, y: 9.00, yaw: -2.356194}   # 3: -135.0 deg, sees 6 faces
   - {x: 4.50, y: 0.75, yaw: 1.178097}   # 4: 67.5 deg, sees 5 faces
-  - {x: 2.00, y: 5.75, yaw: -1.570796}   # 5: -90.0 deg, sees 5 faces
-  - {x: 0.50, y: 6.25, yaw: 0.785398}   # 6: 45.0 deg, sees 5 faces
-  - {x: 2.00, y: 0.50, yaw: 0.785398}   # 7: 45.0 deg, sees 4 faces
-  - {x: 3.25, y: 3.00, yaw: 1.178097}   # 8: 67.5 deg, sees 6 faces
-  - {x: 3.25, y: 3.25, yaw: 2.356194}   # 9: 135.0 deg, sees 4 faces
+  - {x: 3.75, y: 2.75, yaw: 3.141593}   # 5: 180.0 deg, sees 5 faces
+  - {x: 2.75, y: 4.75, yaw: 2.356194}   # 6: 135.0 deg, sees 5 faces
+  - {x: 1.50, y: 6.75, yaw: 0.392699}   # 7: 22.5 deg, sees 5 faces
+  - {x: 2.00, y: 0.50, yaw: 0.785398}   # 8: 45.0 deg, sees 4 faces
+  - {x: 2.75, y: 2.75, yaw: 1.178097}   # 9: 67.5 deg, sees 5 faces
   - {x: 5.00, y: 3.50, yaw: -2.356194}   # 10: -135.0 deg, sees 4 faces
-  - {x: 2.25, y: 6.00, yaw: 0.785398}   # 11: 45.0 deg, sees 4 faces
-  - {x: 5.25, y: 7.00, yaw: -1.570796}   # 12: -90.0 deg, sees 4 faces
-  - {x: 4.75, y: 7.25, yaw: 2.748894}   # 13: 157.5 deg, sees 4 faces
-  - {x: 1.75, y: 6.50, yaw: -0.392699}   # 14: -22.5 deg, sees 3 faces
-  - {x: 2.00, y: 9.00, yaw: -1.963495}   # 15: -112.5 deg, sees 3 faces
-  - {x: 6.00, y: 1.25, yaw: 1.963495}   # 16: 112.5 deg, sees 3 faces
-  - {x: 0.50, y: 5.00, yaw: 0.785398}   # 17: 45.0 deg, sees 2 faces
-  - {x: 5.75, y: 5.00, yaw: 1.963495}   # 18: 112.5 deg, sees 3 faces
-  - {x: 6.00, y: 6.50, yaw: 1.963495}   # 19: 112.5 deg, sees 2 faces
-  - {x: 0.50, y: 7.00, yaw: 0.785398}   # 20: 45.0 deg, sees 2 faces
-  - {x: 2.50, y: 9.00, yaw: -0.785398}   # 21: -45.0 deg, sees 2 faces
-  - {x: 4.00, y: 9.00, yaw: -0.785398}   # 22: -45.0 deg, sees 2 faces
-  - {x: 5.75, y: 6.00, yaw: -2.356194}   # 23: -135.0 deg, sees 1 face
-  - {x: 1.00, y: 6.50, yaw: -1.178097}   # 24: -67.5 deg, sees 1 face
+  - {x: 4.50, y: 5.50, yaw: -0.785398}   # 11: -45.0 deg, sees 5 faces
+  - {x: 2.00, y: 9.00, yaw: -0.392699}   # 12: -22.5 deg, sees 4 faces
+  - {x: 1.00, y: 4.25, yaw: -1.178097}   # 13: -67.5 deg, sees 3 faces
+  - {x: 4.50, y: 4.50, yaw: 1.570796}   # 14: 90.0 deg, sees 4 faces
+  - {x: 0.50, y: 6.00, yaw: 0.785398}   # 15: 45.0 deg, sees 5 faces
+  - {x: 5.75, y: 7.25, yaw: -1.963495}   # 16: -112.5 deg, sees 3 faces
+  - {x: 4.25, y: 9.25, yaw: -2.356194}   # 17: -135.0 deg, sees 5 faces
+  - {x: 1.00, y: 0.75, yaw: 1.570796}   # 18: 90.0 deg, sees 2 faces
+  - {x: 6.00, y: 1.25, yaw: 1.963495}   # 19: 112.5 deg, sees 3 faces
+  - {x: 0.50, y: 7.00, yaw: 0.785398}   # 20: 45.0 deg, sees 3 faces
+  - {x: 0.50, y: 5.00, yaw: 1.178097}   # 21: 67.5 deg, sees 2 faces
+  - {x: 0.50, y: 5.25, yaw: 1.178097}   # 22: 67.5 deg, sees 3 faces
+  - {x: 5.75, y: 8.00, yaw: 2.748894}   # 23: 157.5 deg, sees 1 face
+  - {x: 5.50, y: 8.50, yaw: -1.570796}   # 24: -90.0 deg, sees 1 face
+  - {x: 5.50, y: 8.75, yaw: -1.963495}   # 25: -112.5 deg, sees 1 face
+  - {x: 6.00, y: 6.50, yaw: -1.963495}   # 26: -112.5 deg, sees 2 faces  HARD
+  - {x: 6.00, y: 6.75, yaw: -1.963495}   # 27: -112.5 deg, sees 2 faces  HARD

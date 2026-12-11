@@ -332,8 +332,8 @@ PACKAGE_CONFIG = Path(__file__).resolve().parent.parent / 'config'
 def test_installed_fixed_list_loads_inside_the_court():
     arena = load_arena_config(PACKAGE_CONFIG / 'arena.yaml')
     poses = load_static_viewpoints(PACKAGE_CONFIG / 'viewpoints.yaml', court_size(arena))
-    assert len(poses) == 25
-    assert poses[0] == (2.5, 4.25, pytest.approx(-math.pi / 8, abs=1e-6))
+    assert len(poses) == 28
+    assert poses[0] == (3.5, 3.25, pytest.approx(3 * math.pi / 8, abs=1e-6))
     assert len(set(poses)) == len(poses)
 
 
