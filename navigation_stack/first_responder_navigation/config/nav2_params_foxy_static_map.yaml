@@ -86,7 +86,7 @@ controller_server:
       max_lookahead_dist: 1.2
       lookahead_time: 1.5
       use_velocity_scaled_lookahead_dist: false
-      transform_tolerance: 0.3   # s: waits for localisation's next map->odom (15 Hz); 0.1 aborted a goal on 2026-12-11
+      transform_tolerance: 1.0   # s: localisation's map->odom arrives up to ~0.7 s late on the car (2026-12-11); a late map->odom is still right (ZED odom->base_link is live)
       min_approach_linear_velocity: 0.10            # car_control ignores 0 < |v| < 0.1
       use_approach_linear_velocity_scaling: true
       max_allowed_time_to_collision: 1.0
