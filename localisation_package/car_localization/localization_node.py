@@ -437,8 +437,16 @@ class EKFilterNode(Node):
 
     def _on_initial_pose(self, msg: PoseWithCovarianceStamped):
         p = msg.pose.pose
-        self.filter.reset([p.position.x, p.position.y, quat_to_yaw(p.orientation)])
-        self.get_logger().info('Filter re-initialised from initialpose')
+        # The sender's [x, y, yaw] covariance (Mission Control: how well the car is placed);
+        # init_std when the message carries none (all zeros, e.g. some RViz versions) or a bad one.
+        fallback = np.diag(np.square(self.filter.params['init_std']))
+        cov = initial_cov_from_msg(msg.pose.covariance, fallback)
+        self.filter.reset([p.position.x, p.position.y, quat_to_yaw(p.orientation)], cov)
+        std = np.sqrt(np.diag(cov))
+        self.get_logger().info(
+            f'Filter re-initialised from initialpose: ({p.position.x:.2f}, {p.position.y:.2f}, '
+            f'{math.degrees(quat_to_yaw(p.orientation)):.0f} deg), '
+            f'std ({std[0]:.3f} m, {std[1]:.3f} m, {std[2]:.3f} rad)')
 
     def _on_timer(self):
         now = self.get_clock().now()

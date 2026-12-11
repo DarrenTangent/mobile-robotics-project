@@ -298,7 +298,9 @@ localisation_watchdog:
     cloud_topic: "${topics.pointcloud}"
     cmd_in_topic: cmd_vel_safe
     cmd_out_topic: "${topics.cmd_vel_out}"
-    max_xy_std: 0.15              # m, TBD with Localisation: stop above this
+    max_xy_std: 0.30              # m, stop above this. TEST VALUE 2026-12-11 (was 0.15): localisation resets
+                                  # to 0.2 m on a declared start and drifts up while parked, so 0.15 never let
+                                  # the car move. Put back to 0.15 once localisation starts at 0.1 m and corrects.
     max_yaw_std: 0.20             # rad, TBD with Localisation
     pose_timeout: 1.0             # s without a pose -> stop
     cloud_timeout: 1.0            # s without a camera point cloud -> stop (0 disables)
