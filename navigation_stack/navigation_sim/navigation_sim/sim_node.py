@@ -7,8 +7,11 @@ ZED camera            point cloud (base_link frame, forward 110 deg, 3 m)
 Perception            perception/exit_clue, perception/standee_detections
 Car driver            subscribes to the command topic and moves like a car
 
-It also referees: it counts bumps (sim/bumps) and logs when the whole car is
-inside a zone. Use it only for testing; never launch it with the real car.
+It also referees: it counts bumps (sim/bumps). Zones are passable (2026-12-10): the
+run ends when Mission Control finishes with the whole car inside the zone it took as
+the exit; the referee then says whether that was the right exit. Without Mission
+Control (mock_mission), the run ends when the car stops wholly inside the real exit.
+Use it only for testing; never launch it with the real car.
 
 Integration mode (world_map:=<prior_map.yaml>): the world is a Mapping prior map
 (obstacles from its occupied cells, standees placed on them), and /map and
@@ -29,7 +32,7 @@ from std_msgs.msg import Header, UInt32
 from tf2_ros import StaticTransformBroadcaster, TransformBroadcaster
 from visualization_msgs.msg import Marker, MarkerArray
 
-from first_responder_interfaces.msg import ExitClue, StandeeDetection
+from first_responder_interfaces.msg import ExitClue, MissionStatus, StandeeDetection
 
 from .map_world import arena_from_map, load_map_yaml, start_pose_in
 from .sim_core import (COLOURS, CarState, CloudModel, Vehicle, collides, generate_arena, in_view, occupancy,
@@ -100,6 +103,7 @@ class SimWorld(Node):
         self.cmd, self.cmd_time = (0.0, 0.0), None
         self.bumps, self.touching, self.finished = 0, False, None
         self.seen_star = False
+        self.mission_seen = False   # Mission Control's status seen: it decides when the run ends
 
         latched = QoSProfile(depth=1, reliability=ReliabilityPolicy.RELIABLE,
                              durability=DurabilityPolicy.TRANSIENT_LOCAL)
@@ -118,6 +122,10 @@ class SimWorld(Node):
         self.tf = TransformBroadcaster(self)
         self.static_tf = StaticTransformBroadcaster(self)
         self.create_subscription(Twist, p["cmd_topic"], self._on_cmd, 10)
+        status_qos = QoSProfile(depth=1, reliability=ReliabilityPolicy.RELIABLE,
+                                durability=DurabilityPolicy.TRANSIENT_LOCAL)
+        self.create_subscription(MissionStatus, "mission/status", self._on_status, status_qos)
+        self.zones_visited = set()
 
         self._publish_static()
         self.create_timer(1.0 / p["physics_rate"], self._physics)
@@ -269,13 +277,36 @@ class SimWorld(Node):
         self.odom_pub.publish(o)
 
     def _referee(self):
-        if self.finished or abs(self.state.v) > 0.01:
+        """Zones are passable; note the first time the whole car is in another zone. Without
+        Mission Control, a stop wholly inside the real exit ends the run."""
+        if self.finished:
             return
         for colour, zone in self.arena.zones.items():
-            if colour != self.arena.start_zone and whole_car_in(zone, self.car, self.state.pose):
-                self.finished = colour
-                verdict = "CORRECT exit" if colour == self.arena.exit_colour else "WRONG zone"
-                self.get_logger().info(f"RUN ENDS: whole car inside {colour} ({verdict}), bumps={self.bumps}")
+            if colour != self.arena.start_zone and colour not in self.zones_visited \
+                    and whole_car_in(zone, self.car, self.state.pose):
+                self.zones_visited.add(colour)
+                if colour != self.arena.exit_colour:
+                    self.get_logger().info(f"car wholly inside the {colour} zone (passing through: allowed)")
+        if abs(self.state.v) <= 0.01 and not self.mission_seen \
+                and whole_car_in(self.arena.zones[self.arena.exit_colour], self.car, self.state.pose):
+            self.finished = self.arena.exit_colour
+            self.get_logger().info(f"RUN ENDS: whole car inside {self.finished} (CORRECT exit), bumps={self.bumps}")
+
+    def _on_status(self, msg):
+        """Mission Control ends the run when it judges the whole car inside its exit."""
+        self.mission_seen = True
+        if self.finished or msg.state != MissionStatus.FINISHED:
+            return
+        chosen = next((c for c, v in CLUE.items() if v == msg.exit_color), None)
+        inside = [c for c, z in self.arena.zones.items() if whole_car_in(z, self.car, self.state.pose)]
+        self.finished = chosen or "none"
+        if chosen and chosen in inside:
+            verdict = "CORRECT exit" if chosen == self.arena.exit_colour else f"WRONG exit (the real exit is {self.arena.exit_colour})"
+            self.get_logger().info(f"RUN ENDS: Mission Control finished ({msg.outcome}) with the whole car inside "
+                                   f"{chosen} ({verdict}), bumps={self.bumps}")
+        else:
+            self.get_logger().info(f"RUN ENDS: Mission Control finished ({msg.outcome}) but the car is NOT wholly "
+                                   f"inside {chosen or 'any exit'} (inside: {inside or 'no zone'}), bumps={self.bumps}")
 
 
 def main(args=None):

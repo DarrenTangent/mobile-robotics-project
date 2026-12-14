@@ -27,7 +27,7 @@ from pathlib import Path
 import time
 
 from mapping_package.config import load_arena_config
-from mapping_package.viewpoints import court_size
+from mapping_package.viewpoints import court_size, load_static_viewpoints
 import numpy as np
 import pytest
 
@@ -40,6 +40,7 @@ from rclpy.qos import QoSDurabilityPolicy, QoSProfile, QoSReliabilityPolicy  # n
 PACKAGE = Path(__file__).resolve().parent.parent
 MAPPING_YAML = PACKAGE / 'config' / 'mapping.yaml'
 ARENA_YAML = PACKAGE / 'config' / 'arena.yaml'
+VIEWPOINTS_YAML = PACKAGE / 'config' / 'viewpoints.yaml'
 NODE_SCRIPT = PACKAGE / 'scripts' / 'viewpoint_node.py'
 TEST_DOMAIN = '88'
 RES = 0.05
@@ -78,7 +79,7 @@ def test_viewpoints_follow_the_contract(monkeypatch):
     monkeypatch.setenv('ROS_LOCALHOST_ONLY', '1')
     module = _load_node_module()
     rclpy.init(args=['--ros-args', '-p', f'mapping_config:={MAPPING_YAML}',
-                     '-p', f'arena_config:={ARENA_YAML}'])
+                     '-p', f'arena_config:={ARENA_YAML}', '-p', 'viewpoints_file:='])
     node = module.ViewpointNode()
     peer = rclpy.create_node('viewpoint_contract_peer')
     executor = SingleThreadedExecutor()
@@ -114,6 +115,52 @@ def test_viewpoints_follow_the_contract(monkeypatch):
         map_pub.publish(_map_msg(court, with_box=False))
         assert spin_until(lambda: len(received) >= 2)
         assert len(received[-1].poses) == 0
+    finally:
+        executor.shutdown()
+        peer.destroy_node()
+        node.destroy_node()
+        rclpy.shutdown()
+
+
+def test_fixed_list_is_published_once_and_ignores_map(monkeypatch):
+    monkeypatch.setenv('ROS_DOMAIN_ID', TEST_DOMAIN)
+    monkeypatch.setenv('ROS_LOCALHOST_ONLY', '1')
+    module = _load_node_module()
+    rclpy.init(args=['--ros-args', '-p', f'mapping_config:={MAPPING_YAML}',
+                     '-p', f'arena_config:={ARENA_YAML}',
+                     '-p', f'viewpoints_file:={VIEWPOINTS_YAML}'])
+    node = module.ViewpointNode()
+    peer = rclpy.create_node('viewpoint_contract_peer')
+    executor = SingleThreadedExecutor()
+    executor.add_node(node)
+    executor.add_node(peer)
+    latched = QoSProfile(depth=1, reliability=QoSReliabilityPolicy.RELIABLE,
+                         durability=QoSDurabilityPolicy.TRANSIENT_LOCAL)
+    received = []
+    map_pub = peer.create_publisher(OccupancyGrid, '/map', latched)
+    peer.create_subscription(PoseArray, 'exploration/viewpoints', received.append, latched)
+
+    def spin_until(done, timeout=10.0):
+        end = time.monotonic() + timeout
+        while not done() and time.monotonic() < end:
+            executor.spin_once(timeout_sec=0.05)
+        return done()
+
+    try:
+        expected = load_static_viewpoints(VIEWPOINTS_YAML)
+        assert spin_until(lambda: len(received) >= 1)
+        got = received[-1]
+        assert got.header.frame_id == 'map'
+        assert len(got.poses) == len(expected)
+        for pose, (x, y, yaw) in zip(got.poses, expected):
+            assert math.isclose(pose.position.x, x) and math.isclose(pose.position.y, y)
+            assert math.isclose(2.0 * math.atan2(pose.orientation.z, pose.orientation.w), yaw,
+                                abs_tol=1e-9) or math.isclose(abs(yaw), math.pi)
+        # A changed /map does not change the list.
+        court = court_size(load_arena_config(ARENA_YAML))
+        map_pub.publish(_map_msg(court, with_box=False))
+        spin_until(lambda: len(received) >= 2, timeout=1.0)
+        assert len(received) == 1
     finally:
         executor.shutdown()
         peer.destroy_node()

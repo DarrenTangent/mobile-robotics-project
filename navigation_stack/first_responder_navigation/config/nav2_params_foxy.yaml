@@ -53,7 +53,7 @@ bt_navigator:
 controller_server:
   ros__parameters:
     use_sim_time: false
-    controller_frequency: 20.0
+    controller_frequency: 10.0  # CPU (2026-12-11: Jetson saturated)
     min_x_velocity_threshold: 0.001
     min_y_velocity_threshold: 0.5
     min_theta_velocity_threshold: 0.001
@@ -75,12 +75,14 @@ controller_server:
     FollowPath:
       plugin: "nav2_regulated_pure_pursuit_controller::RegulatedPurePursuitController"
       desired_linear_vel: "${speeds.max_linear_vel}"
-      lookahead_dist: 0.6
-      min_lookahead_dist: 0.4
-      max_lookahead_dist: 1.0
+      # 0.8 (was 0.6): with 0.6 m the controller asked for turns down to 0.33 m radius (the
+      # car can do 0.9 m), ran wide and ended nose-on to obstacles (integration test).
+      lookahead_dist: 0.8
+      min_lookahead_dist: 0.6
+      max_lookahead_dist: 1.2
       lookahead_time: 1.5
       use_velocity_scaled_lookahead_dist: false
-      transform_tolerance: 0.1
+      transform_tolerance: 1.0   # s: localisation's map->odom arrives up to ~0.7 s late on the car (2026-12-11); a late map->odom is still right (ZED odom->base_link is live)
       min_approach_linear_velocity: 0.10            # car_control ignores 0 < |v| < 0.1
       use_approach_linear_velocity_scaling: true
       max_allowed_time_to_collision: 1.0
@@ -99,7 +101,7 @@ controller_server:
 planner_server:
   ros__parameters:
     use_sim_time: false
-    expected_planner_frequency: 1.0
+    expected_planner_frequency: 0.5  # CPU (2026-12-11: Jetson saturated)
     planner_plugins: ["GridBased"]
     GridBased:
       plugin: "smac_planner/SmacPlanner"            # Foxy's SE2 (hybrid) Smac planner
@@ -117,7 +119,10 @@ planner_server:
       change_penalty: 0.1
       cost_penalty: 2.0
       reverse_penalty: 2.0                          # unused with DUBIN
-      smooth_path: true
+      # OFF: Foxy's Smac smoother (Ceres) segfaulted the planner_server in the integration test
+      # (2026-12-10, after repeated 'Ceres could not find a usable solution'). The DUBIN path
+      # already respects the turning radius; smoothing only polished it.
+      smooth_path: false
 
 recoveries_server:
   ros__parameters:
@@ -141,16 +146,19 @@ global_costmap:
       use_sim_time: false
       global_frame: "${frames.map}"
       robot_base_frame: "${frames.base_link}"
-      update_frequency: 2.0
-      publish_frequency: 2.0
+      update_frequency: 1.0  # CPU (2026-12-11: Jetson saturated)
+      publish_frequency: 0.5  # CPU (2026-12-11: Jetson saturated)
       resolution: 0.05
       footprint: "${derived.footprint}"
       footprint_padding: "${vehicle.footprint_padding}"
       track_unknown_space: true                     # unknown stays unknown (checked)
-      always_send_full_costmap: true
+      always_send_full_costmap: false  # CPU (2026-12-11: Jetson saturated)
       lethal_cost_threshold: 65                     # costmap-level in Foxy
       use_maximum: true                             # keep-out layer adds to the map, never clears it
-      plugins: ["static_layer", "keepout_layer", "inflation_layer"]
+      # obstacle_layer: what the camera sees goes into the PLANNER's costmap too. Without it the
+      # planner routed straight through standees (never in the premap) every replan; the stop box
+      # then stopped the car 40+ times a run and goals failed (integration test, 2026-12-11).
+      plugins: ["static_layer", "keepout_layer", "obstacle_layer", "inflation_layer"]
       static_layer:
         plugin: "nav2_costmap_2d::StaticLayer"
         map_topic: "${topics.map}"
@@ -159,6 +167,20 @@ global_costmap:
         plugin: "nav2_costmap_2d::StaticLayer"
         map_topic: "${derived.mask_topic}"          # keepout_mask, drawn on the /map grid
         map_subscribe_transient_local: true
+      obstacle_layer:
+        plugin: "nav2_costmap_2d::ObstacleLayer"
+        enabled: true
+        footprint_clearing_enabled: true
+        observation_sources: pointcloud
+        pointcloud:
+          topic: "${topics.pointcloud}"
+          data_type: "PointCloud2"
+          marking: true
+          clearing: true                            # cleared again when seen empty (standee moved)
+          min_obstacle_height: 0.05                 # same as the local costmap
+          max_obstacle_height: 1.5
+          obstacle_range: 2.5
+          raytrace_range: 3.0
       inflation_layer:
         plugin: "nav2_costmap_2d::InflationLayer"
         inflation_radius: 0.55
@@ -171,14 +193,14 @@ local_costmap:
       global_frame: "${frames.odom}"
       robot_base_frame: "${frames.base_link}"
       update_frequency: 5.0
-      publish_frequency: 2.0
+      publish_frequency: 1.0  # CPU (2026-12-11: Jetson saturated)
       rolling_window: true
       width: 3
       height: 3
       resolution: 0.05
       footprint: "${derived.footprint}"
       footprint_padding: 0.0                        # BackUp/RPP refuse only on real contact; planning keeps the padding
-      always_send_full_costmap: true
+      always_send_full_costmap: false  # CPU (2026-12-11: Jetson saturated)
       plugins: ["static_layer", "voxel_layer", "inflation_layer"]
       static_layer:                                 # /map: lets BackUp see known obstacles behind the car
         plugin: "nav2_costmap_2d::StaticLayer"

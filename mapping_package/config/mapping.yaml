@@ -14,7 +14,7 @@ robot:
   clearance_margin_m: 0.10 # extra gap kept between the car and obstacles when choosing viewpoints
   camera_height_m: 0.135   # camera lens height above the floor, measured on the car
   # The camera is tilted up about 11.5 deg (ZED odom pitch at start). The premap builder removes roll and pitch using TF, which needs the ZED odom to be gravity aligned (unverified).
-  camera_x_m: 0.0          # [CHECK] camera position forward of base_link origin
+  camera_x_m: 0.27         # camera forward of base_link (rear axle), measured 2026-12-11 (scripts/start_robot.sh CAMERA_X)
   camera_y_m: 0.0          # [CHECK] camera position left of base_link origin
 
 # ----------------------------------------------------------------- grid
@@ -97,6 +97,7 @@ candidates:
   spacing_m: 0.25          # distance between candidate viewpoint positions
   n_headings: 16           # headings tried at each position
   face_length_m: 0.30      # obstacle outlines are cut into faces about this long
+  wall_face_length_m: 0.30 # the court walls are cut into faces about this long, which the viewpoints must see too; 0 leaves the walls out
   max_blind_fraction: 0.20 # error if more than this fraction of faces cannot be seen from anywhere
   replan_shift_m: 0.15     # [TUNE] viewpoint_node replans only when an obstacle appears, goes, or moves or resizes by more than this
 

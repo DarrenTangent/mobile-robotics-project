@@ -19,6 +19,20 @@ from car_localization.core.sensor_model import LandmarkObservation, LandmarkSens
 def quat_to_yaw(q):
     return math.atan2(2.0 * (q.w * q.z + q.x * q.y), 1.0 - 2.0 * (q.y * q.y + q.z * q.z))
 
+
+def initial_cov_from_msg(cov36, fallback):
+    """The [x, y, yaw] block of a PoseWithCovarianceStamped's 6x6 covariance, or `fallback`
+    when the message carries none (all zeros) or an unusable one."""
+    try:
+        c = np.array(cov36, dtype=float).reshape(6, 6)
+    except ValueError:
+        return np.array(fallback, dtype=float)
+    P = c[np.ix_([0, 1, 5], [0, 1, 5])]
+    P = 0.5 * (P + P.T)
+    if not np.all(np.isfinite(P)) or np.any(np.linalg.eigvalsh(P) <= 0.0):
+        return np.array(fallback, dtype=float)
+    return P
+
 # ======================================================================
 # Core filter
 # ======================================================================
@@ -422,8 +436,16 @@ class EKFilterNode(Node):
 
     def _on_initial_pose(self, msg: PoseWithCovarianceStamped):
         p = msg.pose.pose
-        self.filter.reset([p.position.x, p.position.y, quat_to_yaw(p.orientation)])
-        self.get_logger().info('Filter re-initialised from initialpose')
+        # The sender's [x, y, yaw] covariance (Mission Control: how well the car is placed);
+        # init_std when the message carries none (all zeros, e.g. some RViz versions) or a bad one.
+        fallback = np.diag(np.square(self.filter.params['init_std']))
+        cov = initial_cov_from_msg(msg.pose.covariance, fallback)
+        self.filter.reset([p.position.x, p.position.y, quat_to_yaw(p.orientation)], cov)
+        std = np.sqrt(np.diag(cov))
+        self.get_logger().info(
+            f'Filter re-initialised from initialpose: ({p.position.x:.2f}, {p.position.y:.2f}, '
+            f'{math.degrees(quat_to_yaw(p.orientation)):.0f} deg), '
+            f'std ({std[0]:.3f} m, {std[1]:.3f} m, {std[2]:.3f} rad)')
 
     def _on_timer(self):
         now = self.get_clock().now()

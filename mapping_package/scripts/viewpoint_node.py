@@ -14,31 +14,37 @@
 # limitations under the License.
 
 """
-Run node: publish the viewpoints that together see every obstacle face on ``/map``.
+Run node: publish the viewpoints the Mission Controller drives to.
 
-Each new ``/map`` is queued; at most ``ros.update_rate_hz`` times a second
-the newest queued map is checked.  ``live_map`` republishes ``/map`` as it
-refits boxes, so a map is only replanned when its obstacles changed: one
+**Fixed list (default).**  ``viewpoints_file`` (default the installed
+``config/viewpoints.yaml``) is read once at startup and published once on
+``exploration/viewpoints``; the list never changes during the run, even
+when ``live_map`` updates ``/map``.  The node does not subscribe to
+``/map`` in this mode.  A bad file stops the node with an error.
+
+**Planned from /map** (``viewpoints_file:=''``).  Each new ``/map`` is
+queued; at most ``ros.update_rate_hz`` times a second the newest queued map
+is checked.  A map is only replanned when its obstacles changed: one
 appeared or went, or one moved or resized by more than
 ``candidates.replan_shift_m`` since the last plan.  A replan keeps every
-earlier pose that still sees a face, so only the poses that must change do,
-and the result is published only when the set of poses changed (unchanged
-poses stay bit-identical, so the Mission Controller can tell which it
-already visited).  A map with no obstacles publishes an empty array, which clears the
-set.  When planning fails (``CoverageError``: too many faces seen from
-nowhere), the error is logged and the last published set stays.
+earlier pose that still sees a face, and the result is published only when
+the set of poses changed.  A map with no obstacles publishes an empty
+array, which clears the set.  When planning fails (``CoverageError``), the
+error is logged and the last published set stays.
 
 Subscribes
     ``/map`` (nav_msgs/OccupancyGrid, reliable, transient local, depth 1),
-    in ``ros.map_frame``: 100 occupied, 0 free, -1 unknown.
+    in ``ros.map_frame``, only when planning from /map.
 Publishes
     ``exploration/viewpoints`` (geometry_msgs/PoseArray, reliable, transient
     local, depth 1), in ``ros.map_frame``.  Each pose is a stopping position
     of ``base_link`` and the camera heading as a yaw quaternion; the array
     is the full snapshot.
 ROS parameters
-    ``mapping_config``: mapping.yaml (default: the installed one).
-    ``arena_config``:   arena.yaml (default: the installed one).
+    ``viewpoints_file``: fixed list (default: the installed viewpoints.yaml);
+                         empty plans from /map instead.
+    ``mapping_config``:  mapping.yaml (default: the installed one).
+    ``arena_config``:    arena.yaml (default: the installed one).
 """
 
 from __future__ import annotations
@@ -54,7 +60,8 @@ from mapping_package.config import load_arena_config, load_mapping_config
 from mapping_package.errors import MappingError
 from mapping_package.geometry import quaternion_from_yaw
 from mapping_package.viewpoints import (
-    court_size, find_obstacles, MapGrid, obstacles_changed, plan_for_arena)
+    court_size, find_obstacles, load_static_viewpoints, MapGrid, obstacles_changed,
+    plan_for_arena)
 from nav_msgs.msg import OccupancyGrid
 import numpy as np
 import rclpy
@@ -73,15 +80,17 @@ def _default_config(name: str) -> str:
 
 
 class ViewpointNode(Node):
-    """Plans viewpoints from /map and publishes them on exploration/viewpoints."""
+    """Publishes the fixed viewpoint list, or plans from /map, on exploration/viewpoints."""
 
     def __init__(self) -> None:
-        """Load the configs and set up ROS; planning starts when /map arrives."""
+        """Load the configs and set up ROS; publish the fixed list, or wait for /map."""
         super().__init__('viewpoints')
         mapping_path = self.declare_parameter(
             'mapping_config', _default_config('mapping.yaml')).value
         arena_path = self.declare_parameter(
             'arena_config', _default_config('arena.yaml')).value
+        static_path = self.declare_parameter(
+            'viewpoints_file', _default_config('viewpoints.yaml')).value
         self._config = load_mapping_config(mapping_path)
         self._arena = load_arena_config(arena_path)
         self._ros = self._config.ros
@@ -97,6 +106,16 @@ class ViewpointNode(Node):
             depth=1, reliability=QoSReliabilityPolicy.RELIABLE,
             durability=QoSDurabilityPolicy.TRANSIENT_LOCAL)
         self._pub = self.create_publisher(PoseArray, VIEWPOINTS_TOPIC, latched)
+        self._static = bool(static_path)
+        if self._static:
+            poses = load_static_viewpoints(static_path, court_size(self._arena))
+            self._publish(poses)
+            self._last_summary = f'{len(poses)} fixed viewpoints from {static_path}'
+            self.create_timer(self._ros.status_period_s, self._log_status)
+            self.get_logger().info(
+                f'published {self._last_summary} on {VIEWPOINTS_TOPIC} in '
+                f'{self._ros.map_frame}; they stay fixed for the run (/map is not used)')
+            return
         self.create_subscription(OccupancyGrid, '/map', self._on_map, latched)
         self.create_timer(1.0 / self._ros.update_rate_hz, self._plan)
         self.create_timer(self._ros.status_period_s, self._log_status)
@@ -167,6 +186,9 @@ class ViewpointNode(Node):
         self._published = poses
 
     def _log_status(self) -> None:
+        if self._static:
+            self.get_logger().info(f'fixed list: {self._last_summary}')
+            return
         if self._maps == 0:
             self.get_logger().info('waiting for /map (is live_map running?)')
             return

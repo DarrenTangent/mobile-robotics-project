@@ -1,0 +1,140 @@
+{
+  "units": "cm",
+  "frame": "origin red corner; +x along 638 cm edge to yellow; +y along 972 cm edge to green",
+  "court": {
+    "x_cm": 638,
+    "y_cm": 972
+  },
+  "zones": [
+    {
+      "colour": "red",
+      "x_min_cm": 0,
+      "y_min_cm": 0,
+      "x_max_cm": 76,
+      "y_max_cm": 107
+    },
+    {
+      "colour": "yellow",
+      "x_min_cm": 562,
+      "y_min_cm": 0,
+      "x_max_cm": 638,
+      "y_max_cm": 107
+    },
+    {
+      "colour": "green",
+      "x_min_cm": 0,
+      "y_min_cm": 865,
+      "x_max_cm": 76,
+      "y_max_cm": 972
+    },
+    {
+      "colour": "blue",
+      "x_min_cm": 562,
+      "y_min_cm": 865,
+      "x_max_cm": 638,
+      "y_max_cm": 972
+    }
+  ],
+  "obstacles": [
+    {
+      "id": 1,
+      "label": "box_1",
+      "shape": "box",
+      "x_cm": 600,
+      "y_cm": 380,
+      "width_x_cm": 75,
+      "depth_y_cm": 75,
+      "rotation_deg": 0
+    },
+    {
+      "id": 2,
+      "label": "box_2",
+      "shape": "box",
+      "x_cm": 360,
+      "y_cm": 185,
+      "width_x_cm": 50,
+      "depth_y_cm": 50,
+      "rotation_deg": 0
+    },
+    {
+      "id": 5,
+      "label": "box_5",
+      "shape": "box",
+      "x_cm": 485,
+      "y_cm": 775,
+      "width_x_cm": 100,
+      "depth_y_cm": 100,
+      "rotation_deg": 30
+    },
+    {
+      "id": 7,
+      "label": "box_7",
+      "shape": "box",
+      "x_cm": 150,
+      "y_cm": 785,
+      "width_x_cm": 50,
+      "depth_y_cm": 50,
+      "rotation_deg": 0
+    },
+    {
+      "id": 8,
+      "label": "box_8",
+      "shape": "box",
+      "x_cm": 165,
+      "y_cm": 270,
+      "width_x_cm": 50,
+      "depth_y_cm": 100,
+      "rotation_deg": -45
+    },
+    {
+      "id": 9,
+      "label": "box_9",
+      "shape": "box",
+      "x_cm": 130,
+      "y_cm": 600,
+      "width_x_cm": 50,
+      "depth_y_cm": 50,
+      "rotation_deg": 0
+    },
+    {
+      "id": 10,
+      "label": "box_10",
+      "shape": "box",
+      "x_cm": 360,
+      "y_cm": 550,
+      "width_x_cm": 50,
+      "depth_y_cm": 150,
+      "rotation_deg": 35
+    },
+    {
+      "id": 11,
+      "label": "box_11",
+      "shape": "box",
+      "x_cm": 525,
+      "y_cm": 575,
+      "width_x_cm": 50,
+      "depth_y_cm": 50,
+      "rotation_deg": 0
+    },
+    {
+      "id": 12,
+      "label": "box_12",
+      "shape": "box",
+      "x_cm": 485,
+      "y_cm": 255,
+      "width_x_cm": 50,
+      "depth_y_cm": 50,
+      "rotation_deg": 0
+    },
+    {
+      "id": 14,
+      "label": "box_14",
+      "shape": "box",
+      "x_cm": 305,
+      "y_cm": 805,
+      "width_x_cm": 50,
+      "depth_y_cm": 50,
+      "rotation_deg": 0
+    }
+  ]
+}

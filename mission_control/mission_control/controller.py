@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from math import isfinite
+from math import atan2, cos, degrees, hypot, isfinite, pi, sin
 from time import monotonic
 from typing import Any, List, Optional, Tuple
 
@@ -14,6 +14,7 @@ from nav2_msgs.action import NavigateToPose
 from rclpy.action import ActionClient
 from rclpy.node import Node
 from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy
+from rcl_interfaces.msg import SetParametersResult
 from rclpy.task import Future
 from std_msgs.msg import Bool
 from std_srvs.srv import Trigger
@@ -24,12 +25,19 @@ from .state import (
     Dwelling, Estimating, Kind, Navigating, Outcome, Phase, Premapping, Requests, Stopped,
     Stopping, WaitingForStart, describe, lifecycle_state,
 )
-from .zones import ZONE_NAMES, load_zones, zone_containing
+from .zones import ZONE_NAMES, footprint_inside, load_zones, map_pose, parse_start, zone_containing
 
 TICK_SECONDS = 0.05
 STATUS_SECONDS = 0.5  # heartbeat, so a silent controller is distinguishable from a quiet one
+# Standard deviations sent with the declared start on initialpose: the car is placed by hand.
+START_XY_STD = 0.1   # m
+START_YAW_STD = 0.1  # rad
+START_PARAMETERS = ("start_zone", "start_heading_deg")
 ESTIMATE_TIMEOUT_SECONDS = 1.0
 RETRY_SECONDS = 0.25  # back-off after a round of estimates finds no usable goal
+# Heuristic pre-filter (2026-12-11, the Jetson was CPU-saturated): only the nearest viewpoints get
+# a travel-time estimate, each of which runs a path search in navigation's cost service.
+TURN_WEIGHT_M = 0.5  # metres of straight line one radian of turning is worth (about the turning radius)
 PREMAP_START_TIMEOUT_SECONDS = 5.0
 PREMAP_STOP_TIMEOUT_SECONDS = 30.0  # mapping saves the recorded grid before answering
 GOAL_STATUS_NAMES = {
@@ -61,6 +69,26 @@ def fastest(requests: Requests) -> Optional[Tuple[float, PoseStamped]]:
         if (seconds := travel_seconds(future)) is not None
     ]
     return min(reachable, key=lambda candidate: candidate[0]) if reachable else None
+
+
+def pose_yaw(pose: PoseStamped) -> float:
+    q = pose.pose.orientation
+    return atan2(2.0 * (q.w * q.z + q.x * q.y), 1.0 - 2.0 * (q.y * q.y + q.z * q.z))
+
+
+def nearest_goals(start: PoseStamped, goals: List[PoseStamped], limit: int) -> List[PoseStamped]:
+    """The ``limit`` goals cheapest to reach by a straight-line heuristic: distance plus
+    TURN_WEIGHT_M per radian the car must turn to face the goal. limit <= 0 keeps them all."""
+    if limit <= 0 or len(goals) <= limit:
+        return list(goals)
+    x0, y0, yaw0 = start.pose.position.x, start.pose.position.y, pose_yaw(start)
+
+    def cost(goal: PoseStamped) -> float:
+        dx, dy = goal.pose.position.x - x0, goal.pose.position.y - y0
+        turn = abs((atan2(dy, dx) - yaw0 + pi) % (2.0 * pi) - pi) if dx or dy else 0.0
+        return hypot(dx, dy) + TURN_WEIGHT_M * turn
+
+    return sorted(goals, key=cost)[:limit]
 
 
 def xy(pose: PoseStamped) -> str:
@@ -96,7 +124,16 @@ class MissionController(Node):
         super().__init__("mission_controller", **kwargs)
         self.zone_bounds, self.exit_goals = load_zones(self)
         self.scan_seconds = self.declare_parameter("scan_seconds", 0.5).value
+        # Travel times are estimated only for this many viewpoints per round, the nearest by a
+        # straight-line heuristic (nearest_goals); 0 estimates them all.
+        self.max_estimated_viewpoints = int(
+            self.declare_parameter("max_estimated_viewpoints", 10).value
+        )
         self.pose_timeout = self.declare_parameter("pose_timeout_seconds", 1.0).value
+        # On the real car the start must be declared: localization only knows where the car
+        # started from the declaration, so a zone inferred from its pose can be wrong.
+        # Simulations, whose pose is true, turn this off.
+        self.require_declared_start = self.declare_parameter("require_declared_start", True).value
         self.exit_policy = load_exit_policy(self)
         # Expected chance a found standee scores its class and its position points; the
         # flat search gain multiplies the unfound standees by this report's value.
@@ -106,6 +143,24 @@ class MissionController(Node):
         )
         # Detections closer than this to a known standee count as the same standee.
         self.standee_match_radius = self.declare_parameter("standee_match_radius", 0.75).value
+        # Exit by footprint (the real sheets, 0.76 x 1.07 m): the exit counts once the WHOLE car
+        # is inside the exit zone, whatever Nav2's goal tolerance says; if Nav2 stops with part
+        # of the car outside, the goal is sent again slightly deeper. Off by default (the
+        # shared zone file switches it on); then Nav2's result decides, as before.
+        self.exit_by_footprint = bool(self.declare_parameter("exit_require_containment", False).value)
+        self.car = tuple(self.declare_parameter(name, default).value for name, default in (
+            ("car_length", 0.40), ("car_width", 0.30), ("car_base_link_to_center", 0.085)))
+        self.exit_margin = self.declare_parameter("exit_containment_margin", 0.0).value
+        self.exit_retries = int(self.declare_parameter("exit_retries", 2).value)
+        self.exit_goal: Optional[PoseStamped] = None
+        self.exit_attempts = 0
+        # Foxy's bt_navigator can crash on the goal right after one that failed at once
+        # ("send_goal failed", seen in the integration test). After a goal fails within
+        # quick_failure_seconds, wait quick_failure_pause before the next goal, so the
+        # navigation stack (respawned if it crashed) is ready. 0 = off (the default).
+        self.quick_failure_pause = float(self.declare_parameter("quick_failure_pause", 0.0).value)
+        self.quick_failure_seconds = float(self.declare_parameter("quick_failure_seconds", 0.5).value)
+        self.goal_sent_at: Optional[float] = None
 
         self.run_id = 1
         self._phase: Phase = WaitingForStart()
@@ -114,6 +169,8 @@ class MissionController(Node):
         self.goal_outstanding = False
         self.clue_epoch_ns = 0  # perception results captured before this belong to an old run
         self.start_zone: Optional[int] = None
+        # (zone, heading in rad) declared by the operator; None: the zone follows the pose.
+        self.declared_start: Optional[Tuple[int, float]] = None
         self.pose: Optional[PoseStamped] = None
         self.pose_received_at: Optional[float] = None
         self.viewpoints: List[PoseStamped] = []
@@ -126,6 +183,10 @@ class MissionController(Node):
         self.status = self.create_publisher(MissionStatus, "mission/status", STATUS_QOS)
         # car_control lets the gamepad drive only while this stays fresh and true.
         self.manual_control = self.create_publisher(Bool, "mission/manual_control", 1)
+        # The declared start: resets localization, and is kept for the dashboard
+        # (an empty frame_id means no declared start).
+        self.initial_pose = self.create_publisher(PoseWithCovarianceStamped, "initialpose", 1)
+        self.start_pose = self.create_publisher(PoseStamped, "mission/start_pose", STATUS_QOS)
         viewpoints_qos = QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL)
         self.create_subscription(
             PoseWithCovarianceStamped, "localization/pose", self.on_pose, 10
@@ -151,6 +212,17 @@ class MissionController(Node):
         self.create_service(Trigger, "mission/premap_stop", self.service(self.premap_stop))
         self.create_timer(TICK_SECONDS, self.tick)
         self.create_timer(STATUS_SECONDS, self.publish_status)
+        # The operator declares the start (dashboard or `ros2 param set`). Declared before the
+        # callback is added, so a value given at launch goes through declare_start below.
+        start_zone = self.declare_parameter("start_zone", "").value
+        start_heading = self.declare_parameter("start_heading_deg", 0.0).value
+        self.add_on_set_parameters_callback(self.on_set_parameters)
+        if start_zone:
+            success, message = self.declare_start(start_zone, start_heading)
+            if not success:
+                self.get_logger().error(f"Start from the launch parameters: {message}")
+        else:
+            self.publish_start_pose()
         self.publish_status()
 
     @property
@@ -212,6 +284,8 @@ class MissionController(Node):
             return "Zone bounds are not configured"
         if not self.pose_ready(monotonic()):
             return "No fresh pose in the map frame"
+        if self.require_declared_start and self.declared_start is None:
+            return "Declare the start zone and heading first"
         if self.start_zone is None:
             return "The car is not inside exactly one start zone"
         if not self.navigation.server_is_ready():
@@ -245,8 +319,14 @@ class MissionController(Node):
         self.reported_targets = None
         self.observed_clues = []
         self.exit_color = None
+        self.exit_goal = None
+        self.exit_attempts = 0
         self.phase = WaitingForStart()
-        if self.pose is not None:
+        if self.declared_start is not None:
+            # A restart puts the car back in its start zone: the same declared start.
+            self.start_zone = self.declared_start[0]
+            self.publish_start_pose(reset_localization=True)
+        elif self.pose is not None:
             self.update_start_zone()
         return True, f"Run {self.run_id} is ready"
 
@@ -331,11 +411,23 @@ class MissionController(Node):
             return
         self.pose = PoseStamped(header=message.header, pose=message.pose.pose)
         self.pose_received_at = monotonic()
+        if self.exit_by_footprint and self.car_in_exit_zone() and isinstance(self.phase, Navigating) \
+                and self.phase.kind == "exit" and self.goal_outstanding:
+            # Inside already: stop here rather than wait for Nav2's tolerance.
+            self.get_logger().info(f"Whole car inside the {ZONE_NAMES[self.exit_color]} exit zone")
+            self.goal_outstanding = False
+            if self.phase.handle is not None:
+                self.phase.handle.cancel_goal_async()
+            self.phase = Done("exit_goal_reached")
+            self.get_logger().info(f"Navigation outcome: {self.phase.outcome}")
         if self.state == READY:
             self.update_start_zone()
 
     def update_start_zone(self) -> None:
-        """Track the zone under the car until a run starts; the run keeps that zone."""
+        """Track the zone under the car until a run starts; the run keeps that zone.
+        A declared start fixes the zone instead."""
+        if self.declared_start is not None:
+            return
         zone = zone_containing(self.zone_bounds, self.pose.pose.position)
         if zone == self.start_zone:
             return
@@ -345,6 +437,70 @@ class MissionController(Node):
         else:
             self.get_logger().info(f"Start zone inferred: {ZONE_NAMES[zone]}")
         self.publish_status()
+
+    # The declared start
+
+    def on_set_parameters(self, parameters) -> SetParametersResult:
+        changes = {p.name: p.value for p in parameters if p.name in START_PARAMETERS}
+        if not changes:
+            return SetParametersResult(successful=True)
+        zone = changes.get("start_zone", self.get_parameter("start_zone").value)
+        heading = changes.get("start_heading_deg", self.get_parameter("start_heading_deg").value)
+        success, message = self.declare_start(zone, heading)
+        # Separate call sites: Foxy's logger rejects one site logging at two levels.
+        if success:
+            self.get_logger().info(f"Declare start: {message}")
+        else:
+            self.get_logger().warning(f"Declare start refused: {message}")
+        return SetParametersResult(successful=success, reason=message)
+
+    def declare_start(self, zone_name: Any, heading_deg: Any) -> Tuple[bool, str]:
+        """Fix the run's start zone and put localization at its centre with the heading
+        (degrees, map frame, counterclockwise from +x). An empty zone name clears it."""
+        if self.state != READY:
+            return False, f"The start can be declared only in READY; run {self.run_id} is {STATE_NAMES[self.state]}"
+        try:
+            zone, yaw = parse_start(zone_name, heading_deg)
+        except ValueError as error:
+            return False, str(error)
+        if zone is None:
+            self.declared_start = None
+            self.start_zone = None
+            if self.pose is not None:
+                self.update_start_zone()
+            self.publish_start_pose()
+            self.publish_status()
+            return True, "Cleared; the start zone follows the car's pose again"
+        if not self.zone_bounds:
+            return False, "Zone bounds are not configured"
+        self.declared_start = (zone, yaw)
+        self.start_zone = zone
+        x, y = self.zone_bounds[zone].center()
+        self.publish_start_pose(reset_localization=True)
+        self.publish_status()
+        return True, (
+            f"Start in the {ZONE_NAMES[zone]} zone at ({x:.2f}, {y:.2f}), heading {degrees(yaw):.0f} deg; "
+            "localization reset to it"
+        )
+
+    def publish_start_pose(self, reset_localization: bool = False) -> None:
+        """Publish the declared start on mission/start_pose (empty frame_id: none) and, if
+        asked, on initialpose so localization restarts from it."""
+        if self.declared_start is None:
+            self.start_pose.publish(PoseStamped())
+            return
+        zone, yaw = self.declared_start
+        pose = map_pose(*self.zone_bounds[zone].center(), yaw)
+        pose.header.stamp = self.get_clock().now().to_msg()
+        self.start_pose.publish(pose)
+        if reset_localization:
+            message = PoseWithCovarianceStamped(header=pose.header)
+            message.pose.pose = pose.pose
+            covariance = [0.0] * 36
+            covariance[0] = covariance[7] = START_XY_STD ** 2
+            covariance[35] = START_YAW_STD ** 2
+            message.pose.covariance = covariance
+            self.initial_pose.publish(message)
 
     def pose_ready(self, now: float) -> bool:
         return self.pose_received_at is not None and now - self.pose_received_at <= self.pose_timeout
@@ -486,7 +642,11 @@ class MissionController(Node):
                 throttle_duration_sec=2.0,
             )
             return
-        unattempted = [vp for vp in self.viewpoints if vp.pose not in self.attempted_viewpoints]
+        unattempted = nearest_goals(
+            self.pose,
+            [vp for vp in self.viewpoints if vp.pose not in self.attempted_viewpoints],
+            self.max_estimated_viewpoints,
+        )
         detours: Tuple[Detour, ...] = ()
         if self.exit_color is None:
             requests = self.estimates(self.pose, unattempted)
@@ -549,7 +709,11 @@ class MissionController(Node):
             self.get_logger().debug("Mission clock started")
         if kind == "search viewpoint":
             self.attempted_viewpoints.append(goal.pose)
+        elif kind == "exit":
+            self.exit_goal = goal
+            self.exit_attempts += 1
         self.goal_outstanding = True
+        self.goal_sent_at = monotonic()
         self.phase = Navigating(kind)
         self.get_logger().info(f"Sending {kind} goal")
         self.get_logger().debug(f"Goal {xy(goal)} at {self.elapsed(now):.1f} s elapsed")
@@ -589,8 +753,46 @@ class MissionController(Node):
         else:
             self.publish_status()
 
+    def car_in_exit_zone(self) -> bool:
+        if self.pose is None or self.exit_color is None or self.exit_color not in self.zone_bounds:
+            return False
+        p, q = self.pose.pose.position, self.pose.pose.orientation
+        yaw = atan2(2 * (q.w * q.z + q.x * q.y), 1 - 2 * (q.y * q.y + q.z * q.z))
+        return footprint_inside(self.zone_bounds[self.exit_color], p.x, p.y, yaw, *self.car, self.exit_margin)
+
+    def failed_at_once(self, succeeded: bool) -> bool:
+        return (not succeeded and self.quick_failure_pause > 0 and self.goal_sent_at is not None
+                and monotonic() - self.goal_sent_at < self.quick_failure_seconds)
+
     def finish_goal(self, succeeded: bool) -> None:
-        if self.phase.kind == "exit":
+        if self.failed_at_once(succeeded) and (self.phase.kind != "exit" or self.exit_by_footprint) \
+                and (self.phase.kind != "exit" or self.exit_attempts <= self.exit_retries):
+            # Failed at once: let navigation settle (or come back) before the next goal.
+            self.get_logger().warning(
+                f"{self.phase.kind} goal failed at once; waiting {self.quick_failure_pause:g} s "
+                "before the next goal")
+            if self.phase.kind == "search viewpoint":
+                self.get_logger().warning("Search viewpoint failed")
+            self.phase = Dwelling(monotonic() + self.quick_failure_pause)
+            return
+        if self.phase.kind == "exit" and self.exit_by_footprint:
+            if self.car_in_exit_zone():
+                self.phase = Done("exit_goal_reached")
+            elif self.exit_goal is not None and self.exit_attempts <= self.exit_retries:
+                # Part of the car is still outside: go again, a little deeper into the zone.
+                g = self.exit_goal.pose
+                yaw = atan2(2 * (g.orientation.w * g.orientation.z), 1 - 2 * g.orientation.z ** 2)
+                deeper = map_pose(g.position.x + 0.08 * cos(yaw), g.position.y + 0.08 * sin(yaw), yaw)
+                self.get_logger().warning(
+                    f"Exit goal ended ({'reached' if succeeded else 'failed'}) with part of the car "
+                    f"outside the zone; retry {self.exit_attempts} of {self.exit_retries}")
+                self.navigate_to(deeper, "exit", monotonic())
+                return
+            else:
+                self.get_logger().warning("The car is not wholly inside the exit zone")
+                self.phase = Done("exit_goal_failed")
+            self.get_logger().info(f"Navigation outcome: {self.phase.outcome}")
+        elif self.phase.kind == "exit":
             self.phase = Done("exit_goal_reached" if succeeded else "exit_goal_failed")
             self.get_logger().info(f"Navigation outcome: {self.phase.outcome}")
         elif succeeded:

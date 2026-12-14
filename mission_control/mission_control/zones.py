@@ -1,8 +1,8 @@
 from __future__ import annotations
 
 from collections.abc import Sequence
-from math import atan2, copysign, cos, isfinite, remainder, sin, tau
-from typing import NamedTuple
+from math import atan2, copysign, cos, isfinite, pi, radians, remainder, sin, tau
+from typing import Any, NamedTuple
 
 from first_responder_interfaces.msg import ExitClue
 from geometry_msgs.msg import Point, PoseStamped
@@ -24,6 +24,31 @@ class ZoneBounds(NamedTuple):
 
     def contains(self, point: Point) -> bool:
         return self.min_x <= point.x <= self.max_x and self.min_y <= point.y <= self.max_y
+
+    def center(self) -> tuple[float, float]:
+        return (self.min_x + self.max_x) / 2, (self.min_y + self.max_y) / 2
+
+
+ZONE_COLORS: dict[str, int] = {name: color for color, name in ZONE_NAMES.items()}
+
+
+def parse_start(zone_name: Any, heading_deg: Any) -> tuple[int | None, float]:
+    """The zone colour and the heading in radians, in (-pi, pi], of an operator's start
+    declaration. An empty zone name means none (the start zone follows the pose again).
+    Raises ValueError with a message for the operator."""
+    name = str(zone_name).strip().lower()
+    try:
+        degrees = float(heading_deg)
+    except (TypeError, ValueError):
+        raise ValueError(f"The heading must be a number of degrees, not {heading_deg!r}") from None
+    if not isfinite(degrees):
+        raise ValueError("The heading must be a finite number of degrees")
+    if not name:
+        return None, 0.0
+    if name not in ZONE_COLORS:
+        raise ValueError(f"Unknown start zone {zone_name!r}; use red, blue, green or yellow")
+    yaw = remainder(radians(degrees), tau)
+    return ZONE_COLORS[name], yaw + tau if yaw <= -pi else yaw
 
 
 def map_pose(x: float, y: float, yaw: float) -> PoseStamped:
@@ -48,9 +73,27 @@ def exit_approach_headings(
     return diagonal - half_quadrant, interior, diagonal + half_quadrant
 
 
+def footprint_inside(zone: ZoneBounds, x: float, y: float, yaw: float, length: float, width: float,
+                     base_to_center: float, margin: float = 0.0) -> bool:
+    """Whether the whole car rectangle (base_link at x, y; centre base_to_center ahead of it)
+    lies inside zone, at least margin from every edge."""
+    c, s = cos(yaw), sin(yaw)
+    front, rear, half = base_to_center + length / 2, base_to_center - length / 2, width / 2
+    for u, v in ((front, half), (front, -half), (rear, -half), (rear, half)):
+        px, py = x + c * u - s * v, y + s * u + c * v
+        if not (zone.min_x + margin <= px <= zone.max_x - margin and zone.min_y + margin <= py <= zone.max_y - margin):
+            return False
+    return True
+
+
 def load_zones(node: Node) -> tuple[dict[int, ZoneBounds], dict[int, list[PoseStamped]]]:
     """Declare the zone parameters on node and return all four zone bounds and the
-    exit goals, or two empty dicts if any zone is invalid."""
+    exit goals, or two empty dicts if any zone is invalid.
+
+    exit_headings: "quadrant" (default) offers the quadrant edges and an interior heading;
+    "reference" offers only the zone file's exit heading (the real sheets, where the car
+    fits best lying along the sheet)."""
+    headings_mode = node.declare_parameter("exit_headings", "quadrant").value
     zone_bounds: dict[int, ZoneBounds] = {}
     exit_poses: dict[int, Sequence[float]] = {}
     for color, name in ZONE_NAMES.items():
@@ -72,7 +115,10 @@ def load_zones(node: Node) -> tuple[dict[int, ZoneBounds], dict[int, list[PoseSt
     center_y = (min(zone.min_y for zone in zones) + max(zone.max_y for zone in zones)) / 2
     exit_goals: dict[int, list[PoseStamped]] = {}
     for color, (x, y, reference_heading) in exit_poses.items():
-        headings = exit_approach_headings(x - center_x, y - center_y, reference_heading)
+        if headings_mode == "reference":
+            headings = (reference_heading,)
+        else:
+            headings = exit_approach_headings(x - center_x, y - center_y, reference_heading)
         exit_goals[color] = [map_pose(x, y, heading) for heading in headings]
     return zone_bounds, exit_goals
 

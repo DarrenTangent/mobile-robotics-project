@@ -92,6 +92,7 @@ class GateSettings:
     step_hysteresis: float = 0.0   # m/s below a boundary that still keeps the faster step
     step_inset: float = 0.01       # m/s: sent speeds stay this far inside a step, never on a boundary
     steering_time_constant: float = 0.0  # s, low-pass on curvature; 0 = off
+    max_curvature: float = 0.0     # 1/m, the car's full lock: tighter requests are sent at full lock; 0 = off
     pose_grace: float = 0.0        # s a too-uncertain pose may last before stopping
     resume_delay: float = 0.0      # s healthy after a safety stop before moving again
 
@@ -186,9 +187,15 @@ class Gate:
         After a failed check the car stays stopped for resume_delay."""
         raw = self._check(now, v)
         if raw:
-            self.problem_time, self.last_problem = now, raw
+            # Only a check for a real command starts the hold. A report (v None) includes the
+            # stop box; if it re-stamped the hold, an obstacle in front would also block
+            # reversing for good (the Foxy BackUp then never finishes).
+            if v is not None:
+                self.problem_time, self.last_problem = now, raw
             return raw
         if self.problem_time is not None and now - self.problem_time < self.s.resume_delay:
+            if v is not None and v < 0 and self.last_problem.startswith("obstacle in the stop box"):
+                return None   # the stop box only ever blocks forward motion
             return f"waiting {self.s.resume_delay:g} s after: {self.last_problem}"
         return None
 
@@ -297,6 +304,8 @@ class Gate:
         """Low-pass the curvature toward the controller's (None: keep it). Stopped: no lag."""
         if wanted is None:
             return
+        if self.s.max_curvature > 0:   # past full lock the wheels cannot follow; the filter must not wind up
+            wanted = max(-self.s.max_curvature, min(self.s.max_curvature, wanted))
         tau = self.s.steering_time_constant
         if tau > 0 and self.last_sent != ZERO:
             self.curvature += dt / (tau + dt) * (wanted - self.curvature)

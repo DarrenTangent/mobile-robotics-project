@@ -44,10 +44,12 @@ class TestContracts(unittest.TestCase):
     def test_simulator_map_instead_of_mappings_is_caught(self):
         self.assertTrue(fails(self.check(map_pubs=("sim_world",), vp_pubs=("sim_world",))))
 
-    def test_viewpoint_in_keepout_zone_is_caught(self):
+    def test_viewpoint_in_a_zone_is_allowed(self):
+        # Zones are passable (2026-12-10): a viewpoint on another zone is noted, not a failure.
         x0, y0, x1, y1 = COURT_ZONES["blue"]
-        f = fails(self.check(vps=((3.0, 4.0, 0.0), ((x0 + x1) / 2, (y0 + y1) / 2, 0.0))))
-        self.assertTrue(any("keep-out" in t for t in f), f)
+        lines = self.check(vps=((3.0, 4.0, 0.0), ((x0 + x1) / 2, (y0 + y1) / 2, 0.0)))
+        self.assertEqual(fails(lines), [])
+        self.assertTrue(any(level == "NOTE" and "passable" in t for level, t in lines))
 
     def test_viewpoint_outside_court_and_wrong_start(self):
         self.assertTrue(fails(self.check(vps=((-1.0, 4.0, 0.0),))))

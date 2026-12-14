@@ -21,8 +21,8 @@ Starts ``prior_map.launch.py`` (nav2_map_server on ``/prior_map``) and the
 ``live_map`` node, which corrects the map from the camera during the run.
 Needs the ZED cloud and TF ``map`` -> camera (Localisation).
 ``update:=false`` relays the prior map to ``/map`` unchanged.
-``viewpoints:=true`` (default) also starts ``viewpoint_node.py``, which plans
-``exploration/viewpoints`` from ``/map``.
+``viewpoints:=true`` (default) also starts ``viewpoint_node.py``, which publishes
+the fixed list in ``config/viewpoints.yaml`` on ``exploration/viewpoints``.
 """
 
 import os
@@ -68,7 +68,7 @@ def generate_launch_description():
             description='false relays the prior map to /map unchanged'),
         DeclareLaunchArgument(
             'viewpoints', default_value='true',
-            description='publish exploration/viewpoints planned from /map'),
+            description='publish the fixed exploration/viewpoints list'),
         IncludeLaunchDescription(
             PythonLaunchDescriptionSource(os.path.join(launch_dir, 'prior_map.launch.py')),
             launch_arguments={'map': LaunchConfiguration('map')}.items()),

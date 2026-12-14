@@ -17,7 +17,7 @@ from navigation_sim.map_world import (  # noqa: E402
     start_pose_in, write_map, zones_from_file)
 from navigation_sim.sim_core import Vehicle, collides, generate_arena, rect_distance  # noqa: E402
 
-ZONES_FILE = REPO / "navigation_stack" / "first_responder_navigation" / "config" / "arena_zones_court.yaml"
+ZONES_FILE = REPO / "navigation_stack" / "first_responder_navigation" / "config" / "arena_zones.yaml"
 
 
 def court_zones():
@@ -89,7 +89,7 @@ class TestWorld(unittest.TestCase):
     def test_start_pose_faces_court(self):
         zones = court_zones()
         x, y, yaw = start_pose_in(zones, "red")
-        self.assertEqual((x, y), (0.75, 0.75))
+        self.assertEqual((x, y), (0.38, 0.535))          # centre of the real red sheet (0.76 x 1.07)
         self.assertGreater(math.cos(yaw), 0)
         self.assertGreater(math.sin(yaw), 0)
 

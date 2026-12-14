@@ -40,7 +40,7 @@ controller / recoveries -> cmd_vel_nav -> localisation_watchdog (smoothing + sto
   - At 105, commands up to `step_hysteresis` (0.05 m/s) below 0.5 stay at 105, so the throttle doesn't flicker while the controller hovers near the boundary.
   - It never sends 0–0.1 m/s, where the driver keeps its last throttle.
   - Speed is capped at `max_linear_vel`. Set `throttle_steps: [0.0]` to get the old `max_accel` / `max_decel` ramp back.
-- **Steering:** the curvature (steering ÷ speed) is kept whatever speed is sent, so the car follows the controller's arc. It goes through a `steering_time_constant` (0.1 s) low-pass so the controller's 20 Hz wobble doesn't shake the servo. When the car is standing still there is no lag.
+- **Steering:** the curvature (steering ÷ speed) is kept whatever speed is sent, so the car follows the controller's arc. It goes through a `steering_time_constant` (0.25 s) low-pass so the controller's 20 Hz wobble doesn't shake the servo. When the car is standing still there is no lag.
 - **Fewer needless stops:**
   - A too-uncertain pose has to last `pose_grace` (0.3 s) before it stops the car. One noisy message doesn't; a stale or malformed pose stops it at once.
   - After any safety stop, the car waits `resume_delay` (0.3 s) of all-clear before moving again, so a flickering check gives one stop instead of stop-go-stop.

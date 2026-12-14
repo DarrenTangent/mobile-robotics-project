@@ -7,9 +7,9 @@ both packages:
     <colour>_exit_pose:   [x, y, reference_yaw]          # optional exit goal point
 
 The map frame comes from Mapping: origin at the start-zone centre, x axis
-towards the `ahead` zone. Nothing about the exit is hardcoded: before the exit
-is known every non-start zone is keep-out; once it is known only that zone is
-lifted.
+towards the `ahead` zone. Nothing about the exit is hardcoded: the car may drive
+through any zone (keep-out is off unless keepout_mask's zones_keepout is set); the
+run ends only when the whole car is inside the zone taken as the exit.
 """
 
 from __future__ import annotations

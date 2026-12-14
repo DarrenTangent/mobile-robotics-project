@@ -55,14 +55,18 @@ def bgr_to_image_fields(bgr: np.ndarray) -> dict:
 
 
 def draw_overlay(bgr: np.ndarray, detections, result) -> np.ndarray:
-    """Boxes, class, confidence and range, plus the decided exit colour, for RViz / rqt_image_view."""
+    """Boxes, class, confidence and range, plus each star's colour reading, for RViz / rqt_image_view
+    and the dashboard."""
     img = bgr.copy()
     ranges = {tuple(s.box): s.range_m for s in result.standees + result.sheets}
+    star_reads = dict(zip(getattr(result, 'star_boxes', []), result.star_colours))
     for d in detections:
         x1, y1, x2, y2 = map(int, d.box)
         colour = (40, 40, 220) if d.name == 'star' else (200, 160, 40) if d.name == 'floor_square' else (36, 160, 255)
         cv2.rectangle(img, (x1, y1), (x2, y2), colour, 2)
         r = ranges.get(tuple(d.box))
         label = f'{d.name} {d.conf:.2f}' + (f' {r:.1f}m' if r is not None else '')
+        if tuple(d.box) in star_reads:
+            label += f' {star_reads[tuple(d.box)]}'          # the colour reader's verdict, UNKNOWN included
         cv2.putText(img, label, (x1, max(y1 - 6, 12)), cv2.FONT_HERSHEY_SIMPLEX, 0.55, colour, 2)
     return img

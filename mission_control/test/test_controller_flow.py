@@ -138,6 +138,8 @@ def rig(monkeypatch):
             *[Parameter(name, value=bounds) for name, bounds in MOCK_ZONE_BOUNDS.items()],
             Parameter("blue_exit_pose", value=[6.0, 8.0, 0.0]),
             Parameter("scan_seconds", value=SCAN_SECONDS),
+            # Most flows infer the zone from the pose; the declared-start tests turn this on.
+            Parameter("require_declared_start", value=False),
         ],
     )
     node.navigation.destroy()
@@ -926,3 +928,128 @@ def test_after_the_star_an_early_run_detours_to_search_before_exiting(rig):
     rig.travel.answer_all(60.0, 70.0, 80.0, 10.0, 50.0, 60.0, 70.0, 5.0, 55.0, 65.0, 75.0)
     rig.node.tick()
     assert rig.node.phase.kind == "search viewpoint"
+
+
+# The declared start: the operator picks the start zone and heading (dashboard or ros2 param).
+
+class Recorder:
+    def __init__(self):
+        self.messages = []
+
+    def publish(self, message):
+        self.messages.append(message)
+
+
+def recording(rig):
+    rig.node.initial_pose, rig.node.start_pose = Recorder(), Recorder()
+    return rig.node.initial_pose, rig.node.start_pose
+
+
+def yaw_of(pose):
+    from math import atan2
+    q = pose.orientation
+    return atan2(2 * (q.w * q.z + q.x * q.y), 1 - 2 * (q.y * q.y + q.z * q.z))
+
+
+def test_declared_start_resets_localization_at_the_zone_centre(rig):
+    initial, start_pose = recording(rig)
+    success, message = rig.node.declare_start("blue", 90)
+    assert success, message
+    assert rig.node.start_zone == ExitClue.BLUE
+    (sent,) = initial.messages
+    assert sent.header.frame_id == "map"
+    assert (sent.pose.pose.position.x, sent.pose.pose.position.y) == (6.0, 8.0)  # blue's centre
+    assert yaw_of(sent.pose.pose) == pytest.approx(1.5708, abs=1e-4)
+    assert sent.pose.covariance[0] == sent.pose.covariance[7] == pytest.approx(0.01)
+    assert start_pose.messages[-1].pose == sent.pose.pose
+    assert "blue zone at (6.00, 8.00), heading 90 deg" in message
+
+
+def test_declared_zone_ignores_the_pose_and_allows_start(rig):
+    publish_viewpoints(rig.node, VIEWPOINTS)
+    recording(rig)
+    assert rig.node.declare_start("red", 45)[0]
+    publish_pose(rig.node, 3.0, 4.0)  # drifted out of every zone before Start
+    assert rig.node.start_zone == ExitClue.RED
+    assert start(rig) == "Run 1 started in the red zone"
+
+
+def test_declare_is_refused_outside_ready(rig):
+    initial, _ = recording(rig)
+    start_in_red(rig)
+    assert rig.node.declare_start("blue", 0) == (
+        False, "The start can be declared only in READY; run 1 is RUNNING")
+    assert rig.node.start_zone == ExitClue.RED
+    assert initial.messages == []
+
+
+@pytest.mark.parametrize("zone, heading, reason", [
+    ("purple", 0, "Unknown start zone 'purple'; use red, blue, green or yellow"),
+    ("red", "north", "The heading must be a number of degrees, not 'north'"),
+])
+def test_bad_declaration_changes_nothing(rig, zone, heading, reason):
+    initial, _ = recording(rig)
+    assert rig.node.declare_start(zone, heading) == (False, reason)
+    assert rig.node.declared_start is None
+    assert initial.messages == []
+
+
+def test_clearing_the_declaration_infers_the_zone_from_the_pose_again(rig):
+    _, start_pose = recording(rig)
+    publish_pose(rig.node, 6.0, 8.0)  # in blue
+    assert rig.node.declare_start("red", 0)[0]
+    assert rig.node.start_zone == ExitClue.RED
+    assert rig.node.declare_start("", 0) == (True, "Cleared; the start zone follows the car's pose again")
+    assert rig.node.start_zone == ExitClue.BLUE
+    assert start_pose.messages[-1].header.frame_id == ""
+
+
+def test_reset_keeps_the_declared_start_and_resets_localization_again(rig):
+    initial, _ = recording(rig)
+    publish_viewpoints(rig.node, VIEWPOINTS)
+    publish_pose(rig.node, 0.0, 0.0)
+    assert rig.node.declare_start("red", 30)[0]
+    start(rig)
+    rig.node.stop()
+    rig.node.tick()
+    publish_pose(rig.node, 3.0, 4.0)
+    assert rig.node.reset()[0]
+    assert rig.node.start_zone == ExitClue.RED
+    assert len(initial.messages) == 2
+    assert initial.messages[1].pose.pose == initial.messages[0].pose.pose
+
+
+def test_declare_through_parameters(rig):
+    initial, _ = recording(rig)
+    result = rig.node.set_parameters_atomically([
+        Parameter("start_zone", value="green"), Parameter("start_heading_deg", value=180.0)])
+    assert result.successful, result.reason
+    assert rig.node.start_zone == ExitClue.GREEN
+    assert yaw_of(initial.messages[-1].pose.pose) == pytest.approx(3.14159, abs=1e-4)
+    refused = rig.node.set_parameters_atomically([Parameter("start_zone", value="pink")])
+    assert not refused.successful
+    assert "Unknown start zone 'pink'" in refused.reason
+    assert rig.node.get_parameter("start_zone").value == "green"
+    assert rig.node.start_zone == ExitClue.GREEN
+
+
+def test_start_needs_a_declared_start_when_required(rig):
+    recording(rig)
+    rig.node.require_declared_start = True
+    publish_viewpoints(rig.node, VIEWPOINTS)
+    publish_pose(rig.node, 0.0, 0.0)  # in red, but only inferred
+    assert rig.node.start() == (False, "Declare the start zone and heading first")
+    assert rig.node.state == READY
+    assert rig.node.declare_start("red", 0)[0]
+    assert start(rig) == "Run 1 started in the red zone"
+
+
+def test_declared_start_is_required_by_default():
+    context = Context()
+    rclpy.init(context=context)
+    try:
+        node = MissionController(context=context, namespace=f"/default_{uuid.uuid4().hex}")
+        assert node.require_declared_start is True
+        node.destroy_node()
+    finally:
+        rclpy.shutdown(context=context)

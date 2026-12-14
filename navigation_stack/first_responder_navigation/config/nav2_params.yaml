@@ -298,10 +298,13 @@ localisation_watchdog:
     cloud_topic: "${topics.pointcloud}"
     cmd_in_topic: cmd_vel_safe
     cmd_out_topic: "${topics.cmd_vel_out}"
-    max_xy_std: 0.15              # m, TBD with Localisation: stop above this
-    max_yaw_std: 0.20             # rad, TBD with Localisation
+    # GUARDS OFF for real-car path tests (2026-12-11): the car is never stopped for localisation
+    # uncertainty or a late/missing camera cloud. To turn them back on: max_xy_std 0.15,
+    # max_yaw_std 0.20, cloud_timeout 1.0. pose_timeout stays on (a dead localisation still stops the car).
+    max_xy_std: 1000.0            # m, stop above this (1000 = off)
+    max_yaw_std: 1000.0           # rad, stop above this (1000 = off)
     pose_timeout: 1.0             # s without a pose -> stop
-    cloud_timeout: 1.0            # s without a camera point cloud -> stop (0 disables)
+    cloud_timeout: 0.0            # s without a camera point cloud -> stop (0 disables; OFF for tests)
     cmd_timeout: 0.5              # s without commands after moving -> send zero (driver holds the last command)
     stop_rate: 20.0               # Hz: zero commands while unhealthy, and smoothing steps
     base_frame: "${frames.base_link}"
@@ -316,7 +319,9 @@ localisation_watchdog:
     speed_steps: "${speeds.throttle_steps}"
     step_up_delay: 0.5            # s: 104 -> 105 only once the controller has wanted it this long
     step_hysteresis: 0.05         # m/s: e.g. at 105, commands 0.45-0.5 stay at 105 (no flicker)
-    steering_time_constant: 0.1   # s low-pass on steering: stops 20 Hz controller wobble shaking the servo
+    # s low-pass on steering (curvature): smooths the servo against the controller's 20 Hz
+    # wobble. It lags the commanded arc by ~0.25 s (~12 cm at 0.5 m/s); larger cuts corners.
+    steering_time_constant: 0.25
     # Fewer needless stops:
     pose_grace: 0.3               # s a too-uncertain pose may last before stopping (stale/malformed: at once)
     resume_delay: 0.3             # s all-clear after any safety stop before moving again (no stop-go-stop)
@@ -330,7 +335,7 @@ localisation_watchdog:
     stop_decel: "${speeds.max_decel}"
     stop_margin: 0.05
     stop_min_extension: 0.10
-    car_min_turning_radius: "${vehicle.minimum_turning_radius}"   # logs commands tighter than the car can turn
+    car_min_turning_radius: "${vehicle.minimum_turning_radius}"   # logs commands tighter than the car can turn; with smooth, sends them at full lock
     stop_min_height: 0.05         # m above base_link: ignore the floor
     stop_max_height: 1.5
-    cloud_stride: 4               # use every 4th cloud point (CPU on the Jetson)
+    cloud_stride: 8               # use every 8th cloud point (CPU on the Jetson)

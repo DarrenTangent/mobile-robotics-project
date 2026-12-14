@@ -7,8 +7,11 @@ first localisation pose inside exactly one zone: the same rule the Mission
 Controller uses, so both agree. No mask is published until the start zone is
 known, because the car must not start inside a keep-out zone.
 
-Then every non-start zone is keep-out. When Perception publishes a valid exit
-clue for this run, that zone alone is lifted. `exit_zone` lifts one by hand.
+Rules (2026-12-10): the car may drive through any zone; the run ends only when the
+whole car is inside the zone it takes as the exit (Mission Control checks that). So
+`zones_keepout` is false by default and the mask blocks nothing. Set it true for the
+old rule: every non-start zone keep-out, the exit zone lifted once its clue is known
+(`exit_zone` lifts one by hand).
 
 Foxy (`match_map_topic` set): a static layer resizes the whole costmap to the
 grid it receives, so the mask is drawn on exactly the /map grid and redrawn when
@@ -49,6 +52,7 @@ class KeepoutMask(Node):
             ("resolution", 0.05),
             ("start_zone", ""),
             ("exit_zone", ""),
+            ("zones_keepout", False),  # true: non-start zones are keep-out until the exit is known
             ("match_map_topic", ""),   # Foxy: draw on this map's grid ("" = own grid, Humble)
             ("free_value", 0),         # Foxy: -1
             *((f"{c}_zone_bounds", NAN4) for c in ZONE_COLOURS),
@@ -65,6 +69,7 @@ class KeepoutMask(Node):
         if self.start_zone is not None and self.start_zone not in ZONE_COLOURS:
             raise ValueError(f"start_zone must be empty or one of {ZONE_COLOURS}, got {self.start_zone!r}")
         self.exit_zone = p["exit_zone"] or None
+        self.zones_keepout = bool(p["zones_keepout"])
         self.started = self.get_clock().now()
         self.free_value = int(p["free_value"])
         self.map_geometry = None  # (width, height, resolution, origin_x, origin_y) when matching /map
@@ -141,8 +146,13 @@ class KeepoutMask(Node):
                 self._set_exit(prm.value, "parameter")
         return SetParametersResult(successful=True)
 
+    def _keepout(self) -> list:
+        if not self.zones_keepout:
+            return []      # zones are passable: nothing to block
+        return keepout_colours(self.start_zone, self.exit_zone) if self.start_zone else list(ZONE_COLOURS)
+
     def _publish(self):
-        keep = keepout_colours(self.start_zone, self.exit_zone)
+        keep = self._keepout()
         if self.match_map:
             if self.map_geometry is None:
                 self.get_logger().info("keep-out mask waits for the first map")
@@ -187,7 +197,7 @@ class KeepoutMask(Node):
         return m
 
     def _publish_markers(self):
-        keep = keepout_colours(self.start_zone, self.exit_zone) if self.start_zone else list(ZONE_COLOURS)
+        keep = self._keepout()
         out = MarkerArray()
         for i, (colour, (x0, y0, x1, y1)) in enumerate(self.bounds.items()):
             r, g, b = RGB[colour]
