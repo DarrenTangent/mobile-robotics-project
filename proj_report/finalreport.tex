@@ -27,8 +27,8 @@
 \usepackage{hyperref}
 \usepackage{cite}
 
-\title{\LARGE \bf
-\centering Mobile Robotics Search and Rescue Challenge
+\title{\LARGE \bf \centering 
+  Mobile Robotics Search and Rescue Challenge
 }
 
 \author{
@@ -36,16 +36,16 @@
       \bfseries
       \setlength{\tabcolsep}{10pt}
       \begin{tabular}{ccc}
-        Kiran () & Ryan () & Darren ()
+        Kiran Ratheesh (1007819) & Ryan Tan (1008153) & Darren Tan (1007859)
       \end{tabular}
-    }
+    } \\[0.6em]
     {
       \bfseries
       \setlength{\tabcolsep}{10pt}
       \begin{tabular}{cc}
-        Koko () & Lorenzo Maryse Kristen B. (1007688)
+        Htet Koko () & Lorenzo Maryse Kristen B. (1007688)
       \end{tabular}
-    } \\
+    } \\ [1.0em]
     Group 7 First Responders \\
     Singapore University of Technology and Design (SUTD)
 } 
@@ -59,15 +59,53 @@
 \pagestyle{empty}
 
 \section{Introduction}
+In the scenario of a major disaster, any kind of human intervention is extremely dangerous and resource intensive.
+Due to volatile conditions and unstable infrastructure, extensive preparation and training are needed to minimize casualties efficiently. Even with near perfect execution of protocols by rescue personnel,
+there may still be times when loss is unavoidable. However, with advancements in robotics technology, it can be possible for some of the dangers and problems that come with search and rescue to be reduced.
+An autonomous robot designed to search of injured persons while avoiding potentially dangerous obstacles could potentially allow rescue personnel to map and confirm hazardous terrain and plan safer routes that are resource efficient.
 
+As a proof of concept, a small four-wheeled car equipped with a Zed2 stereo camera and an integrated Inertial Measurement Unit (IMU) will be programmed using ROS2 to independently drive through a mock disaster area and look for different classes of people of interest.
+The car will start from a randomized corner of the simulated terrain and end at a location based on what it scans. By the end of each run, the car has to correctly identify the class of the person of interest and their location in map coordinates. Additionally, it has to be able to avoid obstacles and exit at the correct location within a specified time limit.
+
+(To be continued)
+
+
+% ==================================
 \section{Proposed Methodology}
+\subsection{Proposed Overall Architecture}
+The overall system architecture for the autonomous car is described by the diagram below.
+\begin{figure}[H]
+  \centering
+  \includegraphics[width=0.4\textwidth]{MR Search and Rescue Proposal.png}
+  \caption{Overall Architecture of Proposed System}
+  \label{fig:sysarchi}
+\end{figure}
 
+\subsection{Vision Model and Training}
+
+\subsection{Task and Goal Representation}
+
+\subsection{Mapping, Localization and Navigation}
+
+% ==================================
 \section{Challenges Faced and Mitigation Strategies}
+\subsection{Hardware Challenges}
 
+\subsection{Mitigation Strategies}
+
+% ==================================
 \section{Experimental Setup}
+\subsection{Sensor and Detection Package}
 
+\subsection{Mapping Package}
+\subsection{Localization Package}
+\subsection{Mission Controller Package}
+\subsection{Navigation Package}
+
+% ==================================
 \section{Results and Discussion}
 
+% ==================================
 \section{Conclusion}
 
 \end{document}
