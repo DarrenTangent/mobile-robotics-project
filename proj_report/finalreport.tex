@@ -64,10 +64,12 @@ Due to volatile conditions and unstable infrastructure, extensive preparation an
 there may still be times when loss is unavoidable. However, with advancements in robotics technology, it can be possible for some of the dangers to be reduced.
 An autonomous robot designed to search for injured persons while avoiding potentially dangerous obstacles could allow rescue personnel to thoroughly map hazardous terrain and plan more effective and safer routes.
 
-As a proof of concept, a small four-wheeled car equipped with a Zed2 stereo camera and an integrated Inertial Measurement Unit (IMU) will be programmed using ROS2 to independently drive through a mock disaster area and look for different classes of people of interest.
-The car will start from a randomized corner of the simulated terrain and end at a location based on what it scans. By the end of each run, the car has to correctly identify the class of the person of interest and their location in map coordinates. Additionally, it has to be able to avoid obstacles and exit at the correct location within a specified time limit.
+As a proof of concept, a small four-wheeled car equipped with a Zed2 stereo camera and an integrated Inertial Measurement Unit (IMU) will be programmed using ROS2 to independently drive through an approximately 7m by 10m mock disaster area and look for different classes of people of interest.
+The car will start from a randomized corner of the simulated terrain and end at a location based on what it scans. By the end of each run, the car has to correctly identify the class of the person of interest and their location in map coordinates to gain points according to the rubrics. Additionally, it has to be able to avoid obstacles and exit at the correct location within a specified time limit.
 
-(To be continued)
+This report will cover the methodology of the team's implementation of the car's software system, the considerations and challenges the team identified and the results of subsequent testing. The scope of development covers the car's localization, mapping and navigation systems.
+Since the car's main sensor is its stereo camera, processing of its output and use of a computer vision model for object detection falls under one package: the YOLO detection package.
+A mission controller package was also included to encourage the car to maximize the points it could gain based on the requirements in the rubrics. The report concludes with the results of the final run and the what could have been done better.
 
 
 % ==================================
@@ -81,21 +83,37 @@ The overall system architecture for the autonomous car is described by the diagr
   \label{fig:sysarchi}
 \end{figure}
 
+The arrows describe data flow between each package using ROS2 topics. 
+While each package covers the general functions of the car, each also contain nodes that contain the sub systems of the package. It is in these nodes where the topics that the package either subscribe or publish to reside.
 \subsection{Vision Model and Training}
 
 \subsection{Task and Goal Representation}
 
 \subsection{Mapping, Localization and Navigation}
+(More on Mapping) \smallbreak
+
+The Localization package's main function is to maintain the location of the robot with respect to the map frame. For this purpose, it has to subscribe to the sensor and mapping topics.
+The input would then be used in an Extended Kalman Filter with a landmark-based model for the sensor component and visual odometry alongside IMU output for the motion component. 
+The desired output would be the pose of the car in map frame. The output will be published to a pose topic at set interval and subscribed by the mission controller package and the navigation stack.
+
+\smallbreak
+(More on Navigation)
 
 % ==================================
 \section{Challenges Faced and Mitigation Strategies}
 \subsection{Hardware Challenges}
+Compared to simulation, the car was heavier and started with a stutter. As a result, the car needed more time to move at the desired velocity when moving from rest and involved a lot of stuttering before running smoothly. 
+The car operates on Ackermann steering so its only options for movement are forwards, backwards, and turning left and right. Taking into account the time limit the car has to operate under, having the car start and stop to make sharp turns around the area would be inefficient. 
+As such, to mitigate the problem, the Dubins path algorithm is used to ensure that the car could move around the area with minimal need to stop. 
 
-\subsection{Mitigation Strategies}
+Due to the stuttering, the Zed2 camera's IMU which is used in the calculation of the car's odometry, also became unreliable. The stuttering contributes to the noise that is picked up by the IMU, which also affects calculation in both the mapping and localization packages.
+During the testing, dependence on the stereo camera was increased with IMU later being excluded completely in the final run to deal with the noise.
+
+% \subsection{Mitigation Strategies} 
 
 % ==================================
 \section{Experimental Setup}
-\subsection{Sensor and Detection Package}
+\subsection{YOLO Detection Package}
 
 \subsection{Mapping Package}
 \subsection{Localization Package}
@@ -107,5 +125,7 @@ The overall system architecture for the autonomous car is described by the diagr
 
 % ==================================
 \section{Conclusion}
+% ==================================
+\appendix
 
 \end{document}
