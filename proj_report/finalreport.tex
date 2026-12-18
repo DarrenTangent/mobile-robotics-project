@@ -88,6 +88,28 @@ While each package covers the general functions of the car, each also contain no
 \subsection{Vision Model and Training}
 
 \subsection{Task and Goal Representation}
+A real search and rescue robot works under the same pressures as the car in this challenge. It enters an unfamiliar, cluttered site with little prior knowledge, must find and identify every casualty, and must avoid damaging the site or the people in it. It also works against time, because each minute of delay lowers a casualty's chance of survival and the robot must still leave safely. The challenge scoring models each of these pressures. Standees stand in for casualties and threats, and the exit star stands in for the instruction to evacuate through a specific route. Contact penalties stand in for harm to survivors and the site. Faster evacuation earns more points. The task representation therefore has to encode the trade-off that a rescue robot faces: more search finds more casualties, but delays the exit.
+
+The mission controller turns this trade-off into one decision: where the car should drive next. Each run has three scored outcomes. The car reports the class and position of up to 12 standees, enters the exit zone that the colored star indicates, and does so before the time cap. Each contact with an obstacle, wall, or target costs a point. The controller does not classify targets. It only consumes detections from the YOLO detection package, to estimate how many standees remain unfound.
+
+\subsubsection{Goal Representation}
+Every goal is a pose $(x, y, \theta)$ in the arena map frame. The controller sends one goal at a time to the navigation stack and waits for its result before it chooses the next. There are two kinds of goal. A \emph{search viewpoint} is a pose from which the camera sees the faces of the obstacles and walls that could hide a standee. An \emph{exit goal} is a pose inside one of the four corner zones, with a reference heading. The viewpoints are fixed for the run. They were computed offline from the pre-mapped arena, as a small set of drivable poses (chosen by set cover) that together see every obstacle and wall face. The mapping package publishes them unchanged, even if the live map changes.
+
+\subsubsection{Mission State Machine}
+The controller keeps a small state machine with the states READY, RUNNING, STOPPING, STOPPED, and FINISHED. A run moves from READY to RUNNING when the operator starts it. While RUNNING, the controller repeats a loop of three phases: request travel-time estimates, choose a goal, and navigate to it. The run ends in one of three outcomes: \texttt{exit\_goal\_reached}, \texttt{exit\_goal\_failed}, or \texttt{deadline\_reached}. The mission clock starts when the first goal is sent and stops the run at 600\,s.
+
+\subsubsection{Search Policy}
+The navigation package answers a travel-time query for any pair of start and goal poses, including a start at a future viewpoint. Before the star is found, the controller queries the viewpoints that are closest by straight-line distance plus a turning penalty, and drives to the one with the shortest estimated travel time. Viewpoints with no feasible plan are skipped, and each viewpoint is attempted once.
+
+\subsubsection{Exit-or-Search Decision Policy}
+After the car reads the star, the controller compares two plans: exit now, or visit one more viewpoint on the way to the exit. It scores each plan in the points of the scoring sheet. Entering the correct zone earns $G(T)=25$ points if the whole car is inside by 300\,s, and one point less for each further 30\,s. A target report is worth $40/12$ points per slot, scaled by the probability that its class and its position are both correct. For a viewpoint $v$ that is reached at time $T_v$, the controller computes
+\begin{equation}
+  \Delta(v) = g(v) + \mathbb{E}[G(T_v)] - \mathbb{E}[G(T_{\mathrm{exit}})],
+\end{equation}
+where $g(v)$ is the expected target points that the viewpoint adds and $T_{\mathrm{exit}}$ is the arrival time if the car exits now. The controller takes the viewpoint with the highest positive $\Delta(v)$, but only if the car still reaches the exit before the deadline with probability at least 0.9. Otherwise it exits. The estimate $g(v)$ is deliberately simple: the standees that remain unfound are shared equally among the unvisited viewpoints, and overlap between views is ignored. A viewpoint that looks at ground the car has already seen is therefore overvalued.
+
+\subsubsection{Exit Pose Selection}
+The course counts the run as complete when the whole car is inside the zone, at any heading. For the selected exit, the controller requests estimates for three headings in the quadrant that faces the exit corner, and drives to the quickest reachable one.
 
 \subsection{Mapping, Localization and Navigation}
 (More on Mapping) \smallbreak
