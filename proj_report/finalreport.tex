@@ -26,6 +26,9 @@
 \usepackage{url}
 \usepackage{hyperref}
 \usepackage{cite}
+\usepackage{booktabs}
+\usepackage{tabularx}
+\usepackage{array}
 
 \title{\LARGE \bf \centering 
   Mobile Robotics Search and Rescue Challenge
@@ -148,15 +151,49 @@ During the testing, dependence on the stereo camera was increased with IMU later
 
 \subsection{Mapping Package}
 \subsection{Localization Package}
+
+
 \subsection{Mission Controller Package}
 \subsection{Navigation Package}
 
 % ==================================
 \section{Results and Discussion}
+Two runs where conducted on the day of the test. The first run was unsuccessful as the car did not move from the starting square and could not detect any of the targets in view. This was due to high detected localization error, causing the safeguards within the mission controller and navigation to prevent the car from moving until the error was resolved.
+
+The second run yielded more results as the car explored the area for roughly 5 minutes and detected 7 out of 12 targets. 
+
+(Can we insert the image of the map with the found targets)
+The location and class of the targets found is detailed in the table below:
+(The csv results)
+
+Despite the fact that the car could correctly determine the exit square, the car was unable to reach the exit within the time limit, stopping in the middle of the arena.
+
 
 % ==================================
 \section{Conclusion}
 % ==================================
 \appendix
+
+\section{Task Distribution}
+\label{app:tasks}
+
+\begin{table}[h]
+\centering
+\caption{Distribution of tasks among team members.}
+\label{tab:task-distribution}
+\begin{tabularx}{\textwidth}{@{} l >{\raggedright\arraybackslash}X >{\raggedright\arraybackslash}X @{}}
+\toprule
+\textbf{Team Member} & \textbf{Report Sections} & \textbf{Implementation Responsibilities} \\
+\midrule
+Maryse & Localization (Section~X) & Localization package: EKF pose estimation, sensor fusion, \texttt{map} $\rightarrow$ \texttt{odom} transform \\
+Kiran  & Mapping (Section~X)      & Mapping package: occupancy grid, exploration viewpoints \\
+Koko   & Sensor and Detection (Section~X) & Perception package: vision model, standee detections, exit clue \\
+Darren & Navigation (Section~X)   & Navigation package: path planning, travel time estimation, goal execution \\
+Ryan & Mission Control (Section~X) & Mission controller package and system integration \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+
 
 \end{document}
