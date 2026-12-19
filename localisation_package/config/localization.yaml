@@ -51,7 +51,7 @@ localization_node:
     vo_sigma_xy: 0.05
     vo_sigma_yaw: 0.03
     vo_gate_chi2: 11.34
-    vo_cam_in_base: [0.27, 0.0, 0.0]   # ZED odom tracks zed_camera_link, 0.27 m ahead of base_link (2026-12-11; 0 put base_link 0.27 m off in TF)
+    vo_cam_in_base: [0.27, 0.0, 0.0]   # ZED odom tracks zed_camera_link, 0.27 m ahead of base_link
     vo_relative: True
 
     vo_as_motion: true
@@ -63,21 +63,3 @@ localization_node:
     wall_min_points: 15
     wall_rate_hz: 5.0
     wall_max_range: 4.0
-
-    
-    # [x_pos, y_pos, z_pos,
-    #  roll, pitch, yaw,
-    #  x_vel, y_vel, z_vel,
-    #  roll_vel, pitch_vel, yaw_vel,
-    #  x_accel, y_accel, z_accel]
-    odom0_config: [true, true, false,
-                  false, false, true,
-                  true, true, false,
-                  false, false, true,
-                  false, false, false]
-
-    imu0_config: [false, false, false,
-              false, false, false,
-              false, false, false,
-              false, false, true,
-              true, true, false]

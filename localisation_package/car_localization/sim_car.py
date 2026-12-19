@@ -12,10 +12,8 @@ LMS = {1: (0.38, 0.535), 2: (6.0, 9.185), 3: (0.38, 9.185), 4: (6.0, 0.535)}
 class SimCar(Node):
     def __init__(self):
         super().__init__('sim_car')
-        # in sim_car.py __init__
         self.declare_parameter('start', [3.5, 5.0, 0.0])
         self.x, self.y, self.th = self.get_parameter('start').value
-        # self.x, self.y, self.th = 3.5, 0.5, 0.0       # truth, map frame
         self.est = None
         qos_l = QoSProfile(depth=1, reliability=ReliabilityPolicy.RELIABLE,
                            durability=DurabilityPolicy.TRANSIENT_LOCAL)
@@ -41,9 +39,7 @@ class SimCar(Node):
         self.x += V * math.cos(self.th) * DT
         self.y += V * math.sin(self.th) * DT
         self.th += V * math.tan(DELTA) / L * DT
-        # keep inside arena: just wrap the position
-        # self.x = min(max(self.x, 0.5), 6.5); self.y = min(max(self.y, 0.5), 9.5)
-
+     
         t = Twist(); t.linear.x = V; t.angular.z = V * math.tan(DELTA) / L
         self.cmd.publish(t)
 

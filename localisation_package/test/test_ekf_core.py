@@ -1,6 +1,6 @@
 import math
 import numpy as np
-from car_localization.localization_node import EKFilterCore   # adjust to your module path
+from car_localization.localization_node import EKFilterCore 
 from car_localization.core.sensor_model import LandmarkObservation ,VOSensorModel, VOObservation, wrap, WallSensorModel
 from car_localization.core.motion_model import IMUMotionModel
 
@@ -71,7 +71,6 @@ def test_vo_first_sample_anchors_only():
 def test_vo_consistent_motion_is_accepted_and_shrinks_cov():
     f = EKFilterCore(PARAMS); vo = VOSensorModel()
     vo.update(f.state, f.P, VOObservation(5.0, -2.0, 1.0))      # anchor
-    # VO says the car moved 0.1 m forward in its own frame
     obs = VOObservation(5.0 + 0.1 * math.cos(1.0), -2.0 + 0.1 * math.sin(1.0), 1.0)
     s, P, res = vo.update(f.state, f.P, obs)
     assert res.accepted and abs(s[0] - 0.6) < 0.05
@@ -86,7 +85,6 @@ def test_vo_jump_rejected():
 def test_bearing_innovation_wraps_across_pi():
     f = EKFilterCore(PARAMS)
     f.state = np.array([-1.0, 0.0, 3.1])       # landmark 0 at (0,0) is straight ahead of +x
-    # true heading 3.2 rad -> sensor reports a wrapped bearing near +3.08
     res = f.update(LandmarkObservation(0, 1.0, wrap(0.0 - 3.2)))
     assert res[0].accepted
     

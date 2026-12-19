@@ -88,6 +88,9 @@ The overall system architecture for the autonomous car is described by the diagr
 
 The arrows describe data flow between each package using ROS2 topics. 
 While each package covers the general functions of the car, each also contain nodes that contain the sub systems of the package. It is in these nodes where the topics that the package either subscribe or publish to reside.
+
+Refer to Appendix  for the distribution of tasks amongst the team
+
 \subsection{Vision Model and Training}
 
 \subsection{Task and Goal Representation}
@@ -140,8 +143,12 @@ Compared to simulation, the car was heavier and started with a stutter. As a res
 The car operates on Ackermann steering so its only options for movement are forwards, backwards, and turning left and right. Taking into account the time limit the car has to operate under, having the car start and stop to make sharp turns around the area would be inefficient. 
 As such, to mitigate the problem, the Dubins path algorithm is used to ensure that the car could move around the area with minimal need to stop. 
 
-Due to the stuttering, the Zed2 camera's IMU which is used in the calculation of the car's odometry, also became unreliable. The stuttering contributes to the noise that is picked up by the IMU, which also affects calculation in both the mapping and localization packages.
+Due to the stuttering, the Zed2 camera's IMU which was used in the calculation of the car's odometry, also became unreliable. The stuttering contributes to the noise that is picked up by the IMU, which also affects calculation in both the mapping and localization packages.
 During the testing, dependence on the stereo camera was increased with IMU later being excluded completely in the final run to deal with the noise.
+
+\subsection{Arena Challenges}
+
+
 
 % \subsection{Mitigation Strategies} 
 
@@ -152,13 +159,140 @@ During the testing, dependence on the stereo camera was increased with IMU later
 \subsection{Mapping Package}
 \subsection{Localization Package}
 
+\subsubsection{Coordinate Frame and State}
+
+The state is the planar pose of the car,
+\begin{equation}
+  \mathbf{x} = \begin{bmatrix} x & y & \theta \end{bmatrix}^{\top},
+\end{equation}
+with covariance $\mathbf{P} \in \mathbb{R}^{3\times 3}$. The start pose and its
+uncertainty are given as parameters, so the start pose must be set to where the
+car is actually placed before each run.
+
+\subsubsection{Prediction}
+
+At each filter step of length $\Delta t$, a motion model supplies a body-frame
+increment $(\Delta x, \Delta y, \Delta\theta)$ with noise standard deviations
+$\boldsymbol{\sigma}$. The state is propagated as
+\begin{equation}
+  \mathbf{x}_{k} =
+  \begin{bmatrix}
+    x + \Delta x\cos\theta - \Delta y\sin\theta \\
+    y + \Delta x\sin\theta + \Delta y\cos\theta \\
+    \operatorname{wrap}(\theta + \Delta\theta)
+  \end{bmatrix},
+  \qquad
+  \mathbf{P}_{k} = \mathbf{F}\mathbf{P}\mathbf{F}^{\top} + \mathbf{G}\mathbf{Q}\mathbf{G}^{\top},
+\end{equation}
+where $\mathbf{F}$ is the Jacobian of the motion with respect to the state,
+$\mathbf{G}$ rotates the increment noise into the map frame and
+$\mathbf{Q} = \operatorname{diag}(\boldsymbol{\sigma}^2)$. A small constant noise
+term is also added every step, which acts as a covariance floor. Without it,
+repeated updates at a standstill would shrink the covariance to an unrealistically
+small value.
+
+The increment comes from the first available source in the following order.
+\begin{enumerate}
+  \item \textbf{ZED odometry.} The change in the camera pose between two messages
+  is used as relative motion, not as an absolute pose, so the drifting global
+  position of the visual odometry is never trusted directly. The camera is taken to be 0.27m ahead of the center of the car.
+  \item \textbf{Gyroscope.} When the gyro is enabled, its integrated yaw rate
+  replaces the visual-odometry heading change, since the IMU gives a more reliable
+  heading. The gyro bias is subtracted and is taken from calibration while the car is
+  stopped. If the gyro stream is patchy, the filter falls back to the next source. Due to high 
+  error readings, however, this was no longer added in the final run.
+  \item \textbf{Base model.} From the measured speed $v$ and the commanded
+  yaw rate $\omega$, the steering angle is $\delta = \arctan(L\omega / v)$,
+  limited to $\pm\delta_{\max}$, and the increment is
+  $\Delta s = v\Delta t$, $\Delta\theta = (v/L)\tan\delta\,\Delta t$, with
+  wheelbase $L = 0.27$~m.
+\end{enumerate}
+
+\subsubsection{Landmark Update}
+
+The four corner sheets (red, blue, green, yellow) are detected by YOLO model and sensor
+package, which reports an identifier, a range $r$ and a bearing $\phi$ measured
+from \texttt{base\_link}. The sheet centres are known in the map frame. For
+landmark $i$ at $(m_x, m_y)$, with $\Delta_x = m_x - x$ and $\Delta_y = m_y - y$,
+the predicted measurement is
+\begin{equation}
+  \mathbf{h}_i(\mathbf{x}) =
+  \begin{bmatrix}
+    \sqrt{\Delta_x^2 + \Delta_y^2} \\
+    \operatorname{wrap}\!\left(\operatorname{atan2}(\Delta_y, \Delta_x) - \theta\right)
+  \end{bmatrix}.
+\end{equation}
+The innovation is $\boldsymbol{\nu} = \mathbf{z} - \mathbf{h}_i(\mathbf{x})$, with
+the bearing component wrapped to $[-\pi, \pi]$. Without the wrapping, a correct
+measurement near $\pm\pi$ would produce an innovation of about $2\pi$ and be
+rejected. The measurement noise models the growth of stereo depth error with
+range,
+\begin{equation}
+  \sigma_r = a + b r^2, \qquad
+  \mathbf{R} = \operatorname{diag}(\sigma_r^2,\ \sigma_\phi^2).
+\end{equation}
+
+An observation is accepted only if it passes several checks: the identifier is
+known, the range lies within the usable band of the stereo camera, the predicted
+range is not close to zero, and the
+normalised innovation passes a chi-squared gate,
+\begin{equation}
+  \boldsymbol{\nu}^{\top}\mathbf{S}^{-1}\boldsymbol{\nu} < \chi^2_{2,\,0.99} = 9.21,
+  \qquad \mathbf{S} = \mathbf{H}\mathbf{P}\mathbf{H}^{\top} + \mathbf{R}.
+\end{equation}
+Accepted observations update the state with the Kalman gain
+$\mathbf{K} = \mathbf{P}\mathbf{H}^{\top}\mathbf{S}^{-1}$.
+
+\subsubsection{Wall Update}
+
+The sheets are visible only within a few metres, so they cannot bound the drift
+over a full lap. The court walls are known exactly and visible on most
+frames, so they provide a second absolute correction.
+
+The ZED point cloud is transformed into
+\texttt{base\_link}, filtered to a height band above the floor and a maximum range,
+and flattened to two dimensions. Each point is projected into the map using the
+current pose estimate and matched to the nearest of the three solid walls. The fourth wall, along $y = 0$, is
+glass and returns almost no usable depth, so it is excluded, and points that fall
+outside the court are discarded.
+
+All matched points are stacked into one update with an
+independent noise $\sigma_w^2$ scaled by an inflation factor, because points
+from the same surface are strongly correlated. Because the update works directly
+on point-to-line residuals, it constrains only what the visible walls can
+constrain: a single wall corrects the distance to it and the heading, whereas two
+walls at a corner also fix the position along each wall.
+
+Walls alone are ambiguous, since a rectangle looks the same after a rotation of
+180$^{\circ}$ and the position is unconstrained along a single wall. The update
+therefore accepts only matches close to the predicted pose, rejects any
+correction larger than 0.30~m or 0.17~rad, and relies on the sheets and the known
+start pose to resolve the symmetry.
+
+\subsubsection{Pose Output and Transforms}
+
+The estimate is published as the pose of \texttt{base\_link} in \texttt{map},
+with the $x$, $y$ and yaw variances from $\mathbf{P}$ placed in the usual
+$6\times 6$ covariance layout and the unobserved $z$, roll and pitch variances set
+to a large value so that consumers do not treat them as known.
+
+The \texttt{map}~$\rightarrow$~\texttt{odom} transform is computed from the
+estimated pose and the pose of the ZED odometry converted to \texttt{base\_link}:
+\begin{equation}
+  T_{\text{map}\rightarrow\text{odom}} = T_{\text{map}\rightarrow\text{base}}\;
+  T_{\text{odom}\rightarrow\text{base}}^{-1}.
+\end{equation}
+Other packages can then transform data into
+\texttt{map} at its capture time, and corrections from the sheets and walls
+appear as a smooth shift of \texttt{odom} relative to \texttt{map}.
+
 
 \subsection{Mission Controller Package}
 \subsection{Navigation Package}
 
 % ==================================
 \section{Results and Discussion}
-Two runs where conducted on the day of the test. The first run was unsuccessful as the car did not move from the starting square and could not detect any of the targets in view. This was due to high detected localization error, causing the safeguards within the mission controller and navigation to prevent the car from moving until the error was resolved.
+Two runs were conducted on the day of the test. The first run was unsuccessful as the car did not move from the starting square and could not detect any of the targets in view. This was due to high detected localization error, causing the safeguards within the mission controller and navigation to prevent the car from moving until the error was resolved.
 
 The second run yielded more results as the car explored the area for roughly 5 minutes and detected 7 out of 12 targets. 
 
