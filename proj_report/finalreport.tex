@@ -136,12 +136,13 @@ The controller decides whether to accept Start, Stop, and Reset requests from th
 \end{figure}
 
 \subsection{Mapping, Localization and Navigation}
+\subsubsection{Mapping}
 The Mapping package gives the rest of the system a map of the arena and a set of places from which to search it. It works in two phases. The first phase runs before the timed run and the second runs during it.
 
-\subsubsection{Premapping Phase}
+\paragraph{Premapping Phase}
 In the premapping phase, the car is driven by hand for one lap of the arena, starting on the start mark. The ZED2i point cloud is levelled using the camera pose from the odometry. Points above a height threshold are kept as obstacle points. Each is integrated into a log-odds occupancy grid with a resolution of 5\,cm. Free space is carved along the ray from the camera to each obstacle cell, and the obstacle cell is marked occupied. Cells that were never observed stay unknown. After the drive, an offline tool fits the court walls to the grid. It uses RANSAC to find the court axes, pairs wall bands whose spacing matches the court size of $9.72 \times 6.38$\,m, and refines each wall with a total least squares line fit. The ratio of the fitted wall spacing to the known court size gives the odometry scale error. The glass entrance wall returns almost no usable points, so it is placed from the opposite wall and the court size instead of being searched for. The fitted corners define the map frame, with its origin at the red corner zone and its axes along the walls. The grid is resampled into this frame to give the prior map. Cells outside the walls and on the walls are set occupied, so the court is closed even where a wall was smeared or not seen. A narrow band just inside each wall is set free unless it is unknown, because smeared wall points there are not obstacles. The prior map has the walls and obstacles cleaned up, has the 4 exits applied, is saved in the standard map-server format and published on \texttt{/prior\_map}.
 
-\subsubsection{Run Phase}
+\paragraph{Run Phase}
 \label{sec:mapping-run}
 In the run phase, a live map node republishes the prior map on \texttt{/map} straight away, so that the Navigation stack has a map before the car moves. The node represents each obstacle as the smallest rectangle around its occupied blob. Each camera frame is placed in the map frame using the pose from the Localization package and integrated into a separate evidence grid that holds camera data only. Once per second, each rectangle is searched for near its prior position and its sides are fitted to the faces that the camera has seen. A side that was never seen stays where the prior map put it. A rectangle whose cells are seen as free floor and is found nowhere nearby is dropped. Solid evidence that no rectangle explains is added as a new obstacle. The walls and everything outside the court are never changed. The published map is redrawn from the rectangles, so smear in the evidence does not reach the Navigation stack, and it is republished only when it changes. The map is therefore only as accurate as the pose from the Localization package.
 
@@ -149,32 +150,38 @@ The Mapping package also publishes the search viewpoints used by the mission con
 
 By default, Mapping loads this fixed list and publishes it once at startup. Updates to the live map leave the default list unchanged. Mission Control uses Navigation's travel-time estimates to choose among the candidates during the run.
 
-\smallbreak
-The Localization package's main function is to maintain the location of the robot with respect to the map frame. For this purpose, it has to subscribe to the sensor and mapping topics.
+\subsubsection{Localization}
+
+The Localization package's main function is to maintain the location of the robot with respect to the map frame. In the initial proposal, the localization node is set to subscribe to the mapping and sensor packages only. 
 The input would then be used in an Extended Kalman Filter with a landmark-based model for the sensor component and visual odometry alongside IMU output for the motion component. 
 The desired output would be the pose of the car in map frame. The output will be published to a pose topic at set interval and subscribed by the mission controller package and the navigation stack.
 
-\smallbreak
+Further development following in the initial proposal showed that additional models were needed to support the localization 
+calculation amidst high values of uncertainty while driving the car around the mock disaster area. These additions, and the
+way they operate together with the originally proposed models, are described in
+Section~\ref{sec:localization-setup} of Section~\ref{sec:experimental-setup}.
+
+\subsubsection{Navigation}
 The Navigation package turns each goal pose from the mission controller into motion of the car, and answers the controller's travel-time queries. It is built on the Nav2 stack of ROS2 Foxy and configured for a car that cannot turn on the spot. It has four parts: a global planner, a path follower, a recovery behaviour, and a safety gate in front of the car driver.
 
-\subsubsection{Path Planning}
+\paragraph{Path Planning}
 The global planner is Nav2's Smac planner, a hybrid A* search with a Dubins motion model, so every planned path drives forwards. It plans on a global costmap built from the map published by the Mapping package, the obstacles seen by the camera, and an inflation layer (radius 0.55\,m). The planner uses the car's minimum turning radius multiplied by a margin of 1.15, so that the path never asks for a turn at full lock and the follower keeps some steering in reserve to correct errors.
 
-\subsubsection{Path Following and Recovery}
+\paragraph{Path Following and Recovery}
 The path follower is Regulated Pure Pursuit. It steers along the arc to a lookahead point at distance $L_d$ on the path, with curvature
 \begin{equation}
   \kappa = \frac{2\,y_\ell}{L_d^{2}},
 \end{equation}
 where $y_\ell$ is the lateral offset of the lookahead point in the car frame. The lookahead is 0.8\,m, kept between 0.6\,m and 1.2\,m. The speed is reduced near obstacles and on tight curves, and the follower stops if it predicts a collision within the next second. A behaviour tree replans every 2\,s while the car drives. When a goal fails, the tree clears the costmaps, waits 2\,s, backs up 0.5\,m at 0.15\,m/s once, and then reports the failure to the mission controller. There is no spin-in-place recovery, because the car cannot rotate on the spot.
 
-\subsubsection{Travel-Time Estimation}
+\paragraph{Travel-Time Estimation}
 Before each decision, the mission controller asks for the travel time to many candidate goals within 1\,s, which is too short to run the hybrid A* planner for each one. A cost service therefore estimates travel times on the global costmap instead. Each cell is given the speed the path follower would drive there: full speed in open space, slower near obstacles, and impassable where the padded footprint does not fit. One Dijkstra search from the start gives the time $T_{\mathrm{grid}}$ to every cell, so one search answers all goals of a round. Because the grid ignores heading, the estimate is
 \begin{equation}
   T = \max\!\left(T_{\mathrm{grid}},\ \frac{\ell_{D}}{v_{\max}}\right),
 \end{equation}
 where $\ell_{D}$ is the Dubins path length to the goal pose and $v_{\max}$ is the cruise speed of 0.5\,m/s. A goal is reported unreachable if every arc on which the car could arrive at it hits an obstacle within one turning radius, for example a goal facing away from a nearby wall.
 
-\subsubsection{Safety Watchdog}
+\paragraph{Safety Watchdog}
 The last node before the car driver is a watchdog. It sends zero velocity when the pose from the Localization package is stale or too uncertain, when the camera point cloud is stale, or when velocity commands stop arriving during a drive. Because the driver has only discrete throttle steps, the watchdog sends whole steps instead of a speed ramp, keeps the commanded curvature when it changes the speed, low-pass filters the steering with a 0.25\,s time constant, and limits it to the car's full lock. It also stops forward motion while more than three camera points lie in a box ahead of the car whose length is the braking distance at the current speed.
 
 % ==================================
@@ -199,7 +206,8 @@ The training and validation footage came from an office session and a single squ
 Small, edge-on and blurred stars remained the detector's most common miss, and distant stars and sheets were the usual source of unknown colour readings. The colour reader returns no colour rather than guessing when a box is small or ambiguous. The voter decides only after repeated agreeing readings and never changes its decision, because the mission acts on the first exit clue. Orange and brown hues count as no colour after brown cardboard was once read as red. The remaining detector errors on validation included \texttt{THREAT} boxes on cardboard, a small object and a person, at confidences of 0.54 and below. A \texttt{THREAT}-specific confidence threshold of about 0.6 removes these errors offline~\cite{vision-records}.
 
 % ==================================
-\section{Experimental Setup}
+\section{Experimental Setup}\label{sec:experimental-setup}
+
 \subsection{YOLO Detection Package}
 \label{sec:vision-setup}
 The team evaluated the detector variants offline on three held-out squash-court clips containing 207 labelled images. On this validation set, \texttt{v2\_synth} recorded a bounding-box mAP of 0.88 at an intersection-over-union threshold of 0.50 and 0.60 averaged over thresholds from 0.50 to 0.95. It matched 117 of 129 labelled standee boxes with the correct class and detected 29 of 40 labelled stars. The corresponding \texttt{v2\_real} counts were 113 and 21. The validation clips came from one session~\cite{vision-records}.
@@ -215,6 +223,7 @@ The mapping handoff records manual premapping drives on the same court. The one-
 \subsection{Localization Package}
 \label{sec:localization-setup}
 The localization tests exercise the filter with scripted motion and observations, including bearing wraparound, measurement rejection and wall corrections. A ROS2 launch test uses simulated odometry to check the pose frame, covariance, timestamps and publication rate. These tests do not provide a pose-error measurement for the real car~\cite{localization-tests}.
+The exact calculations that are tested are as follows:
 
 \subsubsection{Coordinate Frame and State}
 
@@ -246,8 +255,7 @@ where $\mathbf{F}$ is the Jacobian of the motion with respect to the state,
 $\mathbf{G}$ rotates the increment noise into the map frame and
 $\mathbf{Q} = \operatorname{diag}(\boldsymbol{\sigma}^2)$. A small constant noise
 term is also added every step, which acts as a covariance floor. Without it,
-repeated updates at a standstill would shrink the covariance to an unrealistically
-small value.
+constant updates without movement could reduce the covariance to an exceedingly small number.
 
 The increment comes from the first available source in the following order.
 \begin{enumerate}
