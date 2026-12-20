@@ -44,7 +44,7 @@
       \bfseries
       \setlength{\tabcolsep}{10pt}
       \begin{tabular}{cc}
-        Htet Koko & Lorenzo Maryse Kristen B. (1007688)
+        Htet Koko (1007827) & Lorenzo Maryse Kristen B. (1007688)
       \end{tabular}
     } \\ [1.0em]
     Group 7 First Responders \\
@@ -92,7 +92,11 @@ Appendix~\ref{app:tasks} lists the team contributions.
 \label{sec:vision}
 The perception package uses YOLO11s fine-tuned from COCO weights with 640-pixel inputs. The detector has six classes: the four standee classes, the exit star and the coloured floor sheet. The team split the ZED recordings by clip into 989 real training images and 207 real validation images. The \texttt{v2\_synth} training set added 1,000 images made by compositing printed target designs onto real training frames. The validation set remained unchanged across the two v2 models~\cite{vision-records}.
 
+The team selected \texttt{v2\_synth} over \texttt{v2\_real}. Both models reached the same mAP at 0.50, and \texttt{v2\_real} scored higher when averaged over stricter thresholds, which reflects tighter boxes. \texttt{v2\_synth} assigned the correct class to more standees and found more stars, and the exit decision depends on the star. The synthetic images also included two \texttt{THREAT} designs absent from the recordings, which the real-only models rarely named~\cite{vision-records}.
+
 For each accepted standee box, the node combines registered depth and camera intrinsics to estimate a position. It uses the transform at the image timestamp to express that position in the map frame. A separate reader uses the hue of the star and votes across frames before publishing an exit clue. The report writer groups repeated standee sightings and votes on the class before writing the target list~\cite{vision-pipeline}.
+
+The same colour reader, with separate thresholds, reads the coloured corner sheets detected by the floor-sheet class. Because a sheet box contains mostly wooden floor, the floor preset takes the winning colour's share over coloured pixels only and treats the wood hue band as no colour. The node publishes each sheet's colour and position for Mapping, and its range and bearing as a landmark observation for Localization~\cite{vision-records,vision-pipeline}.
 
 \subsection{Task and Goal Representation}
 \label{sec:mission-policy}
@@ -188,13 +192,21 @@ The glass wall produced too few usable depth returns for a reliable direct fit. 
 
 The challenge brief describes starting with only the arena dimensions and an entry point. The later scoring sheet permits localization against a prerecorded map and explicitly penalizes hardcoded targets or an exit. It also specifies that obstacle layouts and target positions are set on the day and are not supplied in advance~\cite{challenge-brief,scoring-sheet}. The supplied poses are fixed search candidates derived from an arena map. The system derives its target reports and selects its exit colour from perception. The available rules do not explicitly address an offline, layout-specific viewpoint list, and its acceptance by the course staff is unconfirmed.
 
+\subsection{Perception Challenges}
+\label{sec:vision-challenges}
+The training and validation footage came from an office session and a single squash-court afternoon, under two lighting setups. Validation on clips from that afternoon is therefore likely optimistic, and no independent test session was available. The validation set held no green stars and only 10 \texttt{INJURED} boxes, so those results carry little weight. Two \texttt{THREAT} designs never appeared in the recordings. To cover them, the team composited the printed designs onto real training frames to produce the synthetic images~\cite{vision-records}.
+
+Small, edge-on and blurred stars remained the detector's most common miss, and distant stars and sheets were the usual source of unknown colour readings. The colour reader returns no colour rather than guessing when a box is small or ambiguous. The voter decides only after repeated agreeing readings and never changes its decision, because the mission acts on the first exit clue. Orange and brown hues count as no colour after brown cardboard was once read as red. The remaining detector errors on validation included \texttt{THREAT} boxes on cardboard, a small object and a person, at confidences of 0.54 and below. A \texttt{THREAT}-specific confidence threshold of about 0.6 removes these errors offline~\cite{vision-records}.
+
 % ==================================
 \section{Experimental Setup}
 \subsection{YOLO Detection Package}
 \label{sec:vision-setup}
 The team evaluated the detector variants offline on three held-out squash-court clips containing 207 labelled images. On this validation set, \texttt{v2\_synth} recorded a bounding-box mAP of 0.88 at an intersection-over-union threshold of 0.50 and 0.60 averaged over thresholds from 0.50 to 0.95. It matched 117 of 129 labelled standee boxes with the correct class and detected 29 of 40 labelled stars. The corresponding \texttt{v2\_real} counts were 113 and 21. The validation clips came from one session~\cite{vision-records}.
 
-The separate star-colour check supplied labelled star boxes to the colour reader. Of 39 readable validation boxes, the reader returned 34 matching colours and five unknowns. This set contained no green stars. These offline checks use labelled recordings and do not establish the car's final-run detection or exit performance~\cite{star-colour-records}.
+The separate star-colour check supplied labelled star boxes to the colour reader. Of 39 readable validation boxes, the reader returned 34 matching colours and five unknowns. This set contained no green stars. On labelled corner-sheet boxes, the floor preset returned 103 correct colours and 26 unknowns from 129 readable validation boxes. Neither reader returned a wrong colour on the train or validation boxes~\cite{star-colour-records,floor-colour-records}.
+
+The team also ran the full chain of detector, colour reader and voter on every second frame of all 43 recordings. It decided the colour correctly in 12 of the 14 clips containing a star, between 0.5 and 9.3\,s after the start of the clip. It made no wrong decisions and no decisions in the 29 clips without a star. In one undecided clip, the only stars were distant and blurred. The other clip showed blue and green stars together, and the voter declined to choose~\cite{vision-records}. These offline checks use labelled recordings and do not establish the car's final-run detection or exit performance~\cite{star-colour-records}.
 
 \subsection{Mapping Package}
 \label{sec:mapping-setup}
@@ -447,7 +459,7 @@ The first-run account and the navigation tests identify localization and reliabl
 \midrule
 Maryse & Localization (\ref{sec:localization-setup}) & Localization package: EKF pose estimation, sensor fusion, \texttt{map} $\rightarrow$ \texttt{odom} transform \\
 Kiran  & Mapping (\ref{sec:mapping-setup}) & Mapping package: occupancy grid, exploration viewpoints \\
-Koko   & Vision and YOLO Detection (\ref{sec:vision}, \ref{sec:vision-setup}) & Perception package: vision model, standee detections, exit clue \\
+Koko   & Vision and YOLO Detection (\ref{sec:vision}, \ref{sec:vision-challenges}, \ref{sec:vision-setup}) & Perception package: vision model, standee detections, exit clue \\
 Darren & Navigation (\ref{sec:navigation-setup}) & Navigation package: path planning, travel time estimation, goal execution \\
 Ryan & Task and Goal Representation (\ref{sec:mission-policy}) & Mission controller package, mission controller dashboard (shared), system integration, and shared ROS2 interface contracts and tests \\
 \bottomrule
@@ -473,6 +485,8 @@ Team 7, ``Mapping handoff,'' project repository, \path{mapping_package/HANDOFF.m
 SUTD 50.047 Mobile Robotics, ``Search and Rescue Course Challenge,'' pp. 3--4, \path{Mobile_Robotics_Course_Challenge_2026.pdf}.
 \bibitem{star-colour-records}
 Team 7, ``Colour reader on labelled star boxes,'' project repository, \path{yolo_model/reports/star_colour/boxes_result.md}.
+\bibitem{floor-colour-records}
+Team 7, ``Colour reader on labelled floor-sheet boxes,'' project repository, \path{yolo_model/reports/floor_colour/boxes_result.md}.
 \bibitem{mapping-tests}
 Team 7, ``Mapping wall, live-map and viewpoint tests,'' project repository, \path{mapping_package/test/}.
 \bibitem{localization-tests}
