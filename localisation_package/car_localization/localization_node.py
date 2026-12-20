@@ -33,9 +33,7 @@ def initial_cov_from_msg(cov36, fallback):
         return np.array(fallback, dtype=float)
     return P
 
-# ======================================================================
 # Core filter
-# ======================================================================
 class EKFilterCore:
 
     def __init__(self, params: dict):
@@ -120,7 +118,6 @@ class EKFilterCore:
         g, g_dt = (0.0, 0.0)
         if self.use_imu:
             g, g_dt = self.imu.take()
-            # learn gyro bias whenever the car is stopped, on every path
             self.imu.update_bias(self.imu._last_w, abs(control['speed']) < 0.01)
 
         if self.vo_as_motion and self._vo_cov is not None:
@@ -161,9 +158,6 @@ class EKFilterCore:
         return self.state.copy(), self.P.copy()
 
 
-# ======================================================================
-# ROS 2 node
-# ======================================================================
 class EKFilterNode(Node):
     def __init__(self):
         super().__init__('localization_node')
@@ -186,20 +180,18 @@ class EKFilterNode(Node):
         # filter parameters
         self.declare_parameter('init_pose', [0.5, 0.5, 0.0])
         self.declare_parameter('init_std', [0.2, 0.2, 0.2])
-        self.declare_parameter('wheelbase', 0.27)                           # measure (m)
-        self.declare_parameter('max_steer', 0.5)                            # rad
-        self.declare_parameter('process_noise_std', 0.05)    # position noise, fraction of distance
-        self.declare_parameter('process_noise_yaw', 0.15)    # heading noise, rad per metre
+        self.declare_parameter('wheelbase', 0.27)                          
+        self.declare_parameter('max_steer', 0.5)                           
+        self.declare_parameter('process_noise_std', 0.05)    
+        self.declare_parameter('process_noise_yaw', 0.15)    
         self.declare_parameter('use_imu', False)
-        self.declare_parameter('gyro_sigma', 0.01)                          # rad/s
-        self.declare_parameter('gyro_bias', 0.0)                            # rad/s
+        self.declare_parameter('gyro_sigma', 0.01)                          
+        self.declare_parameter('gyro_bias', 0.0)                            
 
-        # landmark map (parallel arrays), same frame as the occupancy grid
         self.declare_parameter('landmark_ids', [1, 2, 3, 4])
         self.declare_parameter('landmark_x', [0.38, 6.00, 0.38, 6.00])
         self.declare_parameter('landmark_y', [0.535, 9.185, 9.185, 0.535])
 
-        # sensor model
         self.declare_parameter('range_sigma_a', 0.05)
         self.declare_parameter('range_sigma_b', 0.01)
         self.declare_parameter('bearing_sigma', 0.03)
@@ -207,13 +199,13 @@ class EKFilterNode(Node):
         self.declare_parameter('min_range', 0.3)
         self.declare_parameter('max_range', 9.0)
         self.declare_parameter('use_vo', False)
-        self.declare_parameter('vo_topic', '/zed/zed_node/odom')       # check with ros2 topic list
+        self.declare_parameter('vo_topic', '/zed/zed_node/odom')       
         self.declare_parameter('vo_sigma_xy', 0.05)
         self.declare_parameter('vo_sigma_yaw', 0.03)
         self.declare_parameter('vo_gate_chi2', 11.34)
-        self.declare_parameter('vo_cam_in_base', [0.0, 0.0, 0.0])      # camera pose in base_link
+        self.declare_parameter('vo_cam_in_base', [0.0, 0.0, 0.0])      
         self.declare_parameter('noise_scale', 2.0)
-        self.declare_parameter('min_sigma', [0.005, 0.005, 0.005])      # camera pose in base_link
+        self.declare_parameter('min_sigma', [0.005, 0.005, 0.005])      
         self.add_on_set_parameters_callback(self._on_params)
 
         self.declare_parameter('vo_relative', True)
@@ -238,7 +230,6 @@ class EKFilterNode(Node):
         self.wheelbase = gp('wheelbase').value
         self.max_steer = gp('max_steer').value
 
-        # ---- Core filter ----
         landmarks = {int(i): (float(x), float(y)) for i, x, y in
                      zip(gp('landmark_ids').value, gp('landmark_x').value,
                          gp('landmark_y').value)}
@@ -275,11 +266,10 @@ class EKFilterNode(Node):
             'wall_min_points': gp('wall_min_points').value,
         })
 
-        # ---- Latest inputs ----
         self.latest_cmd = (0.0, 0.0)        # (v, w) from cmd_vel
-        self.latest_speed = None            # measured speed from robot_odom
-        self.odom_pose = None               # (x, y, yaw) of robot_odom, in odom_frame
-        self.grid = None                    # latest OccupancyGrid
+        self.latest_speed = None            
+        self.odom_pose = None               
+        self.grid = None                   
 
         self.vo_as_motion = gp('vo_as_motion').value
         self._prev_odom = None
@@ -319,7 +309,7 @@ class EKFilterNode(Node):
                                  self._on_imu, self.sensor_qos)
         self.create_subscription(OccupancyGrid, gp('map_topic').value,
                                  self._on_map, self.latched_qos)
-        # RViz "2D Pose Estimate" re-initialises the filter
+
         self.create_subscription(PoseWithCovarianceStamped, 'initialpose',
                                  self._on_initial_pose, self.default_qos)
 
@@ -340,7 +330,6 @@ class EKFilterNode(Node):
             f'Filter node started: {len(landmarks)} landmarks, '
             f'use_imu={gp("use_imu").value}, tf_mode={self.tf_mode}')
 
-    # ------------------------------------------------------------ callbacks
     def _on_measurement(self, msg: Float32MultiArray):
         """Convert [id, range, bearing, ...] into LandmarkObservations and update."""
         d = list(msg.data)
@@ -366,17 +355,15 @@ class EKFilterNode(Node):
         cur = (p.position.x, p.position.y, quat_to_yaw(p.orientation))
 
         if self.vo_as_motion and self._prev_odom is not None:
-            # camera motion between the two samples, in the previous camera frame
             dc = se2_mul(se2_inv(self._prev_odom), cur)
-            # convert to base_link motion: base_delta = C * camera_delta * C^-1
             dx, dy, dth = se2_mul(se2_mul(self._cam_in_base, dc), self._cam_in_base_inv)
-            if math.hypot(dx, dy) < 0.5 and abs(dth) < 0.5:        # skip tracking-loss jumps
+            if math.hypot(dx, dy) < 0.5 and abs(dth) < 0.5:   
                 self.filter.add_vo_delta(dx, dy, dth, msg.pose.covariance)
 
         self._prev_odom = cur
         self.odom_pose = se2_mul(cur, self._cam_in_base_inv)
 
-    def _on_vo(self, msg: Odometry):                               # only if use_vo is true
+    def _on_vo(self, msg: Odometry):                              
         now = self.get_clock().now()
         if (now - self._last_vo).nanoseconds < 0.2e9:
             return
@@ -401,7 +388,7 @@ class EKFilterNode(Node):
         self._last_wall = now
 
         buf = np.frombuffer(msg.data, dtype=np.uint8).reshape(-1, msg.point_step)
-        buf = buf[::max(1, buf.shape[0] // 20000)]                 # ~20k points is plenty
+        buf = buf[::max(1, buf.shape[0] // 20000)]               
         off = {f.name: f.offset for f in msg.fields}
         xyz = np.stack([np.ascontiguousarray(buf[:, off[k]:off[k] + 4]).view(np.float32).ravel()
                         for k in ('x', 'y', 'z')], axis=1)
@@ -411,7 +398,7 @@ class EKFilterNode(Node):
         R = np.array([[1 - 2*(q.y**2 + q.z**2), 2*(q.x*q.y - q.z*q.w), 2*(q.x*q.z + q.y*q.w)],
                     [2*(q.x*q.y + q.z*q.w), 1 - 2*(q.x**2 + q.z**2), 2*(q.y*q.z - q.x*q.w)],
                     [2*(q.x*q.z - q.y*q.w), 2*(q.y*q.z + q.x*q.w), 1 - 2*(q.x**2 + q.y**2)]])
-        pb = xyz @ R.T + np.array([t.x, t.y, t.z])                 # points in base_link
+        pb = xyz @ R.T + np.array([t.x, t.y, t.z])                
 
         keep = ((pb[:, 2] > 0.05) & (pb[:, 2] < 0.6) &
                 (np.hypot(pb[:, 0], pb[:, 1]) < self.wall_max_range))
@@ -426,7 +413,6 @@ class EKFilterNode(Node):
             
     def _on_imu(self, msg: Imu):
         t = msg.header.stamp.sec + msg.header.stamp.nanosec * 1e-9
-        # TODO: confirm the sign on the car: turning LEFT must give positive angular_velocity.z
         self.filter.add_imu_sample(msg.angular_velocity.z, t)
 
     def _on_map(self, msg: OccupancyGrid):
@@ -436,8 +422,6 @@ class EKFilterNode(Node):
 
     def _on_initial_pose(self, msg: PoseWithCovarianceStamped):
         p = msg.pose.pose
-        # The sender's [x, y, yaw] covariance (Mission Control: how well the car is placed);
-        # init_std when the message carries none (all zeros, e.g. some RViz versions) or a bad one.
         fallback = np.diag(np.square(self.filter.params['init_std']))
         cov = initial_cov_from_msg(msg.pose.covariance, fallback)
         self.filter.reset([p.position.x, p.position.y, quat_to_yaw(p.orientation)], cov)
@@ -468,7 +452,6 @@ class EKFilterNode(Node):
                     self.filter.base.L = p.value
         return SetParametersResult(successful=True)
 
-    # ------------------------------------------------------------ helpers
     def _build_control(self):
         """Speed from robot_odom (measured), steering angle from cmd_vel: delta = atan(L w / v)."""
         v_cmd, w_cmd = self.latest_cmd
@@ -492,9 +475,8 @@ class EKFilterNode(Node):
         v = self.grid.data[row * info.width + col]
         if v < 0:
             return None
-        return v < 50 ## From Kiran's README -> Unobserved is 50%
+        return v < 50
 
-    # ------------------------------------------------------------ outputs
     def _publish_estimate(self):
         state, P = self.filter.estimate()
         x, y, th = state
@@ -536,7 +518,6 @@ class EKFilterNode(Node):
             t.child_frame_id = self.base_frame
             tx, ty, tth = x, y, th
         else:
-            # map -> odom = T_map_base * inverse(T_odom_base), using the robot_odom pose
             if self.odom_pose is None:
                 self.get_logger().warn('No robot_odom yet, cannot publish map->odom',
                                        throttle_duration_sec=5.0)

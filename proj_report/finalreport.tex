@@ -39,14 +39,14 @@
       \begin{tabular}{ccc}
         Kiran Ratheesh (1007819) & Ryan Tan (1008153) & Darren Tan (1007859)
       \end{tabular}
-    } \\[0.6em]
+    }\\
     {
       \bfseries
       \setlength{\tabcolsep}{10pt}
       \begin{tabular}{cc}
         Htet Koko (1007827) & Lorenzo Maryse Kristen B. (1007688)
       \end{tabular}
-    } \\ [1.0em]
+    } \\
     Group 7 First Responders \\
     Singapore University of Technology and Design (SUTD)
 } 
@@ -60,13 +60,12 @@
 \pagestyle{empty}
 
 \section{Introduction}
-In the event of a major disaster, search and rescue operations tend to be extremely dangerous and resource intensive.
-Due to volatile conditions and unstable infrastructure, extensive preparation and training are needed to minimize casualties efficiently. Even with near perfect execution of protocols by rescue personnel,
+In the event of a major disaster, search and rescue operations tend to be extremely dangerous and resource intensive. Even with near perfect execution of protocols by rescue personnel,
 there may still be times when loss is unavoidable. However, with advancements in robotics technology, it can be possible for some of the dangers to be reduced.
-An autonomous robot designed to search for injured persons while avoiding potentially dangerous obstacles could allow rescue personnel to thoroughly map hazardous terrain and plan more effective and safer routes.
+An autonomous robot designed to search for injured persons could allow rescue personnel to map hazardous terrain and plan more effective and safer routes.
 
-As a proof of concept, a small four-wheeled car equipped with a Zed2 stereo camera and an integrated Inertial Measurement Unit (IMU) will be programmed using ROS2 to independently drive through an approximately 7m by 10m mock disaster area and look for different classes of people of interest.
-The car will start from a randomized corner of the simulated terrain and end at a location based on what it scans. By the end of each run, the car has to correctly identify the class of the person of interest and their location in map coordinates to gain points according to the rubrics. Additionally, it has to be able to avoid obstacles and exit at the correct location within a specified time limit.
+As a proof of concept, a small four-wheeled car equipped with a Zed2 stereo camera and an integrated Inertial Measurement Unit (IMU) will be programmed using ROS2 to independently drive through an approximately 7m by 10m mock disaster area.
+By the end of each run, the car has to correctly identify the class of the person of interest and their location in map coordinates to gain points according to the rubrics. Additionally, it has to be able to avoid obstacles and exit at the correct location within a specified time limit.
 
 This report will cover the methodology of the team's implementation of the car's software system, the considerations and challenges the team identified and the results of subsequent testing. The scope of development covers the car's localization, mapping and navigation systems.
 Since the car's main sensor is its stereo camera, processing of its output and use of a computer vision model for object detection falls under one package: the YOLO detection package.
@@ -84,7 +83,8 @@ Figure~\ref{fig:sysarchi} shows the proposed architecture of the autonomous car.
   \label{fig:sysarchi}
 \end{figure}
 
-The shared ROS2 interfaces define how the packages exchange data and commands. The mission controller receives the car's pose from Localization, search viewpoints from Mapping, and target reports and the exit clue from Perception. It asks Navigation for travel-time estimates between two poses in the map frame, so it can estimate the drive from a candidate viewpoint to the exit before deciding whether to visit that viewpoint. Contract tests use stand-in ROS2 nodes to check delivery of the retained viewpoint list to a late subscriber, exchange of explicit poses and an unreachable status through the travel-time service, and exchange of a navigation goal and its result.
+The shared ROS2 interfaces define how the packages exchange data and commands. The mission controller receives the car's pose from Localization, search viewpoints from Mapping, and target reports and the exit clue from Perception. It asks Navigation for travel-time estimates between two poses in the map frame, so it can estimate the drive from a candidate viewpoint to the exit before deciding whether to visit that viewpoint. 
+% Contract tests use stand-in ROS2 nodes to check delivery of the retained viewpoint list to a late subscriber, exchange of explicit poses and an unreachable status through the travel-time service, and exchange of a navigation goal and its result.
 
 Appendix~\ref{app:tasks} lists the team contributions with respect to each package.
 
@@ -154,10 +154,10 @@ By default, Mapping loads this fixed list and publishes it once at startup. Upda
 
 The Localization package's main function is to maintain the location of the robot with respect to the map frame. In the initial proposal, the localization node is set to subscribe to the mapping and sensor packages only. 
 The input would then be used in an Extended Kalman Filter with a landmark-based model for the sensor component and visual odometry alongside IMU output for the motion component. 
-The desired output would be the pose of the car in map frame. The output will be published to a pose topic at set interval and subscribed by the mission controller package and the navigation stack.
+The desired output would be the pose of the car in map frame which is published to a pose topic at set interval and subscribed by the mission controller package and the navigation stack.
 
-Further development following in the initial proposal showed that additional models were needed to support the localization 
-calculation amidst high values of uncertainty while driving the car around the mock disaster area. These additions, and the
+In the actual runs in the mock disaster area, it was found that additional models were needed to support the localization 
+calculation amidst high values of uncertainty while driving the car around it. These additions, and the
 way they operate together with the originally proposed models, are described in
 Section~\ref{sec:localization-setup} of Section~\ref{sec:experimental-setup}.
 
@@ -188,11 +188,11 @@ The last node before the car driver is a watchdog. It sends zero velocity when t
 \section{Challenges Faced and Mitigation Strategies}
 \subsection{Hardware Challenges}
 Compared to simulation, the car was heavier and started with a stutter. As a result, the car needed more time to move at the desired velocity when moving from rest and involved a lot of stuttering before running smoothly. 
-The car operates on Ackermann steering so its only options for movement are forwards, backwards, and turning left and right. Taking into account the time limit the car has to operate under, having the car start and stop to make sharp turns around the area would be inefficient. 
+Taking into account the time limit the car has to operate under, having the car start and stop to make sharp turns around the area would likely be inefficient. 
 As such, to mitigate the problem, the Dubins path algorithm is used to ensure that the car could move around the area with minimal need to stop. 
 
-Due to the stuttering, the Zed2 camera's IMU which was used in the calculation of the car's odometry, also became unreliable. The stuttering contributes to the noise that is picked up by the IMU, which also affects calculation in both the mapping and localization packages.
-During the testing, dependence on the stereo camera was increased with IMU later being excluded completely in the final run to deal with the noise.
+% Due to the stuttering, the Zed2 camera's IMU which was used in the calculation of the car's odometry, also became unreliable. The stuttering contributes to the noise that is picked up by the IMU, which also affects calculation in both the mapping and localization packages.
+% During the testing, dependence on the stereo camera was increased with IMU later being excluded completely in the final run to deal with the noise.
 
 \subsection{Arena Challenges}
 The glass wall produced too few usable depth returns for a reliable direct fit. Mapping inferred its location from the opposite wall and the known court dimensions. Localization used the three solid walls for its point-cloud updates. Narrow passages also created a trade-off between camera coverage and reachability, as the two viewpoints retained in the right-wall corridor illustrate~\cite{mapping-handoff,viewpoint-list}.
@@ -447,7 +447,7 @@ The system combined stereo perception, localization, mapping and navigation unde
 The first-run account and the navigation tests identify localization and reliable motion as priorities for further testing. A future evaluation should record the map-frame pose and its covariance, navigation goal results, and exit-clue messages together.
 
 % ==================================
-\clearpage
+% \clearpage
 \raggedbottom
 \useRomanappendicesfalse
 \appendices
