@@ -86,7 +86,7 @@ Figure~\ref{fig:sysarchi} shows the proposed architecture of the autonomous car.
 
 The shared ROS2 interfaces define how the packages exchange data and commands. The mission controller receives the car's pose from Localization, search viewpoints from Mapping, and target reports and the exit clue from Perception. It asks Navigation for travel-time estimates between two poses in the map frame, so it can estimate the drive from a candidate viewpoint to the exit before deciding whether to visit that viewpoint. Contract tests use stand-in ROS2 nodes to check delivery of the retained viewpoint list to a late subscriber, exchange of explicit poses and an unreachable status through the travel-time service, and exchange of a navigation goal and its result.
 
-Appendix~\ref{app:tasks} lists the team contributions.
+Appendix~\ref{app:tasks} lists the team contributions with respect to each package.
 
 \subsection{Vision Model and Training}
 \label{sec:vision}
@@ -105,7 +105,7 @@ A real search and rescue robot works under the same pressures as the car in this
 The mission controller turns this trade-off into one decision: where the car should drive next. Each run has three scored objectives. The car must report the class and position of up to 12 standees, enter the exit zone that the coloured star indicates, and do so before the time cap. Each contact with an obstacle, wall, or target costs a point, up to the scoring sheet's five-point limit~\cite{scoring-sheet}. The controller estimates how many standees remain unfound from the target report, or from distinct detections before a report arrives.
 
 \subsubsection{Goal Representation}
-Every goal is a pose $(x, y, \theta)$ in the arena map frame. The controller sends one goal at a time to the navigation stack and waits for its result before it chooses the next. There are two kinds of goal. A \emph{search viewpoint} is a pose from which the camera can inspect obstacle and wall faces that could hide a standee. An \emph{exit goal} is a pose inside one of the four corner zones, with a reference heading. In the default configuration, Mapping publishes a fixed set of search candidates computed offline from the arena map. Section~\ref{sec:mapping-run} describes how the poses were selected and where reachability was limited.
+Every goal is a pose $(x, y, \theta)$ in the arena map frame. The controller sends one goal at a time to the navigation stack and waits for its result before it chooses the next. There are two kinds of goal. A \emph{search viewpoint} is a pose from which the camera can inspect obstacle and wall faces that could hide a standee. An \emph{exit goal} is a pose inside one of the four corner zones, with a reference heading. In the default configuration, Mapping publishes a fixed set of search candidates computed from the arena map. Section~\ref{sec:mapping-run} describes how the poses were selected and where reachability was limited.
 
 \subsubsection{Mission State Machine}
 The controller keeps a small state machine with the states READY, RUNNING, STOPPING, STOPPED, and FINISHED. A run moves from READY to RUNNING when the operator starts it. While RUNNING, the controller repeats a loop of three phases: request travel-time estimates, choose a goal, and navigate to it. The run ends in one of three outcomes: \texttt{exit\_goal\_reached}, \texttt{exit\_goal\_failed}, or \texttt{deadline\_reached}. The mission clock starts when the first goal is sent and stops the run at 600\,s.
@@ -140,7 +140,7 @@ The controller decides whether to accept Start, Stop, and Reset requests from th
 The Mapping package gives the rest of the system a map of the arena and a set of places from which to search it. It works in two phases. The first phase runs before the timed run and the second runs during it.
 
 \paragraph{Premapping Phase}
-In the premapping phase, the car is driven by hand for one lap of the arena, starting on the start mark. The ZED2i point cloud is levelled using the camera pose from the odometry. Points above a height threshold are kept as obstacle points. Each is integrated into a log-odds occupancy grid with a resolution of 5\,cm. Free space is carved along the ray from the camera to each obstacle cell, and the obstacle cell is marked occupied. Cells that were never observed stay unknown. After the drive, an offline tool fits the court walls to the grid. It uses RANSAC to find the court axes, pairs wall bands whose spacing matches the court size of $9.72 \times 6.38$\,m, and refines each wall with a total least squares line fit. The ratio of the fitted wall spacing to the known court size gives the odometry scale error. The glass entrance wall returns almost no usable points, so it is placed from the opposite wall and the court size instead of being searched for. The fitted corners define the map frame, with its origin at the red corner zone and its axes along the walls. The grid is resampled into this frame to give the prior map. Cells outside the walls and on the walls are set occupied, so the court is closed even where a wall was smeared or not seen. A narrow band just inside each wall is set free unless it is unknown, because smeared wall points there are not obstacles. The prior map has the walls and obstacles cleaned up, has the 4 exits applied, is saved in the standard map-server format and published on \texttt{/prior\_map}.
+In the premapping phase, the car is driven by hand for one lap of the arena, starting on the start mark. The ZED2i point cloud is levelled using the camera pose from the odometry. Points above a height threshold are kept as obstacle points. Each is integrated into a log-odds occupancy grid with a resolution of 5\,cm. Free space is carved along the ray from the camera to each obstacle cell, and the obstacle cell is marked occupied. Cells that were never observed stay unknown. After the drive, an offline tool fits the court walls to the grid. It uses RANSAC to find the court axes, pairs wall bands whose spacing matches the court size of $9.72 \times 6.38$\,m, and refines each wall with a total least squares line fit. The ratio of the fitted wall spacing to the known court size gives the odometry scale error. The glass entrance wall returns almost no usable points, so it is placed from the opposite wall and the court size instead of being searched for. The fitted corners define the map frame, with its origin at the red corner zone and its axes along the walls. The grid is resampled into this frame to give the prior map. Cells outside the walls and on the walls are set to occupied, so the court is closed even where a wall was smeared or not seen. A narrow band just inside each wall is set free unless it is unknown, because smeared wall points there are not obstacles. The prior map has the walls and obstacles cleaned up, has the 4 exits applied, is saved in the standard map-server format and published on \texttt{/prior\_map}.
 
 \paragraph{Run Phase}
 \label{sec:mapping-run}
@@ -197,13 +197,13 @@ During the testing, dependence on the stereo camera was increased with IMU later
 \subsection{Arena Challenges}
 The glass wall produced too few usable depth returns for a reliable direct fit. Mapping inferred its location from the opposite wall and the known court dimensions. Localization used the three solid walls for its point-cloud updates. Narrow passages also created a trade-off between camera coverage and reachability, as the two viewpoints retained in the right-wall corridor illustrate~\cite{mapping-handoff,viewpoint-list}.
 
-The challenge brief describes starting with only the arena dimensions and an entry point. The later scoring sheet permits localization against a prerecorded map and explicitly penalizes hardcoded targets or an exit. It also specifies that obstacle layouts and target positions are set on the day and are not supplied in advance~\cite{challenge-brief,scoring-sheet}. The supplied poses are fixed search candidates derived from an arena map. The system derives its target reports and selects its exit colour from perception. The available rules do not explicitly address an offline, layout-specific viewpoint list, and its acceptance by the course staff is unconfirmed.
+The challenge brief describes starting with only the arena dimensions and an entry point. The later scoring sheet permits localization against a prerecorded map and explicitly penalizes hardcoded targets or an exit. It also specifies that obstacle layouts and target positions are set on the day and are not supplied in advance~\cite{challenge-brief,scoring-sheet}. The supplied poses are fixed search candidates derived from an arena map. The system derives its target reports and selects its exit colour from perception.
 
 \subsection{Perception Challenges}
 \label{sec:vision-challenges}
-The training and validation footage came from an office session and a single squash-court afternoon, under two lighting setups. Validation on clips from that afternoon is therefore likely optimistic, and no independent test session was available. The validation set held no green stars and only 10 \texttt{INJURED} boxes, so those results carry little weight. Two \texttt{THREAT} designs never appeared in the recordings. To cover them, the team composited the printed designs onto real training frames to produce the synthetic images~\cite{vision-records}.
+The training and validation footage came from recordings from the MPH and the squash court, under two lighting setups. Validation on clips from the squash court is therefore likely optimistic, and no independent test session was available. The validation set held no green stars and only 10 \texttt{INJURED} boxes, so those results carry little weight. Two \texttt{THREAT} designs never appeared in the recordings. To cover them, the team composited the printed designs onto real training frames to produce the synthetic images~\cite{vision-records}.
 
-Small, edge-on and blurred stars remained the detector's most common miss, and distant stars and sheets were the usual source of unknown colour readings. The colour reader returns no colour rather than guessing when a box is small or ambiguous. The voter decides only after repeated agreeing readings and never changes its decision, because the mission acts on the first exit clue. Orange and brown hues count as no colour after brown cardboard was once read as red. The remaining detector errors on validation included \texttt{THREAT} boxes on cardboard, a small object and a person, at confidences of 0.54 and below. A \texttt{THREAT}-specific confidence threshold of about 0.6 removes these errors offline~\cite{vision-records}.
+Small, edge-on and blurred stars remained the detector's most common miss, and distant stars and exit sheets were the usual source of unknown colour readings. The colour reader returns no colour rather than guessing when a box is small or ambiguous. The voter decides only after repeated agreeing readings and never changes its decision, because the mission acts on the first exit clue. Orange and brown hues count as no colour after brown cardboard was once read as red. The remaining detector errors on validation included \texttt{THREAT} boxes on cardboard, a small object and a person, at confidences of 0.54 and below. A \texttt{THREAT}-specific confidence threshold of about 0.6 removes these errors offline~\cite{vision-records}.
 
 % ==================================
 \section{Experimental Setup}\label{sec:experimental-setup}
@@ -311,7 +311,7 @@ $\mathbf{K} = \mathbf{P}\mathbf{H}^{\top}\mathbf{S}^{-1}$.
 
 \subsubsection{Wall Update}
 
-The sheets are visible only within a few metres, so they cannot bound the drift
+The exit sheets are visible only within a few metres, so they cannot bound the drift
 over a full lap. The court walls are known exactly and visible on most
 frames, so they provide a second absolute correction.
 
@@ -329,10 +329,9 @@ on point-to-line residuals, it constrains only what the visible walls can
 constrain: a single wall corrects the distance to it and the heading, whereas two
 walls at a corner also fix the position along each wall.
 
-Walls alone are ambiguous, since a rectangle looks the same after a rotation of
-180$^{\circ}$ and the position is unconstrained along a single wall. The update
+The walls are ambiguous, given that they are all white and the position is unconstrained along a single wall. The update
 therefore accepts only matches close to the predicted pose, rejects any
-correction larger than 0.30~m or 0.17~rad, and relies on the sheets and the known
+correction larger than 0.30~m or 0.17~rad, and relies on the colored exits and the known
 start pose to resolve the symmetry.
 
 \subsubsection{Pose Output and Transforms}
@@ -349,7 +348,7 @@ estimated pose and the pose of the ZED odometry converted to \texttt{base\_link}
   T_{\text{odom}\rightarrow\text{base}}^{-1}.
 \end{equation}
 Other packages can then transform data into
-\texttt{map} at its capture time, and corrections from the sheets and walls
+\texttt{map} at its capture time, and corrections from the exits and walls
 appear as a smooth shift of \texttt{odom} relative to \texttt{map}.
 
 
@@ -408,7 +407,7 @@ With an intermediate steering scale of 0.8\,m, the car reached about 73\,\% of t
 \section{Results and Discussion}
 The team's account describes two runs on the test day. In the first, the car stayed in its starting square and produced no target detections. The team attributed the lack of motion to localization uncertainty triggering the motion safeguards. The available run records do not independently establish the cause.
 
-The final-run CSV submitted by Team 7 contained seven standee reports. Table~\ref{tab:final-run-targets} gives the reported classes and positions in file order. The coordinates are in whole centimetres in the judges' frame, with the origin at the red corner, $+x$ toward yellow and $+y$ toward green. The report writer can clamp estimates near the arena boundary to the edge, so a zero coordinate alone cannot establish that a standee was on the wall.
+The final-run CSV submitted by the team contained seven standee reports. Table~\ref{tab:final-run-targets} gives the reported classes and positions in file order. The coordinates are in whole centimetres in the judges' frame, with the origin at the red corner, $+x$ toward yellow and $+y$ toward green. The report writer can clamp estimates near the arena boundary to the edge, so a zero coordinate alone cannot establish that a standee was on the wall.
 
 Figure~\ref{fig:final-run-map} shows the dashboard map sent with the CSV. The dashboard numbers Mapping's viewpoints in list order and draws each heading as a tick~\cite{dashboard-viewpoints}. The visible labels and positions are consistent with the supplied 44-pose list. The screenshot gives no record of which poses the car reached. The green arrow inside the arena shows the displayed robot pose. The readout at the top right gives the map cursor position. Ground truth for the reported classes and positions is unavailable in these records. Exit-clue detection, exit colour selection, and whole-car entry into an exit zone remain unverified for the final run.
 
@@ -443,9 +442,9 @@ SAFE    & 614 &   0 \\
 
 % ==================================
 \section{Conclusion}
-The system combined stereo perception, localization, mapping and navigation under a mission controller that chose where to search and when to exit. Team 7 submitted seven standee reports from the final run. The available artifacts leave the correctness of those reports and the exit outcome unverified.
+The system combined stereo perception, localization, mapping and navigation under a mission controller that chose where to search and when to exit. The team submitted seven standee reports from the final run. The available artifacts leave the correctness of those reports and the exit outcome unverified.
 
-The first-run account and the navigation tests identify localization and reliable motion as priorities for further testing. A future evaluation should record the map-frame pose and its covariance, navigation goal results, and exit-clue messages together. Measured target locations and the true exit colour would allow the reports and evacuation to be evaluated separately.
+The first-run account and the navigation tests identify localization and reliable motion as priorities for further testing. A future evaluation should record the map-frame pose and its covariance, navigation goal results, and exit-clue messages together.
 
 % ==================================
 \clearpage
