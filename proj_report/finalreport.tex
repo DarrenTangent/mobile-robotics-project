@@ -10,7 +10,6 @@
 \usepackage{times}
 \usepackage{amsmath,amssymb}  % Better maths support & more symbols
 \usepackage{verbatim}
-\usepackage{subfigure}
 %\usepackage[boxed]{algorithm}
 % \usepackage{caption}
 \usepackage{mathtools}
@@ -20,14 +19,13 @@
 \usepackage{multirow}
 \usepackage{soul, color} 
 \usepackage{float}
-\usepackage{caption}
+\usepackage{capt-of}
 % \usepackage[font=small,skip=0pt]{caption}
 \usepackage[table,x11names]{xcolor}
 \usepackage{url}
 \usepackage{hyperref}
 \usepackage{cite}
 \usepackage{booktabs}
-\usepackage{tabularx}
 \usepackage{array}
 
 \title{\LARGE \bf \centering 
@@ -46,7 +44,7 @@
       \bfseries
       \setlength{\tabcolsep}{10pt}
       \begin{tabular}{cc}
-        Htet Koko () & Lorenzo Maryse Kristen B. (1007688)
+        Htet Koko & Lorenzo Maryse Kristen B. (1007688)
       \end{tabular}
     } \\ [1.0em]
     Group 7 First Responders \\
@@ -72,34 +70,38 @@ The car will start from a randomized corner of the simulated terrain and end at 
 
 This report will cover the methodology of the team's implementation of the car's software system, the considerations and challenges the team identified and the results of subsequent testing. The scope of development covers the car's localization, mapping and navigation systems.
 Since the car's main sensor is its stereo camera, processing of its output and use of a computer vision model for object detection falls under one package: the YOLO detection package.
-A mission controller package was also included to encourage the car to maximize the points it could gain based on the requirements in the rubrics. The report concludes with the results of the final run and the what could have been done better.
+A mission controller package was also included to encourage the car to maximize the points it could gain based on the requirements in the rubrics. The report concludes with the documented final-run results and the limits of their interpretation.
 
 
 % ==================================
 \section{Proposed Methodology}
 \subsection{Proposed Overall Architecture}
-The overall system architecture for the autonomous car is described by the diagram below.
+Figure~\ref{fig:sysarchi} shows the proposed architecture of the autonomous car.
 \begin{figure}[H]
   \centering
-  \includegraphics[width=0.4\textwidth]{MR Search and Rescue Proposal.png}
+  \includegraphics[width=\columnwidth]{MR Search and Rescue Proposal.png}
   \caption{Overall Architecture of Proposed System}
   \label{fig:sysarchi}
 \end{figure}
 
-The arrows describe data flow between each package using ROS2 topics. 
-While each package covers the general functions of the car, each also contain nodes that contain the sub systems of the package. It is in these nodes where the topics that the package either subscribe or publish to reside.
+The shared ROS2 interfaces define how the packages exchange data and commands. The mission controller receives the car's pose from Localization, search viewpoints from Mapping, and target reports and the exit clue from Perception. It asks Navigation for travel-time estimates between two poses in the map frame, so it can estimate the drive from a candidate viewpoint to the exit before deciding whether to visit that viewpoint. Contract tests use stand-in ROS2 nodes to check delivery of the retained viewpoint list to a late subscriber, exchange of explicit poses and an unreachable status through the travel-time service, and exchange of a navigation goal and its result.
 
-Refer to Appendix  for the distribution of tasks amongst the team
+Appendix~\ref{app:tasks} lists the team contributions.
 
 \subsection{Vision Model and Training}
+\label{sec:vision}
+The perception package uses YOLO11s fine-tuned from COCO weights with 640-pixel inputs. The detector has six classes: the four standee classes, the exit star and the coloured floor sheet. The team split the ZED recordings by clip into 989 real training images and 207 real validation images. The \texttt{v2\_synth} training set added 1,000 images made by compositing printed target designs onto real training frames. The validation set remained unchanged across the two v2 models~\cite{vision-records}.
+
+For each accepted standee box, the node combines registered depth and camera intrinsics to estimate a position. It uses the transform at the image timestamp to express that position in the map frame. A separate reader uses the hue of the star and votes across frames before publishing an exit clue. The report writer groups repeated standee sightings and votes on the class before writing the target list~\cite{vision-pipeline}.
 
 \subsection{Task and Goal Representation}
+\label{sec:mission-policy}
 A real search and rescue robot works under the same pressures as the car in this challenge. It enters an unfamiliar, cluttered site with little prior knowledge, must find and identify every casualty, and must avoid damaging the site or the people in it. It also works against time, because each minute of delay lowers a casualty's chance of survival and the robot must still leave safely. The challenge scoring models each of these pressures. Standees stand in for casualties and threats, and the exit star stands in for the instruction to evacuate through a specific route. Contact penalties stand in for harm to survivors and the site. Faster evacuation earns more points. The task representation therefore has to encode the trade-off that a rescue robot faces: more search finds more casualties, but delays the exit.
 
-The mission controller turns this trade-off into one decision: where the car should drive next. Each run has three scored outcomes. The car reports the class and position of up to 12 standees, enters the exit zone that the colored star indicates, and does so before the time cap. Each contact with an obstacle, wall, or target costs a point. The controller does not classify targets. It only consumes detections from the YOLO detection package, to estimate how many standees remain unfound.
+The mission controller turns this trade-off into one decision: where the car should drive next. Each run has three scored objectives. The car must report the class and position of up to 12 standees, enter the exit zone that the coloured star indicates, and do so before the time cap. Each contact with an obstacle, wall, or target costs a point, up to the scoring sheet's five-point limit~\cite{scoring-sheet}. The controller estimates how many standees remain unfound from the target report, or from distinct detections before a report arrives.
 
 \subsubsection{Goal Representation}
-Every goal is a pose $(x, y, \theta)$ in the arena map frame. The controller sends one goal at a time to the navigation stack and waits for its result before it chooses the next. There are two kinds of goal. A \emph{search viewpoint} is a pose from which the camera sees the faces of the obstacles and walls that could hide a standee. An \emph{exit goal} is a pose inside one of the four corner zones, with a reference heading. The viewpoints are fixed for the run. They were computed offline from the pre-mapped arena, as a small set of drivable poses (chosen by set cover) that together see every obstacle and wall face. The mapping package publishes them unchanged, even if the live map changes.
+Every goal is a pose $(x, y, \theta)$ in the arena map frame. The controller sends one goal at a time to the navigation stack and waits for its result before it chooses the next. There are two kinds of goal. A \emph{search viewpoint} is a pose from which the camera can inspect obstacle and wall faces that could hide a standee. An \emph{exit goal} is a pose inside one of the four corner zones, with a reference heading. In the default configuration, Mapping publishes a fixed set of search candidates computed offline from the arena map. Section~\ref{sec:mapping-run} describes how the poses were selected and where reachability was limited.
 
 \subsubsection{Mission State Machine}
 The controller keeps a small state machine with the states READY, RUNNING, STOPPING, STOPPED, and FINISHED. A run moves from READY to RUNNING when the operator starts it. While RUNNING, the controller repeats a loop of three phases: request travel-time estimates, choose a goal, and navigate to it. The run ends in one of three outcomes: \texttt{exit\_goal\_reached}, \texttt{exit\_goal\_failed}, or \texttt{deadline\_reached}. The mission clock starts when the first goal is sent and stops the run at 600\,s.
@@ -108,14 +110,26 @@ The controller keeps a small state machine with the states READY, RUNNING, STOPP
 The navigation package answers a travel-time query for any pair of start and goal poses, including a start at a future viewpoint. Before the star is found, the controller queries the viewpoints that are closest by straight-line distance plus a turning penalty, and drives to the one with the shortest estimated travel time. Viewpoints with no feasible plan are skipped, and each viewpoint is attempted once.
 
 \subsubsection{Exit-or-Search Decision Policy}
-After the car reads the star, the controller compares two plans: exit now, or visit one more viewpoint on the way to the exit. It scores each plan in the points of the scoring sheet. Entering the correct zone earns $G(T)=25$ points if the whole car is inside by 300\,s, and one point less for each further 30\,s. A target report is worth $40/12$ points per slot, scaled by the probability that its class and its position are both correct. For a viewpoint $v$ that is reached at time $T_v$, the controller computes
+After the car reads the star, the controller compares two plans: exit now, or visit one more viewpoint on the way to the exit. It scores each plan using the scoring sheet~\cite{scoring-sheet}. Entering the correct zone earns $G(T)=25$ points if the whole car is inside by 300\,s, and one point less for each further 30\,s. A target report can earn $40/12$ points for its class and another $40/12$ for its position. The controller weights those terms by their respective estimated probabilities. For an exit arrival time $T_v$ after visiting viewpoint $v$, the controller computes
 \begin{equation}
   \Delta(v) = g(v) + \mathbb{E}[G(T_v)] - \mathbb{E}[G(T_{\mathrm{exit}})],
 \end{equation}
-where $g(v)$ is the expected target points that the viewpoint adds and $T_{\mathrm{exit}}$ is the arrival time if the car exits now. The controller takes the viewpoint with the highest positive $\Delta(v)$, but only if the car still reaches the exit before the deadline with probability at least 0.9. Otherwise it exits. The estimate $g(v)$ is deliberately simple: the standees that remain unfound are shared equally among the unvisited viewpoints, and overlap between views is ignored. A viewpoint that looks at ground the car has already seen is therefore overvalued.
+where $g(v)$ is the expected target points that the viewpoint adds and $T_{\mathrm{exit}}$ is the arrival time if the car exits now. The controller takes the viewpoint with the highest positive $\Delta(v)$ if at least 90\% of the assumed drive-time samples reach the exit by the deadline. Otherwise it exits. The default uses a single sample equal to the estimated drive time, so this threshold does not represent a measured success probability. The model shares the remaining standees equally among unvisited viewpoints. It can overvalue a viewpoint that looks at ground the car has already seen.
 
 \subsubsection{Exit Pose Selection}
-The course counts the run as complete when the whole car is inside the zone, at any heading. For the selected exit, the controller requests estimates for three headings in the quadrant that faces the exit corner, and drives to the quickest reachable one.
+The course counts the run as complete when the whole car is inside the zone, at any heading. The controller can compare three headings facing the exit corner. The shared court configuration instead uses one reference heading along each exit sheet and requires full footprint containment. The selected corner comes from the accepted exit clue.
+
+\subsection{Mission Dashboard Design}
+The mission dashboard brings the run state, clock, and readiness checks into one browser view (Figure~\ref{fig:dashboard-mock}). The page receives updates through Server-Sent Events and warns when the connection drops or controller status goes stale~\cite{dashboard-viewpoints,dashboard-design}.
+
+The controller decides whether to accept Start, Stop, and Reset requests from the dashboard. The design keeps emergency stopping at the driver or hardware layer because browser controls depend on a working network connection~\cite{dashboard-design}.
+
+\begin{figure}[!t]
+\centering
+\includegraphics[width=\columnwidth]{dashboard-mock.png}
+\caption{Dark-mode browser render of the implemented dashboard with mock telemetry. The grid uses the court and obstacle geometry in Mapping's \texttt{arena\_map.json} and overlays its 44 configured viewpoints. The run state, clock, exit clue, robot pose and target marker are illustrative.}
+\label{fig:dashboard-mock}
+\end{figure}
 
 \subsection{Mapping, Localization and Navigation}
 The Mapping package gives the rest of the system a map of the arena and a set of places from which to search it. It works in two phases. The first phase runs before the timed run and the second runs during it.
@@ -124,9 +138,12 @@ The Mapping package gives the rest of the system a map of the arena and a set of
 In the premapping phase, the car is driven by hand for one lap of the arena, starting on the start mark. The ZED2i point cloud is levelled using the camera pose from the odometry. Points above a height threshold are kept as obstacle points. Each is integrated into a log-odds occupancy grid with a resolution of 5\,cm. Free space is carved along the ray from the camera to each obstacle cell, and the obstacle cell is marked occupied. Cells that were never observed stay unknown. After the drive, an offline tool fits the court walls to the grid. It uses RANSAC to find the court axes, pairs wall bands whose spacing matches the court size of $9.72 \times 6.38$\,m, and refines each wall with a total least squares line fit. The ratio of the fitted wall spacing to the known court size gives the odometry scale error. The glass entrance wall returns almost no usable points, so it is placed from the opposite wall and the court size instead of being searched for. The fitted corners define the map frame, with its origin at the red corner zone and its axes along the walls. The grid is resampled into this frame to give the prior map. Cells outside the walls and on the walls are set occupied, so the court is closed even where a wall was smeared or not seen. A narrow band just inside each wall is set free unless it is unknown, because smeared wall points there are not obstacles. The prior map has the walls and obstacles cleaned up, has the 4 exits applied, is saved in the standard map-server format and published on \texttt{/prior\_map}.
 
 \subsubsection{Run Phase}
+\label{sec:mapping-run}
 In the run phase, a live map node republishes the prior map on \texttt{/map} straight away, so that the Navigation stack has a map before the car moves. The node represents each obstacle as the smallest rectangle around its occupied blob. Each camera frame is placed in the map frame using the pose from the Localization package and integrated into a separate evidence grid that holds camera data only. Once per second, each rectangle is searched for near its prior position and its sides are fitted to the faces that the camera has seen. A side that was never seen stays where the prior map put it. A rectangle whose cells are seen as free floor and is found nowhere nearby is dropped. Solid evidence that no rectangle explains is added as a new obstacle. The walls and everything outside the court are never changed. The published map is redrawn from the rectangles, so smear in the evidence does not reach the Navigation stack, and it is republished only when it changes. The map is therefore only as accurate as the pose from the Localization package.
 
-The Mapping package also publishes the search viewpoints used by the mission controller on \texttt{exploration/viewpoints}. The viewpoints were computed offline from the arena map. Each obstacle and wall is cut into faces about a fixed length. Candidate poses are placed on a lattice in free cells, at least the car radius plus a margin from every occupied cell, each with several headings. A face counts as seen from a pose if three points along it are within range, inside the camera field of view, in clear line of sight and within an incidence limit. A greedy set cover then picks the pose that sees the most uncovered faces until all visible faces are covered. The final list was reduced to the fewest poses by exact set cover, and kept only poses the car can drive into and out of from every start zone under the Navigation settings. In this arena, it has 44 poses that cover all wall faces and obstacle faces. The list is fixed for the run and is published once, even if the live map changes.
+The Mapping package also publishes the search viewpoints used by the mission controller on \texttt{exploration/viewpoints}. Each obstacle and wall is cut into faces of a fixed length. The planner places candidate poses in free cells with clearance from occupied cells and samples several headings at each position. A face counts as visible if three points along it are within range and the camera field of view, have clear lines of sight, and satisfy the incidence limit. The general planner uses a greedy set cover. The team generated the supplied 44-pose list offline from the second arena map using exact set cover over the candidate poses. The configuration records coverage of 103 wall faces and 93 obstacle faces under that visibility model. Two corridor poses were retained to cover faces that other poses could not see, even though some approaches failed in the offline planner checks~\cite{viewpoint-list}.
+
+By default, Mapping loads this fixed list and publishes it once at startup. Updates to the live map leave the default list unchanged. Mission Control uses Navigation's travel-time estimates to choose among the candidates during the run.
 
 \smallbreak
 The Localization package's main function is to maintain the location of the robot with respect to the map frame. For this purpose, it has to subscribe to the sensor and mapping topics.
@@ -167,17 +184,25 @@ Due to the stuttering, the Zed2 camera's IMU which was used in the calculation o
 During the testing, dependence on the stereo camera was increased with IMU later being excluded completely in the final run to deal with the noise.
 
 \subsection{Arena Challenges}
+The glass wall produced too few usable depth returns for a reliable direct fit. Mapping inferred its location from the opposite wall and the known court dimensions. Localization used the three solid walls for its point-cloud updates. Narrow passages also created a trade-off between camera coverage and reachability, as the two viewpoints retained in the right-wall corridor illustrate~\cite{mapping-handoff,viewpoint-list}.
 
-
-
-% \subsection{Mitigation Strategies} 
+The challenge brief describes starting with only the arena dimensions and an entry point. The later scoring sheet permits localization against a prerecorded map and explicitly penalizes hardcoded targets or an exit. It also specifies that obstacle layouts and target positions are set on the day and are not supplied in advance~\cite{challenge-brief,scoring-sheet}. The supplied poses are fixed search candidates derived from an arena map. The system derives its target reports and selects its exit colour from perception. The available rules do not explicitly address an offline, layout-specific viewpoint list, and its acceptance by the course staff is unconfirmed.
 
 % ==================================
 \section{Experimental Setup}
 \subsection{YOLO Detection Package}
+\label{sec:vision-setup}
+The team evaluated the detector variants offline on three held-out squash-court clips containing 207 labelled images. On this validation set, \texttt{v2\_synth} recorded a bounding-box mAP of 0.88 at an intersection-over-union threshold of 0.50 and 0.60 averaged over thresholds from 0.50 to 0.95. It matched 117 of 129 labelled standee boxes with the correct class and detected 29 of 40 labelled stars. The corresponding \texttt{v2\_real} counts were 113 and 21. The validation clips came from one session~\cite{vision-records}.
+
+The separate star-colour check supplied labelled star boxes to the colour reader. Of 39 readable validation boxes, the reader returned 34 matching colours and five unknowns. This set contained no green stars. These offline checks use labelled recordings and do not establish the car's final-run detection or exit performance~\cite{star-colour-records}.
 
 \subsection{Mapping Package}
+\label{sec:mapping-setup}
+The mapping handoff records manual premapping drives on the same court. The one-lap practice run took 63\,s and produced a wall fit with the glass side inferred. In the two-lap practice run, odometry drift doubled the mapped walls and the fit failed. These observations motivated the one-lap procedure. The repository also contains tests with synthetic wall and obstacle data that check missing-wall inference, updates to moved or removed obstacles, and viewpoint visibility. These checks do not measure the final-run map's accuracy~\cite{mapping-handoff,mapping-tests}.
+
 \subsection{Localization Package}
+\label{sec:localization-setup}
+The localization tests exercise the filter with scripted motion and observations, including bearing wraparound, measurement rejection and wall corrections. A ROS2 launch test uses simulated odometry to check the pose frame, covariance, timestamps and publication rate. These tests do not provide a pose-error measurement for the real car~\cite{localization-tests}.
 
 \subsubsection{Coordinate Frame and State}
 
@@ -195,14 +220,15 @@ At each filter step of length $\Delta t$, a motion model supplies a body-frame
 increment $(\Delta x, \Delta y, \Delta\theta)$ with noise standard deviations
 $\boldsymbol{\sigma}$. The state is propagated as
 \begin{equation}
-  \mathbf{x}_{k} =
+  \begin{aligned}
+  \mathbf{x}_{k} &=
   \begin{bmatrix}
     x + \Delta x\cos\theta - \Delta y\sin\theta \\
     y + \Delta x\sin\theta + \Delta y\cos\theta \\
     \operatorname{wrap}(\theta + \Delta\theta)
-  \end{bmatrix},
-  \qquad
-  \mathbf{P}_{k} = \mathbf{F}\mathbf{P}\mathbf{F}^{\top} + \mathbf{G}\mathbf{Q}\mathbf{G}^{\top},
+  \end{bmatrix}, \\
+  \mathbf{P}_{k} &= \mathbf{F}\mathbf{P}\mathbf{F}^{\top} + \mathbf{G}\mathbf{Q}\mathbf{G}^{\top},
+  \end{aligned}
 \end{equation}
 where $\mathbf{F}$ is the Jacobian of the motion with respect to the state,
 $\mathbf{G}$ rotates the increment noise into the map frame and
@@ -215,7 +241,7 @@ The increment comes from the first available source in the following order.
 \begin{enumerate}
   \item \textbf{ZED odometry.} The change in the camera pose between two messages
   is used as relative motion, not as an absolute pose, so the drifting global
-  position of the visual odometry is never trusted directly. The camera is taken to be 0.27m ahead of the center of the car.
+  position of the visual odometry is never trusted directly. The model places the camera 0.27\,m ahead of \texttt{base\_link}.
   \item \textbf{Gyroscope.} When the gyro is enabled, its integrated yaw rate
   replaces the visual-odometry heading change, since the IMU gives a more reliable
   heading. The gyro bias is subtracted and is taken from calibration while the car is
@@ -308,7 +334,15 @@ appear as a smooth shift of \texttt{odom} relative to \texttt{map}.
 
 
 \subsection{Mission Controller Package}
+\label{sec:mission-setup}
+The controller logic was checked with scripted poses, viewpoints and detections. The tests replaced the travel-time service and navigation action client with controlled replies and advanced a test clock to exercise timeouts without waiting for a full run. They checked start readiness, selection of the quickest reachable viewpoint, and the choice between another search leg and a direct exit after receiving the star colour. They also exercised cancellation on Stop or at the mission deadline, and reset between runs. Tests for the $0.76 \times 1.07$\,m exit sheets supplied poses with the car partly or wholly inside the zone. They checked that the controller could request a goal farther into the zone if navigation reported success while part of the car was still outside.
+
+A ROS2 integration test started the controller through \texttt{mission/start} from two mock start zones. The mock marked one of two viewpoints unreachable and published a standee detection and a blue exit clue after the reachable goal. It also marked the reference exit heading unreachable. The test checked the order of the commanded goals, the alternative heading at the blue exit, and the controller's completion status. The mock moved the pose directly to each accepted goal.
+
+The Jetson simulation used the real Mapping, Mission Controller and Navigation nodes with simulated car motion, localization, point clouds and detections. The test script checks the run log for viewpoint goals, receipt of the exit clue, estimate timeouts and contacts. A simulated referee checks whether the whole car entered the correct exit. The package also included a gamepad practice procedure with live localization and perception, a fixed search viewpoint, and operator-confirmed arrivals in place of Nav2. The available records give no outcome for that practice procedure. The two competition runs on the car are described in Results and Discussion.
+
 \subsection{Navigation Package}
+\label{sec:navigation-setup}
 The package was first tested in simulation on the Jetson. An integration test runs the real Mapping, Mission Controller and Navigation nodes against a simulated car, a simulated point cloud and simulated detections, in a world built from the prior map with randomly placed standees. A referee checks whether the run ends with the whole car inside the correct exit zone. These tests found two faults in the Foxy behaviour tree, which crashed or stalled the navigator after a failed request to a server, and a crash in the planner's path smoother. Both were fixed before the car tests: every request in the tree now waits up to 1\,s for its server, and path smoothing is disabled.
 
 Tests on the real car then exposed several problems that the simulation could not show. Table~\ref{tab:nav-findings} lists them with the change made for each. For these tests the map was kept fixed and the camera obstacles were ignored, so that path following could be judged separately from perception. Each run was recorded, and the commanded curvature was compared with the curvature measured by the ZED odometry.
@@ -352,42 +386,98 @@ With an intermediate steering scale of 0.8\,m, the car reached about 73\,\% of t
 
 % ==================================
 \section{Results and Discussion}
-Two runs were conducted on the day of the test. The first run was unsuccessful as the car did not move from the starting square and could not detect any of the targets in view. This was due to high detected localization error, causing the safeguards within the mission controller and navigation to prevent the car from moving until the error was resolved.
+The team's account describes two runs on the test day. In the first, the car stayed in its starting square and produced no target detections. The team attributed the lack of motion to localization uncertainty triggering the motion safeguards. The available run records do not independently establish the cause.
 
-The second run yielded more results as the car explored the area for roughly 5 minutes and detected 7 out of 12 targets. 
+The final-run CSV submitted by Team 7 contained seven standee reports. Table~\ref{tab:final-run-targets} gives the reported classes and positions in file order. The coordinates are in whole centimetres in the judges' frame, with the origin at the red corner, $+x$ toward yellow and $+y$ toward green. The report writer can clamp estimates near the arena boundary to the edge, so a zero coordinate alone cannot establish that a standee was on the wall.
 
-(Can we insert the image of the map with the found targets)
-The location and class of the targets found is detailed in the table below:
-(The csv results)
+Figure~\ref{fig:final-run-map} shows the dashboard map sent with the CSV. The dashboard numbers Mapping's viewpoints in list order and draws each heading as a tick~\cite{dashboard-viewpoints}. The visible labels and positions are consistent with the supplied 44-pose list. The screenshot gives no record of which poses the car reached. The green arrow inside the arena shows the displayed robot pose. The readout at the top right gives the map cursor position. Ground truth for the reported classes and positions is unavailable in these records. Exit-clue detection, exit colour selection, and whole-car entry into an exit zone remain unverified for the final run.
 
-Despite the fact that the car could correctly determine the exit square, the car was unable to reach the exit within the time limit, stopping in the middle of the arena.
+\begin{figure*}[!t]
+\begin{minipage}[c]{0.73\textwidth}
+\centering
+\includegraphics[width=\linewidth]{team7-final-run.png}
+\caption{Mission dashboard map submitted with Team 7's final-run CSV. Purple markers show the seven reported standee positions. Teal markers show planned viewpoints from Mapping's \texttt{exploration/viewpoints} topic, with ticks for their headings. The green corner is marked START.}
+\label{fig:final-run-map}
+\end{minipage}\hfill
+\begin{minipage}[c]{0.25\textwidth}
+\centering
+\captionof{table}{Standee reports in the submitted final-run CSV.}
+\label{tab:final-run-targets}
+\small
+\begin{tabular}{@{}lrr@{}}
+\toprule
+\textbf{Class} & \textbf{$x$ (cm)} & \textbf{$y$ (cm)} \\
+\midrule
+SAFE    & 607 & 246 \\
+THREAT  & 123 & 309 \\
+INJURED & 108 & 765 \\
+THREAT  &   0 & 415 \\
+HOSTAGE & 328 & 476 \\
+THREAT  & 300 & 554 \\
+SAFE    & 614 &   0 \\
+\bottomrule
+\end{tabular}
+\end{minipage}
+\end{figure*}
 
 
 % ==================================
 \section{Conclusion}
+The system combined stereo perception, localization, mapping and navigation under a mission controller that chose where to search and when to exit. Team 7 submitted seven standee reports from the final run. The available artifacts leave the correctness of those reports and the exit outcome unverified.
+
+The first-run account and the navigation tests identify localization and reliable motion as priorities for further testing. A future evaluation should record the map-frame pose and its covariance, navigation goal results, and exit-clue messages together. Measured target locations and the true exit colour would allow the reports and evacuation to be evaluated separately.
+
 % ==================================
-\appendix
+\clearpage
+\raggedbottom
+\useRomanappendicesfalse
+\appendices
 
 \section{Task Distribution}
 \label{app:tasks}
 
-\begin{table}[h]
+\begin{table}[H]
 \centering
+\small
 \caption{Distribution of tasks among team members.}
 \label{tab:task-distribution}
-\begin{tabularx}{\textwidth}{@{} l >{\raggedright\arraybackslash}X >{\raggedright\arraybackslash}X @{}}
+\begin{tabularx}{\columnwidth}{@{} l >{\hsize=.82\hsize\linewidth=\hsize\raggedright\arraybackslash}X >{\hsize=1.18\hsize\linewidth=\hsize\raggedright\arraybackslash}X @{}}
 \toprule
 \textbf{Team Member} & \textbf{Report Sections} & \textbf{Implementation Responsibilities} \\
 \midrule
-Maryse & Localization (Section~X) & Localization package: EKF pose estimation, sensor fusion, \texttt{map} $\rightarrow$ \texttt{odom} transform \\
-Kiran  & Mapping (Section~X)      & Mapping package: occupancy grid, exploration viewpoints \\
-Koko   & Sensor and Detection (Section~X) & Perception package: vision model, standee detections, exit clue \\
-Darren & Navigation (Section~X)   & Navigation package: path planning, travel time estimation, goal execution \\
-Ryan & Mission Control (Section~X) & Mission controller package and system integration \\
+Maryse & Localization (\ref{sec:localization-setup}) & Localization package: EKF pose estimation, sensor fusion, \texttt{map} $\rightarrow$ \texttt{odom} transform \\
+Kiran  & Mapping (\ref{sec:mapping-setup}) & Mapping package: occupancy grid, exploration viewpoints \\
+Koko   & Vision and YOLO Detection (\ref{sec:vision}, \ref{sec:vision-setup}) & Perception package: vision model, standee detections, exit clue \\
+Darren & Navigation (\ref{sec:navigation-setup}) & Navigation package: path planning, travel time estimation, goal execution \\
+Ryan & Task and Goal Representation (\ref{sec:mission-policy}) & Mission controller package, mission controller dashboard (shared), system integration, and shared ROS2 interface contracts and tests \\
 \bottomrule
 \end{tabularx}
 \end{table}
 
+\begin{thebibliography}{99}
+\bibitem{vision-records}
+Team 7, ``YOLO model, training data and validation results,'' project repository, \path{yolo_model/README.md}.
+\bibitem{vision-pipeline}
+Team 7, ``Perception node and target reporting,'' project repository, \path{yolo_model/yolo_perception/README.md}.
+\bibitem{scoring-sheet}
+SUTD 50.047 Mobile Robotics, ``Autonomous Search and Rescue Project: Scoring Sheet,'' 27 Nov. 2026, secs. 2--4, \path{scoring_50047_v2.pdf}.
+\bibitem{dashboard-viewpoints}
+Team 7, ``Mission dashboard,'' project repository, \path{mission_control/mission_control/web/index.html}.
+\bibitem{dashboard-design}
+Team 7, ``Mission dashboard design,'' project repository, \path{mission_control/dashboard-design.md}.
+\bibitem{viewpoint-list}
+Team 7, ``Fixed viewpoint configuration,'' project repository, \path{mapping_package/config/viewpoints.yaml}.
+\bibitem{mapping-handoff}
+Team 7, ``Mapping handoff,'' project repository, \path{mapping_package/HANDOFF.md}, 10 Dec. 2026.
+\bibitem{challenge-brief}
+SUTD 50.047 Mobile Robotics, ``Search and Rescue Course Challenge,'' pp. 3--4, \path{Mobile_Robotics_Course_Challenge_2026.pdf}.
+\bibitem{star-colour-records}
+Team 7, ``Colour reader on labelled star boxes,'' project repository, \path{yolo_model/reports/star_colour/boxes_result.md}.
+\bibitem{mapping-tests}
+Team 7, ``Mapping wall, live-map and viewpoint tests,'' project repository, \path{mapping_package/test/}.
+\bibitem{localization-tests}
+Team 7, ``Localization tests,'' project repository, \path{localisation_package/test/}.
+\end{thebibliography}
 
 
 \end{document}
