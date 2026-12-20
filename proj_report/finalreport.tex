@@ -134,7 +134,27 @@ The input would then be used in an Extended Kalman Filter with a landmark-based 
 The desired output would be the pose of the car in map frame. The output will be published to a pose topic at set interval and subscribed by the mission controller package and the navigation stack.
 
 \smallbreak
-(More on Navigation)
+The Navigation package turns each goal pose from the mission controller into motion of the car, and answers the controller's travel-time queries. It is built on the Nav2 stack of ROS2 Foxy and configured for a car that cannot turn on the spot. It has four parts: a global planner, a path follower, a recovery behaviour, and a safety gate in front of the car driver.
+
+\subsubsection{Path Planning}
+The global planner is Nav2's Smac planner, a hybrid A* search with a Dubins motion model, so every planned path drives forwards. It plans on a global costmap built from the map published by the Mapping package, the obstacles seen by the camera, and an inflation layer (radius 0.55\,m). The planner uses the car's minimum turning radius multiplied by a margin of 1.15, so that the path never asks for a turn at full lock and the follower keeps some steering in reserve to correct errors.
+
+\subsubsection{Path Following and Recovery}
+The path follower is Regulated Pure Pursuit. It steers along the arc to a lookahead point at distance $L_d$ on the path, with curvature
+\begin{equation}
+  \kappa = \frac{2\,y_\ell}{L_d^{2}},
+\end{equation}
+where $y_\ell$ is the lateral offset of the lookahead point in the car frame. The lookahead is 0.8\,m, kept between 0.6\,m and 1.2\,m. The speed is reduced near obstacles and on tight curves, and the follower stops if it predicts a collision within the next second. A behaviour tree replans every 2\,s while the car drives. When a goal fails, the tree clears the costmaps, waits 2\,s, backs up 0.5\,m at 0.15\,m/s once, and then reports the failure to the mission controller. There is no spin-in-place recovery, because the car cannot rotate on the spot.
+
+\subsubsection{Travel-Time Estimation}
+Before each decision, the mission controller asks for the travel time to many candidate goals within 1\,s, which is too short to run the hybrid A* planner for each one. A cost service therefore estimates travel times on the global costmap instead. Each cell is given the speed the path follower would drive there: full speed in open space, slower near obstacles, and impassable where the padded footprint does not fit. One Dijkstra search from the start gives the time $T_{\mathrm{grid}}$ to every cell, so one search answers all goals of a round. Because the grid ignores heading, the estimate is
+\begin{equation}
+  T = \max\!\left(T_{\mathrm{grid}},\ \frac{\ell_{D}}{v_{\max}}\right),
+\end{equation}
+where $\ell_{D}$ is the Dubins path length to the goal pose and $v_{\max}$ is the cruise speed of 0.5\,m/s. A goal is reported unreachable if every arc on which the car could arrive at it hits an obstacle within one turning radius, for example a goal facing away from a nearby wall.
+
+\subsubsection{Safety Watchdog}
+The last node before the car driver is a watchdog. It sends zero velocity when the pose from the Localization package is stale or too uncertain, when the camera point cloud is stale, or when velocity commands stop arriving during a drive. Because the driver has only discrete throttle steps, the watchdog sends whole steps instead of a speed ramp, keeps the commanded curvature when it changes the speed, low-pass filters the steering with a 0.25\,s time constant, and limits it to the car's full lock. It also stops forward motion while more than three camera points lie in a box ahead of the car whose length is the braking distance at the current speed.
 
 % ==================================
 \section{Challenges Faced and Mitigation Strategies}
@@ -289,6 +309,46 @@ appear as a smooth shift of \texttt{odom} relative to \texttt{map}.
 
 \subsection{Mission Controller Package}
 \subsection{Navigation Package}
+The package was first tested in simulation on the Jetson. An integration test runs the real Mapping, Mission Controller and Navigation nodes against a simulated car, a simulated point cloud and simulated detections, in a world built from the prior map with randomly placed standees. A referee checks whether the run ends with the whole car inside the correct exit zone. These tests found two faults in the Foxy behaviour tree, which crashed or stalled the navigator after a failed request to a server, and a crash in the planner's path smoother. Both were fixed before the car tests: every request in the tree now waits up to 1\,s for its server, and path smoothing is disabled.
+
+Tests on the real car then exposed several problems that the simulation could not show. Table~\ref{tab:nav-findings} lists them with the change made for each. For these tests the map was kept fixed and the camera obstacles were ignored, so that path following could be judged separately from perception. Each run was recorded, and the commanded curvature was compared with the curvature measured by the ZED odometry.
+
+\begin{table*}[t]
+\centering
+\caption{Navigation problems found in tests on the real car, and the changes made.}
+\label{tab:nav-findings}
+\begin{tabularx}{\textwidth}{@{} >{\raggedright\arraybackslash}X >{\raggedright\arraybackslash}X >{\raggedright\arraybackslash}X @{}}
+\toprule
+\textbf{Observation} & \textbf{Cause} & \textbf{Change} \\
+\midrule
+The map appeared rotated under the car, and the car turned past its goal heading. &
+The ZED tracking drifted in 3D while the car stood still, to about $50^{\circ}$ pitch, $22^{\circ}$ roll and 0.7\,m height. &
+The ZED tracks in 2D on the floor plane. The camera's $11.5^{\circ}$ upward tilt was added to its URDF so that the point cloud keeps its true tilt. \\
+\addlinespace
+The car turned much less than commanded: 17 of 30 steering units gave $\kappa = 0.33$\,m$^{-1}$ for a command of $1.27$\,m$^{-1}$. At full lock it turned with a radius of about 1.2\,m. &
+The configured minimum turning radius of 0.45\,m came from a measurement with the car turning in place, and did not match its turning circle while driving. &
+The turning radius was set to 1.2\,m for planning (1.38\,m with the margin) and for the driver's steering scale. \\
+\addlinespace
+The pose published by the Localization package and the transform used by Navigation disagreed by 0.27\,m along the heading. &
+The camera's offset from \texttt{base\_link} was not applied when the ZED odometry was converted to the car's pose. &
+The offset of 0.27\,m was set in the Localization package. \\
+\addlinespace
+Goals were aborted with ``transform data too old''. &
+The \texttt{map}~$\rightarrow$~\texttt{odom} transform arrived up to 0.7\,s late, because the Jetson's CPU was saturated. &
+The follower now accepts transforms up to 1\,s old. The Jetson was set to its maximum power mode, the follower runs at 10\,Hz, the planner replans every 2\,s, and the costmaps publish only their changes. The load fell from about 14 to about 8 on 6 cores. \\
+\addlinespace
+Back-ups never moved the car. &
+The ESC did not reverse at throttle 97, nor at 92 after the driver was changed to match the reverse threshold found in the old Arduino sketches (the source of the flashed firmware was not available). &
+Not resolved during testing. The back-up recovery therefore could not free the car. \\
+\addlinespace
+The watchdog kept stopping the car for a large pose uncertainty. &
+The localization uncertainty grew without bound when the wall and landmark updates were off, and in one run reached about $10^{6}$\,m. &
+The watchdog's uncertainty limits were relaxed for path-following tests. \\
+\bottomrule
+\end{tabularx}
+\end{table*}
+
+With an intermediate steering scale of 0.8\,m, the car reached about 73\,\% of the commanded curvature in right turns. The recordings also showed that the heading from the Localization package changed by only $71^{\circ}$ in a turn that the ZED odometry measured as $103^{\circ}$, and that it kept rotating while the car stood still. The gyro bias, which is relearned whenever the car stops, was the likely cause, so the heading was then taken from the ZED odometry alone. The effect of this change and of the 1.2\,m turning radius was not measured before the competition runs. Left turns were never measured separately, even though the chassis leaned about $10^{\circ}$ to the left.
 
 % ==================================
 \section{Results and Discussion}
