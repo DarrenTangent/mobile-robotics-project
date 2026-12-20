@@ -21,8 +21,6 @@ def quat_to_yaw(q):
 
 
 def initial_cov_from_msg(cov36, fallback):
-    """The [x, y, yaw] block of a PoseWithCovarianceStamped's 6x6 covariance, or `fallback`
-    when the message carries none (all zeros) or an unusable one."""
     try:
         c = np.array(cov36, dtype=float).reshape(6, 6)
     except ValueError:
@@ -93,7 +91,6 @@ class EKFilterCore:
         return res
     
     def add_vo_delta(self, dx, dy, dth, cov36):
-        """Accumulate ZED motion (in the previous body frame) until the next predict()."""
         self._vo_delta = (dx, dy, dth) if self._vo_delta is None \
             else se2_mul(self._vo_delta, (dx, dy, dth))
         self._vo_cov = list(cov36)
@@ -106,7 +103,6 @@ class EKFilterCore:
         return res
 
     def set_landmarks(self, landmarks: dict):
-        """Replace the landmark map {id: (x, y)}. Call this from whatever source you choose."""
         self.sensor.landmarks = landmarks
 
     def add_imu_sample(self, wz: float, stamp_s: float):
@@ -143,7 +139,6 @@ class EKFilterCore:
         return self.state, self.P
 
     def update(self, measurement):
-        """measurement: one LandmarkObservation or a list of them. Returns UpdateResults."""
         obs_list = measurement if isinstance(measurement, (list, tuple)) else [measurement]
         before = self.state.copy()
         results = []
@@ -162,12 +157,10 @@ class EKFilterNode(Node):
     def __init__(self):
         super().__init__('localization_node')
 
-        # ---- Parameters (declared with defaults) ----
         self.declare_parameter('update_rate_hz', 30.0)
         self.declare_parameter('global_frame', 'map')
         self.declare_parameter('odom_frame', 'odom')
         self.declare_parameter('base_frame', 'base_link')
-        # 'map_to_odom' (use robot_odom pose), 'map_to_base', or 'none'
         self.declare_parameter('tf_mode', 'map_to_odom')
 
         # topics
@@ -331,7 +324,6 @@ class EKFilterNode(Node):
             f'use_imu={gp("use_imu").value}, tf_mode={self.tf_mode}')
 
     def _on_measurement(self, msg: Float32MultiArray):
-        """Convert [id, range, bearing, ...] into LandmarkObservations and update."""
         d = list(msg.data)
         obs = [LandmarkObservation(int(d[i]), float(d[i + 1]), float(d[i + 2]))
                for i in range(0, len(d) - 2, 3)]
@@ -346,7 +338,6 @@ class EKFilterNode(Node):
                 self.get_logger().debug(f'landmark {res.id} rejected: {res.reason}')
 
     def _on_control(self, msg: Twist):
-        """Store the latest commanded (v, w). Steering is derived from these in the timer."""
         self.latest_cmd = (msg.linear.x, msg.angular.z)
 
     def _on_odom(self, msg: Odometry):
@@ -453,7 +444,6 @@ class EKFilterNode(Node):
         return SetParametersResult(successful=True)
 
     def _build_control(self):
-        """Speed from robot_odom (measured), steering angle from cmd_vel: delta = atan(L w / v)."""
         v_cmd, w_cmd = self.latest_cmd
         speed = self.latest_speed if self.latest_speed is not None else v_cmd
         if abs(v_cmd) > 0.05:
@@ -464,7 +454,6 @@ class EKFilterNode(Node):
         return {'speed': speed, 'steer': steer}
 
     def grid_is_free(self, x, y):
-        """True/False for free/occupied, None if unknown or outside the grid. Ignores grid yaw."""
         if self.grid is None:
             return None
         info = self.grid.info
